@@ -6,6 +6,7 @@
 // notes go from the pitch its cut was recorded at (崩れ・こもり).
 
 import type { Note, Track } from "./model";
+import { drumGuess, songScale } from "./drumGuess";
 
 export type Role = "drum" | "audio" | "bass" | "lead" | "chords" | "backing" | "harmony";
 
@@ -54,12 +55,19 @@ export function trackRoles(tracks: readonly RoleTrack[]): TrackRole[] {
   // (A lead set by hand: no other is looked for.)
   const leadByHand = tracks.some((t) => t.role === "lead");
   const doubles = tracks.map((t, i) => (t.role ? -1 : doubleOf(tracks, i)));
+  // (A drum part on a melodic track — design.md 59 — is the drums, whatever its pitch says.)
+  const scale = songScale(tracks);
   tracks.forEach((t, i) => {
     if (t.role) {
       roles[i].role = t.role;
       return;
     }
-    if (t.kind !== "melodic" || !t.notes.length || doubles[i] >= 0) return;
+    if (t.kind !== "melodic" || !t.notes.length) return;
+    if (drumGuess(t.notes, scale)?.sure) {
+      roles[i].role = "drum";
+      return;
+    }
+    if (doubles[i] >= 0) return;
     const share = chordShare(t.notes);
     if (roles[i].median < BASS_BELOW) roles[i].role = "bass";
     else if (share > 0.4) roles[i].role = "chords";

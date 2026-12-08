@@ -13,6 +13,7 @@ import { BACKING, MAX_TRACK_GAIN, roomOf, tempoMapSec, withHarmony, type Tempo }
 import { renderOff, type RenderMeasure } from "./renderClient";
 import { audibility } from "../audio/ear";
 import { buriedPoints, heardCell } from "./buried";
+import { drumKeysText } from "./drumGuess";
 import { ROLE_NAMES } from "./roles";
 import type { RenderTrack } from "./songRender";
 
@@ -500,6 +501,11 @@ export function installAutoMix(deps: AutoMixDeps): void {
         }
       } else points.push("メロディのトラックがありません。ミックスの列で役割を「メロディ」にすると、自動の音量・EQ の基準になります。");
       points.push(...buriedPoints(listened));
+      // A drum part on a melodic track (design.md 59): its keys sound as pitches of the cut.
+      for (const [i, t] of project.tracks.entries()) {
+        const g = rollPanel.drumGuessOf(i);
+        if (g) points.push(`「${t.name}」は${g.sure ? "ドラムの打ち込みのようです" : "キックの 4 つ打ちかもしれません"}(${drumKeysText(g)})が、素材の音源で鳴るトラックなので、ドラムの鍵がそのまま音の高さになっています。ミックスの列の「⚠ ドラム?」か、トラックの「ドラムトラックにする」でドラムトラックに変えられます${g.sure ? "(自動の役割はドラムとして扱っています)" : ""}。`);
+      }
       // The kick through the bass (only with a kick to hit: a song without one has no punch to lose).
       const kicks = project.tracks.some((t, i) => heard.has(i) && t.kind === "drum" && t.notes.some((n) => KICK_KEYS.includes(n.pitch)));
       if (kicks && whole.punchDb !== undefined && whole.punchDb < PUNCH_DB - 1)

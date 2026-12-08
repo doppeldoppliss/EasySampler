@@ -57,6 +57,7 @@ import {
   seqExprOf,
   stepsFrom,
   breathsBefore,
+  DEFAULT_TRACK_BENDS,
   LEAP_CHOICES,
   KOBUSHI_CHOICES,
   DYNAMICS_CHOICES,
@@ -79,6 +80,7 @@ import { barThickness, sceneLine, scenes } from "../daw/dynamics";
 import type { Rounding } from "../fx/clip";
 import { autoNames, FAR_ABOVE, FAR_BELOW, rangeFromRoot, ROLE_NAMES, spreadPans, trackRoles, type Role } from "../daw/roles";
 import { EMPHASIS_DB, kickDuck, madeByAuto, medianLength, octaveFit, roomFor } from "../daw/autoMix";
+import { drumGuess, drumKeysText, songScale, type DrumGuess } from "../daw/drumGuess";
 import { KICK_KEYS } from "../song/player";
 import { PianoRoll } from "./pianoRoll";
 import { isSynthPreset, SYNTH_PRESETS } from "../song/backing";
@@ -397,7 +399,11 @@ export class RollPanel {
   // 数値: every number of the two, in a fold (design.md 56). Each field: where it reads and writes the selected track.
   private readonly expressionFields: { input: HTMLInputElement; read: (t: Track) => number }[] = [];
   private readonly expressionFold = el("details", { className: "sub expression-numbers" }, [el("summary", { textContent: "数値で細かく(ビブラート・しゃくり・フォール)" })]);
+  // A drum part on a melodic track (design.md 59): said, with the way to make it a drum track.
+  private readonly drumGuessText = el("span", { className: "fine warn" });
+  private readonly drumGuessRow = el("div", { className: "row" }, [this.drumGuessText, button("ドラムトラックにする", "small", () => this.convertToDrum(this.selected), "このトラックをドラムトラックに変えます。音符の高さはドラムの鍵(GM)として読み、キットに音のない鍵は簡易ドラムで鳴ります。「元に戻す」で戻せます")]);
   private readonly glideRow = el("div", { className: "track-options" }, [
+    this.drumGuessRow,
     el("div", { className: "row" }, [
       el("label", { className: "inline" }, ["ポルタメント ", this.glideSelect]),
       el("span", { className: "fine", textContent: "つながった(重なった)音符を、前の高さから滑らせてつなぎます。このトラックは単音になります。" }),
@@ -1410,6 +1416,47 @@ export class RollPanel {
     this.bendsNote.textContent = `フレーズの始まり ${starts} か所・終わり ${ends} か所${linking ? (t.glide > 0 ? "・ポルタメント中は音程のつなぎはかかりません" : `・音程のつなぎ ${steps} か所`) : ""}`;
   }
 
+  /** A drum part on this melodic track (design.md 59), or null. */
+  drumGuessOf(i: number): DrumGuess | null {
+    const t = this.project.tracks[i];
+    if (!t || t.kind !== "melodic" || t.role) return null;
+    return drumGuess(t.notes, songScale(this.project.tracks));
+  }
+
+  /** The selected track's drum-part notice (shown only when its notes look like one). */
+  private showDrumGuess(): void {
+    const g = this.drumGuessOf(this.selected);
+    this.drumGuessRow.hidden = !g;
+    if (g) this.drumGuessText.textContent = `⚠ このトラックは${g.sure ? "ドラムの打ち込みのようです" : "キックの 4 つ打ちかもしれません"}(${drumKeysText(g)})。素材の音源で鳴らすと、ドラムの鍵がそのまま音の高さになります。`;
+  }
+
+  /**
+   * ドラムトラックにする: a melodic track made a drum track — its notes' pitches read as GM drum keys (the kit's sounds,
+   * the plain drum where the kit has none); what only a melodic track has (portamento, ハモリ, 歌い方) put back to off.
+   * One step to undo.
+   */
+  convertToDrum(i: number): void {
+    const t = this.project.tracks[i];
+    if (!t || t.kind !== "melodic") return;
+    const g = this.drumGuessOf(i);
+    t.kind = "drum";
+    t.instrument = null;
+    t.glide = 0;
+    t.harmony = { ...t.harmony, on: false };
+    t.vibrato = { ...t.vibrato, on: false };
+    t.bends = { ...DEFAULT_TRACK_BENDS };
+    t.role = null;
+    t.main = false;
+    this.reload();
+    this.renderTracks();
+    this.renderMix();
+    if (i === this.selected) this.showTrackInRoll();
+    this.onTrackChange();
+    this.scheduleSave();
+    this.commit();
+    this.info.textContent = `「${t.name}」をドラムトラックにしました${g ? `(${drumKeysText(g, 6)})` : ""}。キットに音のない鍵は簡易ドラムで鳴ります。音を差し替えるなら「ドラムキット」の画面で。「元に戻す」で戻せます。`;
+  }
+
   /** 歌い方: how many places each of the five reaches on the selected track. */
   private showSinging(): void {
     const t = this.track;
@@ -1444,6 +1491,7 @@ export class RollPanel {
     this.showHarmony();
     this.showVibrato();
     this.showBends();
+    this.showDrumGuess();
     this.stepHeld.clear();
     this.stepHistory.length = 0;
     this.stepLastChord = null;
@@ -2508,6 +2556,7 @@ export class RollPanel {
       const plays = this.playsLabel(t);
       const far = this.farWarning(t);
       const shift = far ? this.octaveFitOf(t) : 0;
+      const drum = this.drumGuessOf(i);
       // What the automatic mixing put in (its own, not hand-set): a mark that opens the effects.
       const autos = [
         ...(["eq", "duck", "reverb"] as const).filter((k) => t.fx[k].on && madeByAuto(t.fx, k, this.project.bpm)).map((k) => ({ eq: "EQ", duck: "沈め", reverb: "残響" })[k]),
@@ -2530,7 +2579,10 @@ export class RollPanel {
       const strip = el("div", { className: `mix-strip${i === this.selected ? " selected" : ""}` }, [
         el("span", { className: "mix-name", textContent: t.name, title: t.name }),
         el("span", { className: "fine mix-plays", textContent: plays, title: plays }),
-        far
+        // (A drum part first: its pitches are drum keys, how far they are from the cut says nothing.)
+        drum
+          ? button("⚠ ドラム?", "small warn mix-far", () => this.convertToDrum(i), `${drum.sure ? "ドラムの打ち込みのようです" : "キックの 4 つ打ちかもしれません"}(${drumKeysText(drum)})。\n\n押すと、ドラムトラックに変えます(元に戻すで戻せます)。`)
+          : far
           ? shift
             ? button(`⚠ ${shift > 0 ? "+" : "−"}${Math.abs(shift)} oct`, "small warn mix-far", () => this.fitOctave(i), `${far}\n\n押すと、音符を ${Math.abs(shift)} オクターブ${shift > 0 ? "上げ" : "下げ"}て、録音した高さに近づけます(元に戻すで戻せます)。`)
             : el("span", { className: "warn fine mix-far", textContent: "⚠ 音域", title: far })
@@ -2624,12 +2676,15 @@ export class RollPanel {
       const remove = button("×", "small", () => this.removeTrack(i), "このトラックを消す");
       // A melodic track with no cut plays nothing: it says so. Effects on: an FX mark that opens them.
       const far = this.farWarning(t);
+      const drum = this.drumGuessOf(i);
       const silent =
         t.kind === "melodic" && !t.instrument
           ? el("span", { className: "warn fine track-note", textContent: "音源を選ぶと鳴ります" })
           : t.kind === "audio" && !t.notes.length
             ? el("span", { className: "fine track-note", textContent: "ピアノロールをタップで素材を置きます" })
-            : far
+            : drum
+              ? el("span", { className: "warn fine track-note", title: `${drum.sure ? "ドラムの打ち込みのようです" : "キックの 4 つ打ちかもしれません"}(${drumKeysText(drum)})` }, ["⚠ ドラムの打ち込み? ", button("ドラムトラックにする", "small", () => this.convertToDrum(i), "ドラムトラックに変えます(元に戻すで戻せます)")])
+              : far
               ? el("span", { className: "warn fine track-note", title: far }, ["⚠ 音源の高さから離れすぎ ", ...this.octaveFitButton(i)])
               : null;
       const fxOn = Object.values(t.fx).some((g) => (g as { on?: boolean }).on);

@@ -3,6 +3,8 @@
 // run must leave what the first one set (the volumes, the automatic effects, the master), as a run done again by the
 // user does; and what comes out must sit where the steps aim. Once each run brought the drums a dB further down
 // (design.md 51), and nothing caught it.
+// The kit too (design.md 65): a snare left far too quiet is brought to its place, the kick's attack goes on the kick's
+// own hit, and the attack an earlier version put on the whole drum track comes off.
 //
 //   npm run e2e            (after the smoke test; a dev server on a free port, headless Chrome)
 
@@ -61,6 +63,11 @@ try {
       track("和音", { notes: chords }),
       track("ドラム", { notes: drums, kind: "drum", instrument: null }),
     ];
+    // The kit: a snare 14 dB down (as a balance once set it: free to be set again); the drum track with the attack
+    // an earlier version put on all of it.
+    const snare = { key: 38, sample: null, name: "snare", gain: 0.2, balanced: 0.2, start: 0, end: 0, fade: 0.01, tune: 0, decay: 1, attackDb: 0, bright: 0, drive: 0, pan: 0, reverse: false, tone: {} };
+    r.updateKit((k: { slots: unknown[] }) => (k.slots = [snare]));
+    r.project.tracks[3].fx.transient = { on: true, auto: true, attackDb: 3, sustainDb: 0 };
     r.selected = 0;
     r.renderTracks();
     r.renderMix();
@@ -82,6 +89,7 @@ try {
         said: r.info.textContent as string,
         seconds: (performance.now() - t0) / 1000,
         tracks: p.tracks.map((t: any) => ({ name: t.name, db: 20 * Math.log10(t.gain), pan: t.pan, eq: t.fx.eq.on ? `${t.fx.eq.lowCutHz}/${t.fx.eq.midDb}@${Math.round(t.fx.eq.midHz)}` : "off", duck: t.fx.duck.on ? t.fx.duck.depthDb : 0, room: t.fx.reverb.on ? t.fx.reverb.mix : 0, attack: t.fx.transient.on ? t.fx.transient.attackDb : 0 })),
+        kit: p.kit.slots.map((k: any) => `${k.key} ×${k.gain}${k.fx?.transient.on ? ` attack +${k.fx.transient.attackDb}${k.fx.transient.auto ? " (auto)" : ""}` : ""}`).join(", "),
         master: { eq: `${p.masterFx.eq.lowDb}@${p.masterFx.eq.lowHz}/${p.masterFx.eq.midDb}@${Math.round(p.masterFx.eq.midHz)}/${p.masterFx.eq.highDb}`, width: p.masterFx.width.on ? p.masterFx.width.side : 1, clip: p.masterFx.clip.on ? p.masterFx.clip.thresholdDb : null },
       };
     });
@@ -101,6 +109,13 @@ try {
   const punch = step("キックの立ち上がり");
   const reached = /→ ([\d.]+) dB、目安 8 dB 以上/.exec(punch) ?? /立ち上がりは ([\d.]+) dB で、目安/.exec(punch);
   if (!reached || Number(reached[1]) < 8) fail(`the kick's punch was not brought to 8 dB: "${punch}"`);
+  // The kit: the snare back up (at 20% it sat 14 dB under its place), the kick's attack on the kick alone.
+  const snareGain = Number(/38 ×([\d.]+)/.exec(once.kit)?.[1]);
+  if (!(snareGain > 0.6 && snareGain < 1.6)) fail(`the quiet snare was not brought to its place: ${once.kit} ("${step("キットの音量")}")`);
+  const drumTrack = (once.tracks as { name: string; attack: number }[]).find((t) => t.name === "ドラム")!;
+  if (drumTrack.attack !== 0) fail(`the attack on the whole drum track was left on: +${drumTrack.attack} dB`);
+  if (/入れました/.test(punch) && !/36 ×[\d.]+ attack \+\d \(auto\)/.test(once.kit)) fail(`the kick's attack is not on the kick's own hit: ${once.kit}`);
+  console.log(`✓ the kit: ${once.kit}`);
   const rows = await page.evaluate(() => {
     const d = [...document.querySelectorAll("details")].find((x) => /^診断の結果/.test(x.querySelector("summary")?.textContent ?? ""));
     return [...(d?.querySelectorAll("tr") ?? [])].slice(1).map((tr) => [...tr.children].map((c) => c.textContent ?? ""));
@@ -126,6 +141,7 @@ try {
     if (Math.abs(a.db - b.db) > 0.05) moved.push(`${a.name} volume ${a.db.toFixed(2)} → ${b.db.toFixed(2)} dB`);
     for (const k of ["pan", "eq", "duck", "room", "attack"] as const) if (a[k] !== b[k]) moved.push(`${a.name} ${k} ${a[k]} → ${b[k]}`);
   });
+  if (once.kit !== twice.kit) moved.push(`kit ${once.kit} → ${twice.kit}`);
   if (once.master.eq !== twice.master.eq) moved.push(`master EQ ${once.master.eq} → ${twice.master.eq}`);
   if (once.master.width !== twice.master.width) moved.push(`width ${once.master.width} → ${twice.master.width}`);
   if (Math.abs((once.master.clip ?? 0) - (twice.master.clip ?? 0)) > 0.25 || (once.master.clip === null) !== (twice.master.clip === null)) moved.push(`rounding ${once.master.clip} → ${twice.master.clip} dBFS`);

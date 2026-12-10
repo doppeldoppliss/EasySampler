@@ -64,7 +64,7 @@ import { evenStems, type RenderTrack } from "./daw/songRender";
 import { renderOff } from "./daw/renderClient";
 import { installAutoMix } from "./daw/autoMixRun";
 import { writeMidi } from "./daw/midiWrite";
-import { COMMON_KEYS, detectOnset, guessKey, hitFx, isShaped, KEY_FAMILIES, newSlot, SHAPE_RANGE, shapeFor, slotFor, soundKey, type KitSlot, type ShapeKnob } from "./daw/kit";
+import { COMMON_KEYS, detectOnset, guessKey, hitFx, isShaped, KEY_FAMILIES, newSlot, SHAPE_RANGE, shapeFor, slotFor, soundKey, type Kit, type KitSlot, type ShapeKnob } from "./daw/kit";
 import { bakeHit, hitSignature } from "./daw/kitBake";
 import { drumKindOf, TONE_KNOBS, TONE_RANGE, toneOf } from "./song/drumSynth";
 import { drumName } from "./song/parts";
@@ -1252,6 +1252,10 @@ function updateFx(change: (f: FxSettings) => void): void {
     if (!slot) return;
     const fx = structuredClone(slot.fx ?? DEFAULT_FX);
     change(fx);
+    // (The kick's attack the automatic mixing put in, once changed by hand, is the user's.)
+    const { auto: _was, ...before } = (slot.fx ?? DEFAULT_FX).transient;
+    const { auto: _now, ...after } = fx.transient;
+    if (fx.transient.auto && JSON.stringify(before) !== JSON.stringify(after)) delete fx.transient.auto;
     slot.fx = fx;
     rollPanel.kitEdited();
     bakeDrumSoon();
@@ -2142,6 +2146,40 @@ const kitAudio = new Map<string, { name: string; sampleRate: number; channels: F
 const kitBuilt = new Map<number, string>();
 const kitBuffers = new Map<number, Float32Array[]>();
 
+/** What a kit plays on a key: whose hit (`from`: the key itself, or the partner whose recording it plays), from what, and its signature. */
+function hitPlan(kit: Kit, key: number, bpm: number): { from: number; shape: KitSlot | undefined; audio: { channels: Float32Array[]; sampleRate: number } | null; sig: string } {
+  const loaded = (k: number) => {
+    const sample = slotFor(kit, k)?.sample;
+    return !!sample && kitAudio.has(sample);
+  };
+  const own = slotFor(kit, key);
+  const audio = (own?.sample ? kitAudio.get(own.sample) : undefined) ?? null;
+  const partner = audio ? null : soundKey(kit, key, loaded);
+  if (partner !== null) return hitPlan(kit, partner, bpm);
+  const shape = audio ? own : shapeFor(kit, key);
+  return { from: key, shape, audio, sig: hitSignature(key, shape, audio, client.sampleRate, bpm) };
+}
+
+/** Hits of a kit that is not the one the engine plays (a snapshot the automatic mixing tries a setting on), by signature. */
+const triedHits = new Map<string, Float32Array[]>();
+
+/**
+ * The hit a project's kit plays on a key (design.md 65): the engine's own when the kit is as the page has it, else
+ * made for the asking — the automatic mixing measures a kick with more attack, a kit without what it put in.
+ */
+function drumHit(project: { kit: Kit; bpm: number }, key: number): Float32Array[] | null {
+  if (!GM_RANGE.includes(key)) return null;
+  const { from, shape, audio, sig } = hitPlan(project.kit, key, project.bpm);
+  if (kitBuilt.get(from) === sig) return kitBuffers.get(from) ?? null;
+  let made = triedHits.get(sig);
+  if (!made) {
+    made = bakeHit(from, shape, audio, client.sampleRate, resample, project.bpm);
+    if (triedHits.size >= 32) triedHits.delete(triedHits.keys().next().value!);
+    triedHits.set(sig, made);
+  }
+  return made;
+}
+
 /**
  * The kit's hits to the engine (design.md 63): every GM drum key gets one made ahead — its recording's stretch or
  * the plain drum, shaped by its slot — and a key whose settings changed is made again. A key that plays its
@@ -2151,18 +2189,12 @@ function rebuildKit(force = false): void {
   if (force) kitBuilt.clear();
   const rate = client.sampleRate;
   const kit = rollPanel.kit;
-  const loaded = (key: number) => {
-    const sample = slotFor(kit, key)?.sample;
-    return !!sample && kitAudio.has(sample);
-  };
   const live = new Set<number>();
   for (const key of GM_RANGE) {
-    const own = slotFor(kit, key);
-    const audio = (own?.sample ? kitAudio.get(own.sample) : undefined) ?? null;
-    if (!audio && soundKey(kit, key, loaded) !== null) continue;
-    const shape = audio ? own : shapeFor(kit, key);
+    const plan = hitPlan(kit, key, rollPanel.bpm);
+    if (plan.from !== key) continue;
+    const { shape, audio, sig } = plan;
     live.add(key);
-    const sig = hitSignature(key, shape, audio, rate, rollPanel.bpm);
     if (kitBuilt.get(key) === sig) continue;
     const buffers = bakeHit(key, shape, audio, rate, resample, rollPanel.bpm);
     kitBuffers.set(key, buffers);
@@ -2700,7 +2732,11 @@ const kitPanel = el("section", { className: "panel kit-panel" }, [
     textContent: "鍵(GM ドラムの配置)ごとに 1 つの音を、録音どおりに 1 回鳴らします。ファイル名(kick・snare・hihat・clap・crash など)から鍵を自動で決めます。行にファイルをドロップするとその鍵に入ります。素材の画面で波形を選んで「ドラムキットへ」でも送れます。音のない鍵は簡易ドラムで鳴ります。どの鍵も「音作り」で、高さ・長さ・アタック・明るさ・歪み・パン・逆再生を楽器ごとに変えられます(簡易ドラムは音色のつまみと音量も)。「音作り」の中の「エフェクト」で、EQ・コンプ・ディレイ・リバーブなどもその楽器だけにかけられます。ドラムトラックのエフェクトは、その後ろに全体へかかります。この画面では鍵盤がキットを鳴らします。",
   }),
   kitList,
-  el("div", { className: "row" }, [el("label", { className: "inline fine" }, ["鍵を追加 ", kitAddKey])]),
+  el("div", { className: "row" }, [
+    el("label", { className: "inline fine" }, ["鍵を追加 ", kitAddKey]),
+    button("音量バランスをそろえる", "small", () => (kitStatus.textContent = rollPanel.onBalanceKit())),
+    el("span", { className: "fine", textContent: "曲で使っている楽器の 1 打の大きさを測り、キックを基準に、大きく外れた楽器だけ「音量」を直します(まとめて自動ミックスにも入っています)。" }),
+  ]),
   kitStatus,
 ]);
 const kitTabInfo = el("span", { className: "fine view-tab-info" });
@@ -3691,7 +3727,8 @@ function songTracks(project: ReturnType<typeof rollPanel.snapshot>, only: string
       // The kit: each key its sound (as the engine has it), or the plain drum sound.
       // (Only the keys its notes strike: a render carries its own copy of every hit it is given.)
       const struck = new Set(notes.map((n) => n.note));
-      out.push({ id: t.id, instrument: null, samples: kit.samples.map((id, key) => (id && struck.has(key) ? (kitBuffers.get(Number(id.slice("kit:".length))) ?? null) : null)), drumKeys: kit.keys, notes, ...mix });
+      // (From the project's own kit: the automatic mixing renders snapshots whose kit differs from the page's.)
+      out.push({ id: t.id, instrument: null, samples: kit.keys.map((_, key) => (struck.has(key) ? drumHit(project, key) : null)), drumKeys: kit.keys, notes, ...mix });
       continue;
     }
     // A part on the plain backing synth (簡易シンセ), as it plays on the page.
@@ -3838,7 +3875,7 @@ async function exportSong(kind: "wav" | "stems" | "mid"): Promise<void> {
 }
 rollPanel.onExport = (kind) => void exportSong(kind);
 
-installAutoMix({ rollPanel, sampleRate: () => client.sampleRate, songTracks, renderLine, lock: renderLock });
+installAutoMix({ rollPanel, sampleRate: () => client.sampleRate, songTracks, drumHit, renderLine, lock: renderLock });
 
 // 参照曲を開く (research3.md 3): a finished song decoded here, its third-octave bands measured, and those kept as a
 // target for the master EQ (the audio itself is not kept).

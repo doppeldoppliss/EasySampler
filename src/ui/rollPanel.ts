@@ -224,6 +224,8 @@ export class RollPanel {
   onKitHit: (key: number) => void = () => {};
   /** The kit changed (a sound added, cut, removed): the page rebuilds what the engine plays. */
   onKitChange: () => void = () => {};
+  /** The kit view's 音量バランスをそろえる (design.md 65): the automatic mixing's kit balance; what it did, in words. */
+  onBalanceKit: () => string = () => "";
   /** The song's (first) tempo changed: a drum's own delay keeps to it (design.md 64). */
   onTempoChange: () => void = () => {};
   /** What the keyboard plays in the 曲 view changed (another track, its cut or its effects). */

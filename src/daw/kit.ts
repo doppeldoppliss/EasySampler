@@ -48,9 +48,14 @@ export interface KitSlot {
   tone: DrumTone;
   /**
    * The key's own effects (design.md 64): the rack a track has, run over its one hit and made part of it, tail and
-   * all. Absent: none.
+   * all. Absent: none. (Its transient marked `auto`: the kick's attack the automatic mixing put in — design.md 65.)
    */
   fx?: FxSettings;
+  /**
+   * The 音量 the automatic mixing's kit balance set (design.md 65). While `gain` still equals it — or was never
+   * moved from 100% — the balance may set it again; one moved by hand since is left alone.
+   */
+  balanced?: number;
 }
 
 /** The effects one hit cannot take: they keep to the song's beats, or listen to another track (a drum track's own do those). */
@@ -170,6 +175,25 @@ export function shapeFor(kit: Kit, key: number): KitSlot | undefined {
   return undefined;
 }
 
+/**
+ * The key whose slot governs a key's hit: the one whose recording it plays (its own or a partner's), else its own
+ * slot's, else a partner's whose settings it takes, else its own (none yet).
+ */
+export function shapingKey(kit: Kit, key: number): number {
+  return soundKey(kit, key) ?? shapeFor(kit, key)?.key ?? key;
+}
+
+/** A key's own slot, made (the plain drum, untouched) when it has none. */
+export function ensureSlot(kit: Kit, key: number): KitSlot {
+  let slot = slotFor(kit, key);
+  if (!slot) {
+    slot = newSlot(key, null, drumName(key));
+    kit.slots.push(slot);
+    kit.slots.sort((a, b) => a.key - b.key);
+  }
+  return slot;
+}
+
 /** A row's label: its GM name, and the sound on it (a partner's: said so). */
 export function keyLabel(kit: Kit, key: number): string {
   const from = soundKey(kit, key);
@@ -207,6 +231,7 @@ export function sanitizeKit(raw: unknown): Kit {
       reverse: o.reverse === true,
       tone: sanitizeTone(o.tone),
       ...(o.fx && typeof o.fx === "object" ? { fx: sanitizeFx(o.fx) } : {}),
+      ...(typeof o.balanced === "number" && Number.isFinite(o.balanced) ? { balanced: o.balanced } : {}),
     });
   }
   return { slots: slots.sort((a, b) => a.key - b.key) };

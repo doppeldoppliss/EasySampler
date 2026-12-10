@@ -14,6 +14,9 @@ import { renderOff, type RenderMeasure } from "./renderClient";
 import { audibility } from "../audio/ear";
 import { buriedPoints, heardCell } from "./buried";
 import { drumKeysText } from "./drumGuess";
+import { ensureSlot, shapingKey, slotFor, type Kit } from "./kit";
+import { hitLevelDb, kitBalance } from "./kitBalance";
+import { drumName } from "../song/parts";
 import { ROLE_NAMES } from "./roles";
 import type { RenderTrack } from "./songRender";
 
@@ -55,9 +58,22 @@ export interface AutoMixDeps {
   sampleRate: () => number;
   /** The song's tracks as a render takes them (all, or one alone with what its sidechain needs). */
   songTracks: (project: Snapshot, only: string | null, range: { startSec: number; lengthSec: number } | null) => RenderTrack[];
+  /** The hit a project's kit plays on a GM key (made for the asking when the kit is not the page's own). */
+  drumHit: (project: Snapshot, key: number) => Float32Array[] | null;
   renderLine: (points: Snapshot["masterAuto"], tempo: Tempo, range: { startSec: number; lengthSec: number } | null) => AutoPoint[];
   /** One render-heavy job at a time, shared with the export. */
   lock: { busy: boolean };
+}
+
+/** The kick's attack the automatic mixing put on a kit's hits (design.md 65), taken off: the kit as measured without it. */
+function withoutAutoAttack(kit: Kit): boolean {
+  let any = false;
+  for (const slot of kit.slots) {
+    if (!slot.fx?.transient.auto) continue;
+    slot.fx.transient = { ...DEFAULT_FX.transient };
+    any = true;
+  }
+  return any;
 }
 
 /** Wires the panel's automatic-mixing buttons. */
@@ -162,9 +178,11 @@ export function installAutoMix(deps: AutoMixDeps): void {
   rollPanel.onDensify = () => void densify();
 
   /**
-   * キックの芯を残す (design.md 51): the song through the master (as 密度を上げる measures it) with the kick's drum
-   * tracks given a transient attack of 0 and each of PUNCH_STEPS, side by side; the least that brings the kick's
-   * punch up to PUNCH_DB goes in (marked automatic). One set by hand is kept.
+   * キックの芯を残す (design.md 51, 65): the song through the master (as 密度を上げる measures it) with the kick's own
+   * hit given a transient attack of 0 and each of PUNCH_STEPS, side by side; the least that brings the kick's punch
+   * up to PUNCH_DB goes on the kick's slot in the kit (marked automatic) — the snare and the hats on the same track
+   * keep their own attack. One set by hand (on the kick, or on the drum track) is kept; the one this step used to
+   * put on the whole drum track comes off.
    */
   async function keepPunch(): Promise<void> {
     if (lock.busy) return;
@@ -179,19 +197,37 @@ export function installAutoMix(deps: AutoMixDeps): void {
       rollPanel.info.textContent = "ドラムのトランジェントは自分で入れてあるので、そのままにしました。";
       return;
     }
+    // The slots that govern the kick keys the song strikes (35 may play 36's recording, or take its settings).
+    const struck = KICK_KEYS.filter((k) => drums.some((i) => project.tracks[i].notes.some((n) => n.pitch === k)));
+    const kickKeys = (kit: Kit) => [...new Set(struck.map((k) => shapingKey(kit, k)))];
+    const own = kickKeys(project.kit).map((k) => slotFor(project.kit, k));
+    if (own.some((slot) => slot && (slot.attackDb !== 0 || (slot.fx?.transient.on && !slot.fx.transient.auto)))) {
+      rollPanel.info.textContent = "キックのアタックは、ドラムキットの音作りで自分で入れてあるので、そのままにしました。";
+      return;
+    }
     lock.busy = true;
     try {
       const masterFx = structuredClone(project.masterFx);
       masterFx.clip = { ...masterFx.clip, on: false };
       masterFx.limiter = { ...masterFx.limiter, on: false };
       const transient = (attackDb: number): FxSettings["transient"] => (attackDb ? { on: true, auto: true, attackDb, sustainDb: 0 } : { ...DEFAULT_FX.transient });
+      /** The kick's attack set on a kit (0: taken off; a slot is made only to carry one). */
+      const setAttack = (kit: Kit, attackDb: number) => {
+        for (const key of kickKeys(kit)) {
+          const slot = attackDb ? ensureSlot(kit, key) : slotFor(kit, key);
+          if (!slot || (!attackDb && !slot.fx?.transient.auto)) continue;
+          slot.fx = { ...structuredClone(slot.fx ?? DEFAULT_FX), transient: transient(attackDb) };
+        }
+      };
       let done = 0;
       const steps = [0, ...PUNCH_STEPS];
       rollPanel.info.textContent = `キックの立ち上がりを測っています… 0 / ${steps.length}`;
       const tried = await Promise.all(
         steps.map(async (attackDb) => {
           const p = structuredClone(project);
-          for (const i of drums) p.tracks[i].fx.transient = transient(attackDb);
+          // (The attack this step once put on the whole drum track: measured without it, and taken off below.)
+          for (const i of drums) if (p.tracks[i].fx.transient.auto) p.tracks[i].fx.transient = transient(0);
+          setAttack(p.kit, attackDb);
           const m = await renderOff({ sampleRate: deps.sampleRate(), bpm: p.bpm, tracks: songTracks(p, null, null), masterFx, room: roomOf(p), tempoMap: tempoMapSec(p), raw: true }, "measure", undefined, { punch: true });
           rollPanel.info.textContent = `キックの立ち上がりを測っています… ${++done} / ${steps.length}`;
           return { attackDb, punchDb: m.punchDb ?? NaN };
@@ -199,24 +235,66 @@ export function installAutoMix(deps: AutoMixDeps): void {
       );
       const attack = punchAttack(tried);
       const at = (a: number) => tried.find((t) => t.attackDb === a)!.punchDb.toFixed(1);
-      const fxs = project.tracks.map((t, i) => {
-        if (!drums.includes(i)) return null;
-        const next = transient(attack);
-        if (!next.on && !t.fx.transient.on) return null;
-        return { ...structuredClone(t.fx), transient: next };
-      });
-      const names = drums.map((i) => `「${project.tracks[i].name}」`).join("・");
+      const names = kickKeys(project.kit).map((k) => `「${drumName(k)}」`).join("・");
       const said = attack
-        ? `${names}のトランジェントのアタックを +${attack} dB にしました(低音でのキックの立ち上がり ${at(0)} → ${at(attack)} dB、目安 ${PUNCH_DB} dB 以上)。「元に戻す」で戻せます。`
+        ? `ドラムキットの${names}だけに、トランジェントのアタック +${attack} dB を入れました(低音でのキックの立ち上がり ${at(0)} → ${at(attack)} dB、目安 ${PUNCH_DB} dB 以上)。スネアやハットの立ち上がりはそのままです。ドラムキットの「音作り」→「エフェクト」で変えられます。`
         : Number(at(0)) >= PUNCH_DB
           ? `キックの立ち上がりは ${at(0)} dB で、目安(${PUNCH_DB} dB 以上)に届いています。`
-          : `キックの立ち上がりは ${at(0)} dB で目安(${PUNCH_DB} dB)より弱めですが、ドラムのアタックを上げてもほとんど変わらないので入れていません(ベースを少し下げると出ます)。`;
+          : `キックの立ち上がりは ${at(0)} dB で目安(${PUNCH_DB} dB)より弱めですが、キックのアタックを上げてもほとんど変わらないので入れていません(ベースを少し下げると出ます)。`;
+      const before = JSON.stringify(project.kit);
+      const kit = structuredClone(project.kit);
+      setAttack(kit, attack);
+      if (JSON.stringify(kit) !== before) rollPanel.updateKit((k) => (k.slots = kit.slots));
+      // (What an earlier version put on the drum tracks themselves comes off: the kick carries it now.)
+      const fxs = project.tracks.map((t, i) => (drums.includes(i) && t.fx.transient.auto ? { ...structuredClone(t.fx), transient: transient(0) } : null));
       if (fxs.some(Boolean)) rollPanel.applyTrackFx(fxs, said);
       else rollPanel.info.textContent = said;
     } finally {
       lock.busy = false;
     }
   }
+
+  /**
+   * キットの音量バランス (design.md 65): the hit of every drum the song's heard drum tracks strike, measured as it
+   * plays (without the attack キックの立ち上がり put in), and the 音量 of those far from their place against the
+   * kick set (kitBalance). One moved by hand is left. Nothing is rendered: the hits are made ahead.
+   */
+  function balanceKit(): string {
+    const project = rollPanel.snapshot();
+    const heard = new Set(heardTracks(project));
+    const struck = new Set(project.tracks.flatMap((t, i) => (heard.has(i) && t.kind === "drum" ? t.notes.map((n) => n.pitch) : [])));
+    const plain = structuredClone(project);
+    withoutAutoAttack(plain.kit);
+    // One entry per governing slot (the electric snare on the snare's recording is the snare).
+    const items = new Map<number, { key: number; levelDb: number; gain: number; free: boolean }>();
+    for (const key of [...struck].sort((a, b) => a - b)) {
+      const governs = shapingKey(project.kit, key);
+      if (items.has(governs)) continue;
+      const hit = deps.drumHit(plain, struck.has(governs) ? governs : key);
+      if (!hit) continue;
+      const slot = slotFor(project.kit, governs);
+      const gain = slot?.gain ?? 1;
+      items.set(governs, { key: governs, levelDb: hitLevelDb(hit, deps.sampleRate()), gain, free: gain === 1 || slot?.balanced === gain });
+    }
+    const say = (text: string) => (rollPanel.info.textContent = text);
+    if (items.size < 2) return say("ドラムトラックで鳴っている楽器が 2 つ以上ないので、キットの音量バランスは見ていません。");
+    const { gains, anchor, downDb } = kitBalance([...items.values()]);
+    const kept = [...items.values()].filter((it) => !it.free).map((it) => `「${drumName(it.key)}」`);
+    const keptSays = kept.length ? ` 自分で音量を決めてある${kept.join("・")}はそのままです。` : "";
+    if (!gains.size) return say(`ドラムキットの楽器どうしの音量は、「${drumName(anchor!)}」を基準に目安の範囲に入っています(${items.size} 個を測りました)。${keptSays}`);
+    rollPanel.updateKit((kit) => {
+      // (One set by hand moves only with the whole kit, and stays the user's.)
+      for (const [key, gain] of gains) Object.assign(ensureSlot(kit, key), items.get(key)!.free ? { gain, balanced: gain } : { gain });
+    });
+    // What moved against the others (the whole kit's step down is said apart).
+    const moved = [...gains].flatMap(([key, gain]) => {
+      const d = 20 * Math.log10(gain / items.get(key)!.gain) + downDb;
+      return Math.abs(d) > 0.3 ? [`「${drumName(key)}」${d > 0 ? "+" : "−"}${Math.abs(d).toFixed(1)} dB`] : [];
+    });
+    const downSays = downDb ? `(音量のつまみの上限を超えるので、キット全体を ${downDb.toFixed(1)} dB 下げて合わせました。ドラムトラックの音量は「音量を合わせる」が決め直します)` : "";
+    return say(`ドラムキットの音量を「${drumName(anchor!)}」を基準にそろえました: ${moved.join("、")}${downSays}。${keptSays}ドラムキットの「音作り」の「音量」で変えられます。`);
+  }
+  rollPanel.onBalanceKit = balanceKit;
 
   /** One track as the song plays it (its effects, its volume; no master), offline: what the automatic mixing measures. */
   async function renderTrackAlone(project: Snapshot, id: string, say: (share: number) => void, ear = false): Promise<RenderMeasure> {
@@ -265,6 +343,7 @@ export function installAutoMix(deps: AutoMixDeps): void {
       // with it the drums came down a dB more on each run of まとめて自動ミックス — +1.0, −0.2, −1.1 dB on a real song.)
       const plain = structuredClone(project);
       for (const t of plain.tracks) if (t.fx.transient.auto) t.fx.transient = { ...DEFAULT_FX.transient };
+      withoutAutoAttack(plain.kit);
       const measured = await measureTracks(plain, heard, "音量を測っています");
       for (const i of heard) {
         const l = measured.get(i)!.lufs;
@@ -390,8 +469,13 @@ export function installAutoMix(deps: AutoMixDeps): void {
         project.tracks.map((t) => (t.fx.transient.on && t.fx.transient.auto ? { ...structuredClone(t.fx), transient: { ...DEFAULT_FX.transient } } : null)),
         "",
       );
+    // (The kick's own attack likewise: off the kit's hits until キックの立ち上がり sets it again.)
+    if (withoutAutoAttack(project.kit)) rollPanel.updateKit((k) => (k.slots = project.kit.slots));
     rollPanel.nameTracks();
     note("トラック名");
+    // (First of what changes the sound: the EQ and the volumes measure the drum track as its kit then is.)
+    balanceKit();
+    note("キットの音量");
     rollPanel.spreadPans(true);
     note("パン(真ん中のトラックだけ)");
     const tidy = rollPanel.tidyOwn();

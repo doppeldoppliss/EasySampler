@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { resample } from "../engine/prepare";
 import { renderDrum } from "../song/drumSynth";
-import { newSlot } from "./kit";
+import { DEFAULT_FX, type FxSettings } from "../instrument/types";
+import { hitFx, isShaped, newSlot, sanitizeKit } from "./kit";
 import { bakeHit, hitSignature } from "./kitBake";
 
 const SR = 48000;
@@ -95,5 +96,92 @@ describe("bakeHit (a kit key's hit, made ahead)", () => {
     expect(hitSignature(36, slot, null, 44100)).not.toBe(sig);
     const rec = { ...newSlot(36, "s", "kick") };
     expect(hitSignature(36, { ...rec, start: 0.2 }, audio(), SR)).not.toBe(hitSignature(36, rec, audio(), SR));
+  });
+});
+
+describe("a drum's own effects (design.md 64)", () => {
+  const fx = (change: (f: FxSettings) => void) => {
+    const f = structuredClone(DEFAULT_FX);
+    change(f);
+    return f;
+  };
+  const snare = (f?: FxSettings, more = {}) => ({ ...newSlot(38, null, "snare"), ...(f ? { fx: f } : {}), ...more });
+  const dry = renderDrum(38, SR);
+
+  it("a rack with nothing on — or only what a track can do — leaves the hit as it was", () => {
+    expect(hitFx(snare(structuredClone(DEFAULT_FX)))).toBeNull();
+    const songOnly = fx((f) => ((f.gate.on = true), (f.stutter.on = true), (f.duck.on = true)));
+    expect(hitFx(snare(songOnly))).toBeNull();
+    expect(isShaped(snare(songOnly))).toBe(false);
+    expect(bakeHit(38, snare(songOnly), null, SR, resample)).toEqual([dry]);
+    expect(isShaped(snare(fx((f) => (f.reverb.on = true))))).toBe(true);
+  });
+
+  it("a reverb rings on after the hit, on two channels, and is cut where it has died away", () => {
+    const out = bakeHit(38, snare(fx((f) => Object.assign(f.reverb, { on: true, size: 0.5, mix: 0.3 }))), null, SR, resample);
+    expect(out.length).toBe(2);
+    expect(out[0].length).toBeGreaterThan(dry.length + 0.3 * SR);
+    expect(out[0].length).toBeLessThan(dry.length + 6 * SR);
+    // (Still sounding a fifth of a second after the dry hit ended; silent at its own end.)
+    const after = dry.length + Math.round(0.2 * SR);
+    expect(rms(out[0], after, after + 2000)).toBeGreaterThan(1e-4);
+    expect(Math.abs(out[0][out[0].length - 1])).toBeLessThan(1e-4);
+    // (The two sides differ: a room.)
+    expect(out[0].some((v, i) => Math.abs(v - out[1][i]) > 1e-4)).toBe(true);
+  });
+
+  it("a delay repeats on the song's tempo, and the hit is made again when the tempo changes", () => {
+    const rack = fx((f) => Object.assign(f.delay, { on: true, beats: 0.5, feedback: 0, mix: 0.5, pingPong: false }));
+    const at = (bpm: number) => {
+      const [y] = bakeHit(38, snare(rack), null, SR, resample, bpm);
+      // The loudest 5 ms after the dry hit has died away: the repeat.
+      let best = 0;
+      let where = 0;
+      for (let i = Math.round(0.1 * SR); i + 240 < y.length; i += 48) {
+        const level = rms(y, i, i + 240);
+        if (level > best) [best, where] = [level, i];
+      }
+      return where / SR;
+    };
+    // (Short of an eighth note by the head's few milliseconds at most.)
+    expect(at(120)).toBeGreaterThan(0.24);
+    expect(at(120)).toBeLessThan(0.27);
+    expect(at(150)).toBeGreaterThan(0.19);
+    expect(at(150)).toBeLessThan(0.22);
+    expect(hitSignature(38, snare(rack), null, SR, 120)).not.toBe(hitSignature(38, snare(rack), null, SR, 150));
+    // (An EQ does not follow the tempo: the same hit at any.)
+    const eq = fx((f) => Object.assign(f.eq, { on: true, lowDb: 6 }));
+    expect(hitSignature(38, snare(eq), null, SR, 120)).toBe(hitSignature(38, snare(eq), null, SR, 150));
+    expect(hitSignature(38, snare(eq), null, SR)).not.toBe(hitSignature(38, snare(), null, SR));
+  });
+
+  it("音量 and パン come after the effects, as a track's fader does", () => {
+    const rack = fx((f) => Object.assign(f.compressor, { on: true, thresholdDb: -30, ratio: 8, makeupDb: 0 }));
+    const full = bakeHit(38, snare(rack), null, SR, resample)[0];
+    const half = bakeHit(38, snare(rack, { gain: 0.5 }), null, SR, resample)[0];
+    expect(peak(full)).toBeLessThan(0.9 * peak(dry));
+    expect(peak(half)).toBeCloseTo(0.5 * peak(full), 5);
+    const panned = bakeHit(38, snare(rack, { pan: -0.5 }), null, SR, resample);
+    expect(peak(panned[1])).toBeCloseTo(0.5 * peak(panned[0]), 5);
+  });
+
+  it("a limiter's look-ahead does not make the hit late", () => {
+    const first = (x: Float32Array) => x.findIndex((v) => Math.abs(v) > 0.01);
+    const [y] = bakeHit(38, snare(fx((f) => Object.assign(f.limiter, { on: true, gainDb: 6 }))), null, SR, resample);
+    expect(Math.abs(first(y) - first(dry))).toBeLessThan(8);
+  });
+
+  it("a recording takes them too, after its cut and its fade", () => {
+    const slot = { ...newSlot(36, "s", "kick"), fx: fx((f) => Object.assign(f.reverb, { on: true, size: 0.4, mix: 0.3 })) };
+    const out = bakeHit(36, slot, audio(), SR, resample);
+    expect(out[0].length).toBeGreaterThan(hit().length + 0.2 * SR);
+  });
+
+  it("a stored kit keeps a slot's effects, repaired", () => {
+    const [slot] = sanitizeKit({ slots: [{ key: 38, fx: { reverb: { on: true, size: 9 } } }] }).slots;
+    expect(slot.fx?.reverb.on).toBe(true);
+    expect(slot.fx?.reverb.size).toBeLessThanOrEqual(1);
+    expect(slot.fx?.eq.on).toBe(false);
+    expect(sanitizeKit({ slots: [{ key: 38 }] }).slots[0].fx).toBeUndefined();
   });
 });

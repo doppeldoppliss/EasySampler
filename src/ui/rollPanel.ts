@@ -224,6 +224,8 @@ export class RollPanel {
   onKitHit: (key: number) => void = () => {};
   /** The kit changed (a sound added, cut, removed): the page rebuilds what the engine plays. */
   onKitChange: () => void = () => {};
+  /** The song's (first) tempo changed: a drum's own delay keeps to it (design.md 64). */
+  onTempoChange: () => void = () => {};
   /** What the keyboard plays in the 曲 view changed (another track, its cut or its effects). */
   onLiveChange: () => void = () => {};
   /** A track's FX mark: the page shows (and opens) the effects. */
@@ -1166,6 +1168,7 @@ export class RollPanel {
   private applyProject(): void {
     // (The tempo the keyboard's and the master's synced effects follow while stopped.)
     this.client.setTempo(this.project.bpm);
+    this.onTempoChange();
     this.selected = Math.min(this.selected, this.project.tracks.length - 1);
     this.bpmInput.value = String(this.project.bpm);
     this.showTimeSig();
@@ -1692,6 +1695,7 @@ export class RollPanel {
     setTempoList(this.project, list);
     this.bpmInput.value = String(this.project.bpm);
     if (!this.playing) this.client.setTempo(this.project.bpm);
+    this.onTempoChange();
     this.from = beatsToSec(position, this.project);
     this.renderTempos();
     this.reload();
@@ -2798,6 +2802,14 @@ export class RollPanel {
     this.onKitChange();
     this.reload();
     this.renderTracks();
+    this.scheduleSave();
+  }
+
+  /**
+   * A kit slot was changed in place — a drum's own effects, as their sliders move (design.md 64): kept; the page
+   * makes the hit again itself (the rows, the tracks and what the engine is told to play stay as they are).
+   */
+  kitEdited(): void {
     this.scheduleSave();
   }
 

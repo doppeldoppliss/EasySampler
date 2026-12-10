@@ -1335,6 +1335,14 @@ body.keys-pinned {
 .kit-knob input[type="range"] {
   width: 110px;
 }
+/* A drum's own effects: the panel under its row; what only a track can do is not offered there. */
+.kit-row > .fx-panel {
+  flex-basis: 100%;
+  margin: 4px 0 0;
+}
+.fx-panel[data-target="drum"] > :is(.fx-stutter, .fx-gate, .fx-duck, .fx-target-note, .fx-head:first-of-type) {
+  display: none;
+}
 .kit-knob output {
   display: inline-block;
   min-width: 4.5em;

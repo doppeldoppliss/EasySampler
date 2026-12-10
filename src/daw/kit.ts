@@ -8,6 +8,8 @@
 // played backwards — and, for a plain drum, the knobs of its kind. The hit is made ahead (kitBake.ts) and played
 // as a sample, so none of it costs anything while the song plays.
 
+import { sanitizeFx } from "../export/settings";
+import type { FxSettings } from "../instrument/types";
 import { sanitizeTone, type DrumTone } from "../song/drumSynth";
 import { drumName } from "../song/parts";
 
@@ -44,6 +46,22 @@ export interface KitSlot {
   reverse: boolean;
   /** A plain drum's own knobs (the kick's fall and click, the snare's noise, a hat's metal). */
   tone: DrumTone;
+  /**
+   * The key's own effects (design.md 64): the rack a track has, run over its one hit and made part of it, tail and
+   * all. Absent: none.
+   */
+  fx?: FxSettings;
+}
+
+/** The effects one hit cannot take: they keep to the song's beats, or listen to another track (a drum track's own do those). */
+export const SONG_ONLY_FX = ["stutter", "gate", "duck"] as const;
+
+/** The effects a slot puts on its hit — its rack with what only a track can do left off — or null when none is on. */
+export function hitFx(slot: KitSlot | undefined): FxSettings | null {
+  const fx = slot?.fx;
+  if (!fx) return null;
+  const rack: FxSettings = { ...fx, stutter: { ...fx.stutter, on: false }, gate: { ...fx.gate, on: false }, duck: { ...fx.duck, on: false } };
+  return Object.values(rack).some((group) => (group as { on?: boolean }).on) ? rack : null;
 }
 
 /** The shape's ranges (the kit view's sliders and a stored kit are held to them). */
@@ -60,7 +78,7 @@ const SHAPE_DEFAULT: Record<ShapeKnob, number> = { tune: 0, decay: 1, attackDb: 
 
 /** Whether a slot changes its hit at all (a slot without a recording that does not is the plain drum as it is). */
 export function isShaped(slot: KitSlot): boolean {
-  return (Object.keys(SHAPE_DEFAULT) as ShapeKnob[]).some((k) => slot[k] !== SHAPE_DEFAULT[k]) || slot.reverse || slot.gain !== 1 || Object.keys(slot.tone).length > 0;
+  return (Object.keys(SHAPE_DEFAULT) as ShapeKnob[]).some((k) => slot[k] !== SHAPE_DEFAULT[k]) || slot.reverse || slot.gain !== 1 || Object.keys(slot.tone).length > 0 || hitFx(slot) !== null;
 }
 
 export interface Kit {
@@ -188,6 +206,7 @@ export function sanitizeKit(raw: unknown): Kit {
       pan: num(o.pan, 0, SHAPE_RANGE.pan.min, SHAPE_RANGE.pan.max),
       reverse: o.reverse === true,
       tone: sanitizeTone(o.tone),
+      ...(o.fx && typeof o.fx === "object" ? { fx: sanitizeFx(o.fx) } : {}),
     });
   }
   return { slots: slots.sort((a, b) => a.key - b.key) };

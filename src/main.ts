@@ -64,7 +64,7 @@ import { evenStems, type RenderTrack } from "./daw/songRender";
 import { renderOff } from "./daw/renderClient";
 import { installAutoMix } from "./daw/autoMixRun";
 import { writeMidi } from "./daw/midiWrite";
-import { COMMON_KEYS, detectOnset, guessKey, isShaped, KEY_FAMILIES, newSlot, SHAPE_RANGE, shapeFor, slotFor, soundKey, type KitSlot, type ShapeKnob } from "./daw/kit";
+import { COMMON_KEYS, detectOnset, guessKey, hitFx, isShaped, KEY_FAMILIES, newSlot, SHAPE_RANGE, shapeFor, slotFor, soundKey, type KitSlot, type ShapeKnob } from "./daw/kit";
 import { bakeHit, hitSignature } from "./daw/kitBake";
 import { drumKindOf, TONE_KNOBS, TONE_RANGE, toneOf } from "./song/drumSynth";
 import { drumName } from "./song/parts";
@@ -184,7 +184,11 @@ rollPanel.onTrackChange = () => {
   routeKeyboard();
 };
 function showFxTarget(): void {
-  fxTrackLabel.textContent = fxTarget === "master" ? "(マスター)" : `「${rollPanel.trackName}」`;
+  fxPanel.dataset.target = fxTarget;
+  fxTargetRow.hidden = fxTarget === "drum";
+  fxDrumRow.hidden = fxDrumNote.hidden = fxTarget !== "drum";
+  fxDrumText.textContent = `ドラム「${drumName(fxDrum)}」の 1 打にかけます`;
+  fxTrackLabel.textContent = fxTarget === "drum" ? `(ドラム「${drumName(fxDrum)}」)` : fxTarget === "master" ? "(マスター)" : `「${rollPanel.trackName}」`;
   fxTrackButton.textContent = `トラック「${rollPanel.trackName}」`;
   fxTrackButton.classList.toggle("on", fxTarget === "track");
   fxMasterButton.classList.toggle("on", fxTarget === "master");
@@ -1231,15 +1235,41 @@ const BEATS: [string, string][] = [
 ];
 
 /** The track's effect rack (design.md 13.1: effects are the song side's). */
-/** Which rack the effects panel edits: the selected track's, or the master's (the whole mix). */
-let fxTarget: "track" | "master" = "track";
+/**
+ * Which rack the effects panel edits: the selected track's, the master's (the whole mix), or one drum's own
+ * (design.md 64: the kit view's エフェクト — run over the key's one hit and made part of it).
+ */
+let fxTarget: "track" | "master" | "drum" = "track";
+/** The GM key whose effects the panel shows while its target is a drum. */
+let fxDrum = 36;
 function fxNow(): FxSettings {
+  if (fxTarget === "drum") return (slotFor(rollPanel.kit, fxDrum) ?? shapeFor(rollPanel.kit, fxDrum))?.fx ?? DEFAULT_FX;
   return fxTarget === "master" ? rollPanel.masterFx() : rollPanel.trackFx();
 }
 function updateFx(change: (f: FxSettings) => void): void {
-  if (fxTarget === "master") rollPanel.updateMasterFx(change);
+  if (fxTarget === "drum") {
+    const slot = slotFor(rollPanel.kit, fxDrum);
+    if (!slot) return;
+    const fx = structuredClone(slot.fx ?? DEFAULT_FX);
+    change(fx);
+    slot.fx = fx;
+    rollPanel.kitEdited();
+    bakeDrumSoon();
+  } else if (fxTarget === "master") rollPanel.updateMasterFx(change);
   else rollPanel.updateTrackFx(change);
 }
+/** A drum's effects changed: its hit is made again once the slider rests, and heard. */
+let drumBakeTimer = 0;
+function bakeDrumSoon(): void {
+  window.clearTimeout(drumBakeTimer);
+  drumBakeTimer = window.setTimeout(() => {
+    rebuildKit();
+    kitFxMarks.get(fxDrum)?.();
+    if (fxTarget === "drum" && view === "kit") client.kitHit(fxDrum);
+  }, 120);
+}
+/** The kit rows' エフェクト marks (by key): shown again when the rack changes without the list being drawn again. */
+const kitFxMarks = new Map<number, () => void>();
 
 function fxRange(label: string, min: number, max: number, step: number, get: () => number, set: (f: FxSettings, v: number) => void, format: (v: number) => string): HTMLElement {
   const input = el("input", { type: "range", min: String(min), max: String(max), step: String(step) });
@@ -1342,7 +1372,7 @@ function fxDuckSource(): HTMLElement {
 function fxGroup(key: FxKey, label: string, note: string, controls: HTMLElement[]): HTMLElement {
   const summary = el("summary");
   fxSummaries.push({ key, summary, label });
-  const group = el("details", { className: "sub fx" }, [
+  const group = el("details", { className: `sub fx fx-${key}` }, [
     summary,
     fxCheck("オン", () => fxNow()[key].on, (f, v) => (f[key].on = v)),
     el("p", { className: "fine help", textContent: note }),
@@ -1376,13 +1406,26 @@ function fxHead(text: string): HTMLElement {
 const fxResetButton = button("エフェクトをすべてオフに", "small", () => {
   updateFx((f) => Object.assign(f, structuredClone(DEFAULT_FX)));
   refreshControls();
+  if (fxTarget === "drum") return;
   rollPanel.info.textContent = `${fxTarget === "master" ? "マスター" : `トラック「${rollPanel.trackName}」`}のエフェクトをすべてオフにしました。「元に戻す」(Ctrl + Z)で戻せます。`;
 });
 
+const fxTargetRow = el("div", { className: "row" }, [el("span", { className: "fine", textContent: "かける先:" }), fxTrackButton, fxMasterButton]);
+// One drum's own effects (the kit view): what the panel says instead of the track / master choice.
+const fxDrumText = el("span", { className: "control-label" });
+const fxDrumRow = el("div", { className: "row", hidden: true }, [fxDrumText, button("▶ 聴く", "small", () => client.kitHit(fxDrum)), button("閉じる", "small", () => closeDrumFx())]);
+const fxDrumNote = el("p", {
+  className: "fine",
+  hidden: true,
+  textContent: "この楽器の 1 打だけにかけて、余韻(リバーブやディレイの残り)ごと音に焼き込みます(上から順に)。つまみを止めると作り直して鳴らします。音作りの「音量」と「パン」はエフェクトの後ろです。曲の拍に合わせるもの(スタッター・ゲート・サイドチェーン)と、連打をまとめて抑えるコンプは、ドラムトラックのエフェクトで(ミックスの画面)。ディレイ・フィルターの揺れ・オートパンの速さは、曲の最初のテンポに合わせます。リバーブはこの楽器だけの響きです(ミックスの「共通の 1 つを使う」とは別)。",
+});
 const fxPanel = el("details", { className: "panel fx-panel" }, [
   el("summary", { className: "row" }, [el("span", { className: "control-label", textContent: "エフェクト" }), fxTrackLabel, fxActiveLine]),
-  el("div", { className: "row" }, [el("span", { className: "fine", textContent: "かける先:" }), fxTrackButton, fxMasterButton, fxResetButton]),
-  el("p", { className: "fine", textContent: "選んでいるトラック(ミックスの列の FX か、曲の画面で選んだトラック)、またはマスター(曲全体)にかかります(上から順に)。曲の再生・書き出しと、曲の画面の鍵盤にかかります。素材・ドラムキットの画面の鍵盤と、書き出す単音の WAV には入りません。" }),
+  fxTargetRow,
+  fxDrumRow,
+  fxDrumNote,
+  el("div", { className: "row" }, [fxResetButton]),
+  el("p", { className: "fine fx-target-note", textContent: "選んでいるトラック(ミックスの列の FX か、曲の画面で選んだトラック)、またはマスター(曲全体)にかかります(上から順に)。曲の再生・書き出しと、曲の画面の鍵盤にかかります。素材・ドラムキットの画面の鍵盤と、書き出す単音の WAV には入りません。" }),
   fxHead("刻む・連打する(曲の拍に合わせる)"),
   fxGroup("stutter", "スタッター(連打)", "パターンで光らせた所で、その頭の短い切れ端を何度も繰り返します(「ぼぼぼぼ」「ドゥルルル」)。曲の拍に合わせて刻まれます。続けて光らせた所は 1 つの連打になります。", [
     fxSteps(() => fxNow().stutter.steps, (f, v) => (f.stutter.steps = v), [
@@ -2119,9 +2162,9 @@ function rebuildKit(force = false): void {
     if (!audio && soundKey(kit, key, loaded) !== null) continue;
     const shape = audio ? own : shapeFor(kit, key);
     live.add(key);
-    const sig = hitSignature(key, shape, audio, rate);
+    const sig = hitSignature(key, shape, audio, rate, rollPanel.bpm);
     if (kitBuilt.get(key) === sig) continue;
-    const buffers = bakeHit(key, shape, audio, rate, resample);
+    const buffers = bakeHit(key, shape, audio, rate, resample, rollPanel.bpm);
     kitBuffers.set(key, buffers);
     kitBuilt.set(key, sig);
     client.setSample(`kit:${key}`, buffers);
@@ -2471,23 +2514,41 @@ function kitShapeFold(key: number, own: KitSlot | undefined, plain: boolean): HT
   reverse.dataset.kitField = `${key}:shape:reverse`;
   reverse.addEventListener("change", () => change((s) => (s.reverse = reverse.checked)));
   parts.push(el("label", { className: "inline fine" }, [reverse, " 逆再生"]));
-  const shaped = isShaped(shown);
-  if (own && shaped) {
-    parts.push(
-      button("音作りを戻す", "small", () => {
-        rollPanel.updateKit((k) => {
-          const target = slotFor(k, key);
-          if (!target) return;
-          // (A plain drum's slot is only its 音作り: it goes. A recording's keeps its sound and its cut.)
-          if (!target.sample) k.slots = k.slots.filter((x) => x.key !== key);
-          else Object.assign(target, { ...newSlot(key, target.sample, target.name), start: target.start, end: target.end, fade: target.fade, gain: target.gain });
-        });
-        client.kitHit(key);
-      }),
-    );
-  }
-  const fold = el("details", { className: "kit-shape" }, [el("summary", { className: "fine", textContent: shaped ? "音作り ●" : "音作り" }), el("div", { className: "kit-knobs" }, parts)]);
-  fold.open = kitShapeOpen.has(key);
+  // The key's own effects (design.md 64): the panel opens under the row.
+  const fxOpen = fxTarget === "drum" && fxDrum === key;
+  const fxButton = button("エフェクト", `small toggle${fxOpen ? " on" : ""}`, () => (fxOpen ? closeDrumFx() : openDrumFx(key)));
+  fxButton.title = "この楽器だけにエフェクトをかけます(EQ・コンプ・歪み・ディレイ・リバーブなど)。1 打に焼き込むので、再生は重くなりません";
+  fxButton.dataset.kitField = `${key}:fx`;
+  parts.push(fxButton);
+  const summary = el("summary", { className: "fine" });
+  const restore = button("音作りを戻す", "small", () => {
+    rollPanel.updateKit((k) => {
+      const target = slotFor(k, key);
+      if (!target) return;
+      // (A plain drum's slot is only its 音作り: it goes. A recording's keeps its sound and its cut.)
+      if (!target.sample) k.slots = k.slots.filter((x) => x.key !== key);
+      else {
+        delete target.fx;
+        Object.assign(target, { ...newSlot(key, target.sample, target.name), start: target.start, end: target.end, fade: target.fade, gain: target.gain });
+      }
+    });
+    refreshControls();
+    client.kitHit(key);
+  });
+  restore.title = "この楽器の音作りとエフェクトを、すべて元に戻します";
+  const mark = () => {
+    const now = slotFor(rollPanel.kit, key) ?? shown;
+    const rack = hitFx(now);
+    const names = rack ? fxSummaries.filter(({ key: k }) => rack[k].on).map(({ label }) => label.replace(/\(.*\)$/, "")) : [];
+    fxButton.textContent = names.length ? `エフェクト(${names.join("、")})` : "エフェクト";
+    summary.textContent = isShaped(now) ? "音作り ●" : "音作り";
+    restore.hidden = !own || !isShaped(now);
+  };
+  kitFxMarks.set(key, mark);
+  mark();
+  parts.push(restore);
+  const fold = el("details", { className: "kit-shape" }, [summary, el("div", { className: "kit-knobs" }, parts)]);
+  fold.open = kitShapeOpen.has(key) || fxOpen;
   fold.addEventListener("toggle", () => {
     if (fold.open) kitShapeOpen.add(key);
     else kitShapeOpen.delete(key);
@@ -2495,7 +2556,39 @@ function kitShapeFold(key: number, own: KitSlot | undefined, plain: boolean): HT
   return fold;
 }
 
+/** The effects panel's place in the page when it is not under a drum's row. */
+const fxHome = document.createComment("effects");
+
+/** A drum's own effects (design.md 64): the panel moves under its row in the kit view and edits that key's rack. */
+function openDrumFx(key: number): void {
+  // (A key that played with its partner's settings gets its own slot, from them.)
+  if (!slotFor(rollPanel.kit, key)) {
+    const from = shapeFor(rollPanel.kit, key);
+    rollPanel.kit.slots.push(from ? { ...structuredClone(from), key, sample: null, name: drumName(key) } : newSlot(key, null, drumName(key)));
+  }
+  fxTarget = "drum";
+  fxDrum = key;
+  kitShapeOpen.add(key);
+  fxPanel.open = true;
+  rollPanel.updateKit(() => {});
+  showFxTarget();
+}
+
+/** The panel back to the mix view's place, on the selected track. */
+function closeDrumFx(redraw = true): void {
+  if (fxTarget !== "drum") return;
+  window.clearTimeout(drumBakeTimer);
+  rebuildKit();
+  fxTarget = "track";
+  fxHome.after(fxPanel);
+  showFxTarget();
+  if (redraw && view === "kit") renderKitPanel();
+}
+
 function renderKitPanel(): void {
+  kitFxMarks.clear();
+  // (The drum whose effects were open lost its slot — its 音作り taken back: the panel goes back to the mix.)
+  if (fxTarget === "drum" && !slotFor(rollPanel.kit, fxDrum)) closeDrumFx(false);
   // (The list is drawn again after each change: the field being typed in gets the focus back.)
   const focused = document.activeElement instanceof HTMLElement && kitList.contains(document.activeElement) ? document.activeElement.dataset.kitField ?? null : null;
   queueMicrotask(() => {
@@ -2570,6 +2663,8 @@ function renderKitPanel(): void {
     }
     // 音作り: for a key that plays its own recording or the plain drum (one on its partner's recording follows that).
     if (audio || soundKey(kit, key) === null) parts.push(kitShapeFold(key, slot, !audio));
+    // (The effects panel, while it shows this drum's own, sits under its row.)
+    if (fxTarget === "drum" && fxDrum === key && view === "kit") parts.push(fxPanel);
     const row = el("div", { className: `kit-row${slot?.sample ? " own" : ""}` }, parts);
     // A file dropped on a row goes to that key.
     row.addEventListener("dragover", (e) => {
@@ -2587,6 +2682,8 @@ function renderKitPanel(): void {
     return row;
   });
   kitList.replaceChildren(...rows);
+  // (The drum whose effects were open is gone from the list: the panel goes back to the mix.)
+  if (fxTarget === "drum" && !kitList.contains(fxPanel)) closeDrumFx(false);
   kitAddKey.replaceChildren(el("option", { value: "", textContent: "(鍵を選ぶ)" }), ...GM_RANGE.filter((k) => !keys.includes(k)).map((k) => el("option", { value: String(k), textContent: `${pitchLabel(k)} ${drumName(k)}` })));
   kitTabInfo.textContent = `自分の音 ${kit.slots.filter((x) => x.sample).length}`;
 }
@@ -2600,13 +2697,15 @@ const kitPanel = el("section", { className: "panel kit-panel" }, [
   el("div", { className: "row" }, [el("span", { className: "control-label", textContent: "ドラムキット" }), button("ドラムの音を追加(複数可)", "small primary", () => kitFileInput.click()), kitFileInput, kitOneInput]),
   el("p", {
     className: "fine help",
-    textContent: "鍵(GM ドラムの配置)ごとに 1 つの音を、録音どおりに 1 回鳴らします。ファイル名(kick・snare・hihat・clap・crash など)から鍵を自動で決めます。行にファイルをドロップするとその鍵に入ります。素材の画面で波形を選んで「ドラムキットへ」でも送れます。音のない鍵は簡易ドラムで鳴ります。どの鍵も「音作り」で、高さ・長さ・アタック・明るさ・歪み・パン・逆再生を楽器ごとに変えられます(簡易ドラムは音色のつまみと音量も)。ドラムトラックのエフェクトは、その後ろに全体へかかります。この画面では鍵盤がキットを鳴らします。",
+    textContent: "鍵(GM ドラムの配置)ごとに 1 つの音を、録音どおりに 1 回鳴らします。ファイル名(kick・snare・hihat・clap・crash など)から鍵を自動で決めます。行にファイルをドロップするとその鍵に入ります。素材の画面で波形を選んで「ドラムキットへ」でも送れます。音のない鍵は簡易ドラムで鳴ります。どの鍵も「音作り」で、高さ・長さ・アタック・明るさ・歪み・パン・逆再生を楽器ごとに変えられます(簡易ドラムは音色のつまみと音量も)。「音作り」の中の「エフェクト」で、EQ・コンプ・ディレイ・リバーブなどもその楽器だけにかけられます。ドラムトラックのエフェクトは、その後ろに全体へかかります。この画面では鍵盤がキットを鳴らします。",
   }),
   kitList,
   el("div", { className: "row" }, [el("label", { className: "inline fine" }, ["鍵を追加 ", kitAddKey])]),
   kitStatus,
 ]);
 const kitTabInfo = el("span", { className: "fine view-tab-info" });
+// (A drum's own delay, filter sweep or auto-pan keeps to the song's first tempo: those hits are made again.)
+rollPanel.onTempoChange = () => rebuildKit();
 rollPanel.onKitChange = () => {
   rebuildKit();
   sendLiveKit();
@@ -2674,6 +2773,7 @@ function refreshMaterialTab(): void {
 let pianoBeforeKit: { low: number; high: number; pc: number } | null = null;
 
 function setView(next: View): void {
+  if (next !== "kit") closeDrumFx(false);
   view = next;
   safeStorage(VIEW_KEY, next);
   workspace.dataset.view = next;
@@ -2717,6 +2817,7 @@ function setView(next: View): void {
 // The play controls follow the page's scroll (in the 素材 view: ▶, 元の音 | 仕上がり, the time; in the 曲 view: the song's).
 const materialTransport = el("div", { className: "sticky-transport material-transport axis-material" }, [el("div", { className: "row tight transport" }, [playButton, modeToggle, seekClock, songStops[0]])]);
 const workspace = el("main", { className: "workspace", hidden: true }, [viewTabs, guide, materialTransport, materialPanel, tunePanel, kitTransport, kitPanel, keysPanel, rollPanel.transport, rollPanel.element, rollPanel.mixElement, fxPanel, exportPanel, detailsPanel]);
+fxPanel.before(fxHome);
 setView(view);
 
 document.getElementById("app")!.append(

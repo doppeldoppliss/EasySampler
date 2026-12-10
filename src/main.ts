@@ -10,7 +10,7 @@
 
 import { bandSpectrum } from "./fx/balance";
 import { applyCorrections, CORRECTION_LABELS, correctionLabel, type CorrectionKind, type PitchCorrection } from "./analysis/corrections";
-import { midiToHz, pitchLabel } from "./analysis/pitch";
+import { centsOffGrid, midiToHz, onMaterialGrid, pitchLabel } from "./analysis/pitch";
 import { EngineClient } from "./audio/engineClient";
 import { askToPersist, forget, keep, kept, onSaveState, startAnnouncing, storageEstimate, watchOtherTabs, whenSaved, type SaveState } from "./audio/store";
 import { chooseProject, createProject, currentProject, duplicateProject, newMaterialId, openProjects, projectKey, projectList, remapMaterials, removeProject, renameProject, touchProject } from "./audio/projects";
@@ -176,7 +176,7 @@ const pcKeys = new PcKeyboard(sink);
 const rollPanel = new RollPanel(client);
 // (Development only: a handle for checking playback where the page's animation frames do not run, and for measuring
 // a project's tracks offline as the automatic mixing does.)
-if (import.meta.env.DEV) Object.assign(window, { __easysampler: { client, rollPanel, songTracks, renderOff, roomOf, tempoMapSec } });
+if (import.meta.env.DEV) Object.assign(window, { __easysampler: { client, rollPanel, editor, songTracks, renderOff, roomOf, tempoMapSec } });
 rollPanel.onTrackChange = () => {
   showFxTarget();
   routeKeyboard();
@@ -539,6 +539,28 @@ const detectedButton = button("自動判定の値に戻す", "small", () => {
   });
 });
 
+// 移調 plays the recording as it is, so a root off the material's own pitch puts every note that far off the scale
+// (シンセ化 pulls the pitch onto the note and hides it). A root set by hand in whole semitones — the drag and the
+// double-click did that before design.md 60 — is said here, with the way back onto the material's cents.
+const rootOffNote = el("span", { className: "fine warn root-off" });
+const rootOffButton = button("判定を素材の高さに合わせる(半音単位はそのまま)", "small", () => {
+  const detected = cuts[current]?.detectedRoot;
+  if (detected == null) return;
+  update((p) => {
+    p.root = onMaterialGrid(p.root, detected);
+    if (Math.abs(p.root - detected) < 0.005) p.rootMode = "auto";
+  });
+});
+rootOffButton.title = "判定を、自動判定した高さから半音単位で動かした値にします(今の判定にいちばん近いもの)。移調では、これで音符が音階どおりの高さで鳴ります";
+const rootOffRow = el("span", { className: "row tight root-off-row" }, [rootOffNote, rootOffButton]);
+rootOffRow.hidden = true;
+function refreshRootOff(): void {
+  const detected = cuts[current]?.detectedRoot;
+  const off = params.transposeOnly && params.rootMode === "manual" && detected != null ? centsOffGrid(params.root, detected) : 0;
+  rootOffRow.hidden = Math.abs(off) < 10;
+  if (!rootOffRow.hidden) rootOffNote.textContent = `判定が素材の高さ(${pitchLabel(detected!)})から ${off > 0 ? "+" : "−"}${Math.abs(off)}¢ ずれています。移調では、どの音符もこのぶん音階からずれて聞こえます。`;
+}
+
 function rootButton(text: string, delta: number): HTMLButtonElement {
   return button(text, "small", () =>
     update((p) => {
@@ -752,13 +774,14 @@ const materialPanel = el("section", { className: "panel" }, [
       rootSource,
       el("span", { className: "fine root-help", textContent: "素材はこの高さで鳴っているとみなし、弾いた鍵・音符の高さとの差だけ移調します(自動のときは範囲と持続区間に追従。録音の終わりまででは範囲全体を均等に見ます)。" }),
       el("span", { className: "row tight root-nudge" }, [rootButton("判定 −1半音", -1), rootButton("判定 −5¢", -0.05), rootButton("判定 +5¢", 0.05), rootButton("判定 +1半音", 1), detectedButton]),
+      rootOffRow,
     ]),
     el("div", { className: "row tight transport" }, [undoButton, redoButton, zoomOutButton, zoomInButton, zoomRangeButton, zoomAllButton, zoomLabel]),
   ]),
   el("details", { className: "fine hint" }, [
     el("summary", { textContent: "使い方: 両端のハンドルで範囲、帯の端でマーカー、波形を横にドラッグで選択。波形や目盛りを押すと再生位置、2 回押すと再生。" }),
     el("p", { textContent: "波形か目盛り: 1 回押すと再生位置を置き、2 回押すとそこから元の音が鳴ります。引くと位置をなぞれます(再生中は飛びます)。下の「仕上がり」レーンも同じで、こちらは仕上がり(作った音)が鳴ります。▶ / ■(スペースキー)で再生と停止、■ は再生を始めた位置に戻ります。Shift + スペースは元の音。" }),
-    el("p", { textContent: "判定の点線は「判定 …」の札をつかんで上下にドラッグ(半音ずつ。Alt でセント単位、ダブルクリックで最寄りの半音。動かすと手動になり、「自動判定の値に戻す」で戻ります)。削除した範囲は詰めて表示され、✂ の点線が継ぎ目です。" }),
+    el("p", { textContent: "判定の点線は「判定 …」の札をつかんで上下にドラッグ(自動判定した高さから半音ずつ。セントは素材のまま保つので、移調でも音階どおりに鳴ります。Alt でセント単位、ダブルクリックで最寄りの半音(素材のセントのまま)。動かすと手動になり、「自動判定の値に戻す」で戻ります)。削除した範囲は詰めて表示され、✂ の点線が継ぎ目です。" }),
     el("p", { textContent: "ショートカット: スペース = 再生 / 停止、Shift + スペース = 元の音、Ctrl + Z / Y = 元に戻す / やり直す、M = PC 鍵盤、Z / X = オクターブ、C / V = 強さ、Ctrl + ホイール = 拡大、Shift + ホイール = 横移動。" }),
   ]),
   editor.element,
@@ -2726,6 +2749,7 @@ function sendInstrument(): void {
   }
   rootLabel.textContent = pitchLabel(params.root);
   rootSource.textContent = params.rootMode === "auto" ? "(自動判定)" : "(手動)";
+  refreshRootOff();
   refreshExport();
   if (!playing) setPreviewMode(previewMode);
 }
@@ -2782,6 +2806,7 @@ function refreshExport(): void {
     const flatten = params.transposeOnly ? 0 : params.flatten;
     editor.setParts(playedParts(params));
     editor.setPitchless(!!params.force && params.force.mode !== "off" && params.force.amount > 0);
+    editor.setDetectedRoot(cuts[current]?.detectedRoot ?? null);
     editor.setState(markers, params.root, flatten, note, !params.transposeOnly && params.keepHeadContour && makeModeOf(params) === "hold");
     refreshFadeGrips();
     editor.setLayout(

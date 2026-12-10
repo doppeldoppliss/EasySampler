@@ -30,3 +30,18 @@ export function parseNoteName(text: string): number | null {
   const accidental = match[2] === "#" || match[2] === "♯" ? 1 : match[2] === "b" || match[2] === "♭" ? -1 : 0;
   return base + accidental + (Number(match[3]) + 1) * 12;
 }
+
+/**
+ * `pitch` moved onto the nearest whole semitone from `reference` (the material's detected pitch), so the reference's
+ * cents are kept: 74.45 as the reference turns 75.9 into 75.45, not 76. A root set this way stays the material's own
+ * pitch moved by semitones — what 移調 needs, as it plays the recording as it is (design.md 60).
+ */
+export function onMaterialGrid(pitch: number, reference: number): number {
+  return Math.round((reference + Math.round(pitch - reference)) * 100) / 100;
+}
+
+/** How far `root` is off the semitone grid through `reference`, in cents (−50…50). */
+export function centsOffGrid(root: number, reference: number): number {
+  const d = root - reference;
+  return Math.round((d - Math.round(d)) * 100);
+}

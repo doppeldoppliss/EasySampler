@@ -13,7 +13,7 @@
 // snaps it to the nearest semitone), or drag across the plot to select a
 // stretch of time for a hand correction or a removal.
 
-import { pitchLabel } from "../analysis/pitch";
+import { onMaterialGrid, pitchLabel } from "../analysis/pitch";
 import type { PitchTrack } from "../analysis/pyin";
 import { collapsedTime, expandedTime, normalizeRemoved, type OutputLayout } from "../instrument/layout";
 import { clampMarkers } from "../instrument/markers";
@@ -111,7 +111,9 @@ export class MaterialEditor {
   /** The visible window, in display seconds. */
   private view = { start: 0, end: 1 };
   private dragging: { handle: Handle; pointerId: number } | null = null;
-  private rootDrag: { pointerId: number } | null = null;
+  private rootDrag: { pointerId: number; grid: number } | null = null;
+  /** The material's detected pitch: dragging the root moves it by semitones from this, its cents kept (design.md 60). */
+  private detectedRoot: number | null = null;
   private selecting: { pointerId: number; anchor: number; anchorX: number; moved: boolean } | null = null;
   /** Two fingers: pinch to zoom, move to pan. */
   private pointers = new Map<number, number>();
@@ -157,7 +159,7 @@ export class MaterialEditor {
     this.canvas.addEventListener("pointercancel", (event) => this.up(event));
     this.canvas.addEventListener("wheel", (event) => this.wheel(event), { passive: false });
     this.canvas.addEventListener("dblclick", (event) => {
-      if (this.nearRoot(event.clientX, event.clientY)) this.onRootChange(Math.round(this.root), true);
+      if (this.nearRoot(event.clientX, event.clientY)) this.onRootChange(onMaterialGrid(this.root, this.detectedRoot ?? this.root), true);
     });
     new ResizeObserver(() => this.draw()).observe(this.canvas);
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.draw());
@@ -188,6 +190,11 @@ export class MaterialEditor {
     this.flatten = flatten;
     this.clampView();
     this.draw();
+  }
+
+  /** The detected pitch the root's drag keeps the cents of (null: the root's own, as the drag starts). */
+  setDetectedRoot(detected: number | null): void {
+    this.detectedRoot = detected;
   }
 
   /** Whether the stretches without a pitch (consonants, breath) are forced onto the note. */
@@ -500,7 +507,7 @@ export class MaterialEditor {
     }
     this.capture(event);
     if (this.nearRoot(event.clientX, event.clientY)) {
-      this.rootDrag = { pointerId: event.pointerId };
+      this.rootDrag = { pointerId: event.pointerId, grid: this.detectedRoot ?? this.root };
       return;
     }
     const box = this.canvas.getBoundingClientRect();
@@ -554,8 +561,8 @@ export class MaterialEditor {
     }
     if (this.rootDrag?.pointerId === event.pointerId) {
       const pitch = this.pitchAt(event.clientY);
-      // Semitones by default; Alt for cents (design.md 3).
-      this.root = event.altKey ? Math.round(pitch * 100) / 100 : Math.round(pitch);
+      // Semitones from the material's own pitch by default (its cents kept: design.md 60); Alt for cents (design.md 3).
+      this.root = event.altKey ? Math.round(pitch * 100) / 100 : onMaterialGrid(pitch, this.rootDrag.grid);
       this.draw();
       this.onRootChange(this.root, false);
       return;

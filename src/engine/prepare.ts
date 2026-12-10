@@ -40,15 +40,24 @@ export function analyzeMaterial(channels: readonly Float32Array[], sampleRate: n
 }
 
 /**
- * The root over the used range, leaning on the sustain (what the ear takes as the pitch). With `params` set to
- * 録音の終わりまで there is no sustain to lean on (only the range is shown and played): the range counts evenly.
+ * The root over what plays, leaning on the sustain (what the ear takes as the pitch). 伸ばす (the default without
+ * `params`) plays the head and the sustain, so the root is read from the range's start to the sustain's end — what
+ * follows is never heard, and a phrase there (a line of speech cut as one material) must not pull the root off
+ * (design.md 61). 頭部だけ: the head. 録音の終わりまで: the whole range, evenly (there is no sustain to lean on).
+ * Where the played part has no pitch, the whole range stands in.
  */
 export function rootForMarkers(track: PitchTrack, markers: Markers, params?: InstrumentParams): RootPitch | null {
-  return rootPitch(track, {
-    from: markers.rangeStart,
-    to: markers.rangeEnd,
-    emphasis: params && playedParts(params).tail ? undefined : { start: markers.sustainStart, end: markers.sustainEnd, weight: 3 },
-  });
+  const span = playedSpan(markers, params);
+  const emphasis = span.lean ? { start: markers.sustainStart, end: markers.sustainEnd, weight: 3 } : undefined;
+  return rootPitch(track, { from: span.from, to: span.to, emphasis }) ?? rootPitch(track, { from: markers.rangeStart, to: markers.rangeEnd, emphasis });
+}
+
+/** The stretch of the material `params` plays (伸ばす without them), and whether the sustain is leaned on there. */
+export function playedSpan(markers: Markers, params?: InstrumentParams): { from: number; to: number; lean: boolean } {
+  const parts = params ? playedParts(params) : { sustain: true, tail: false };
+  if (parts.tail) return { from: markers.rangeStart, to: markers.rangeEnd, lean: false };
+  if (!parts.sustain) return { from: markers.rangeStart, to: Math.max(markers.rangeStart, markers.sustainStart), lean: false };
+  return { from: markers.rangeStart, to: Math.max(markers.rangeStart, markers.sustainEnd), lean: true };
 }
 
 /** The material at the engine's rate, with the marks and their pitches. */

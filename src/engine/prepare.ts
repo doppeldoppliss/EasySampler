@@ -44,13 +44,21 @@ export function analyzeMaterial(channels: readonly Float32Array[], sampleRate: n
  * `params`) plays the head and the sustain, so the root is read from the range's start to the sustain's end — what
  * follows is never heard, and a phrase there (a line of speech cut as one material) must not pull the root off
  * (design.md 61). 頭部だけ: the head. 録音の終わりまで: the whole range, evenly (there is no sustain to lean on).
- * Where the played part has no pitch, the whole range stands in.
+ * How sure the analysis is — and so whether the spectrum is asked instead (rootFor) — stays the whole range's: a played
+ * part of a tenth of a second is too little voice to count as sure, though its pitch is the one heard (design.md 62).
+ * Where the played part has under 0.05 s of voice, the whole range stands in.
  */
 export function rootForMarkers(track: PitchTrack, markers: Markers, params?: InstrumentParams): RootPitch | null {
   const span = playedSpan(markers, params);
-  const emphasis = span.lean ? { start: markers.sustainStart, end: markers.sustainEnd, weight: 3 } : undefined;
-  return rootPitch(track, { from: span.from, to: span.to, emphasis }) ?? rootPitch(track, { from: markers.rangeStart, to: markers.rangeEnd, emphasis });
+  const tail = !!params && playedParts(params).tail;
+  const whole = rootPitch(track, { from: markers.rangeStart, to: markers.rangeEnd, emphasis: tail ? undefined : { start: markers.sustainStart, end: markers.sustainEnd, weight: 3 } });
+  if (!whole || tail) return whole;
+  const played = rootPitch(track, { from: span.from, to: span.to, emphasis: span.lean ? { start: markers.sustainStart, end: markers.sustainEnd, weight: 3 } : undefined });
+  return played && played.voicedSec >= MIN_PLAYED_VOICE_SEC ? { ...played, confidence: whole.confidence } : whole;
 }
+
+/** Under this much voice in the part that plays, its pitch is not read on its own. */
+const MIN_PLAYED_VOICE_SEC = 0.05;
 
 /** The stretch of the material `params` plays (伸ばす without them), and whether the sustain is leaned on there. */
 export function playedSpan(markers: Markers, params?: InstrumentParams): { from: number; to: number; lean: boolean } {

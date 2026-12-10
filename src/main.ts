@@ -17,7 +17,7 @@ import { chooseProject, createProject, currentProject, duplicateProject, newMate
 import { buildProjectFile, parseProjectFile, PROJECT_FILE_EXTENSION } from "./audio/projectFile";
 import { addToLibrary, builtinPiano, copyInLibrary, findSame, inLibrary, libraryList, openLibrary, removeFromLibrary, setLibraryFrames, setLibraryName, songsUsing, updateStoredSongs } from "./audio/library";
 import { Engine, type PreparedSource } from "./engine/engine";
-import { mixToMono, playedSpan, prepareSource, resample, rootForMarkers, type MaterialAnalysis } from "./engine/prepare";
+import { mixToMono, prepareSource, resample, rootForMarkers, type MaterialAnalysis } from "./engine/prepare";
 import { tonalPitch, tonalStretches } from "./analysis/tonal";
 import type { RootPitch } from "./analysis/rootPitch";
 import type { PitchTrack } from "./analysis/pyin";
@@ -129,12 +129,8 @@ const UNSURE_ROOT = 0.4;
 function rootFor(m: Material, markers: Markers, p?: InstrumentParams): RootPitch | null {
   const root = rootForMarkers(m.analysis.track, markers, p);
   if (root && root.confidence >= UNSURE_ROOT) return root;
-  const span = playedSpan(markers, p);
-  const held = span.lean && markers.sustainEnd - markers.sustainStart >= 0.1;
-  const tonal =
-    (held ? tonalPitch(m.mono, m.sampleRate, markers.sustainStart, markers.sustainEnd) : null) ??
-    (span.to - span.from >= 0.1 ? tonalPitch(m.mono, m.sampleRate, span.from, span.to) : null) ??
-    tonalPitch(m.mono, m.sampleRate, markers.rangeStart, markers.rangeEnd);
+  const held = markers.sustainEnd - markers.sustainStart >= 0.1 && !(p && playedParts(p).tail);
+  const tonal = (held ? tonalPitch(m.mono, m.sampleRate, markers.sustainStart, markers.sustainEnd) : null) ?? tonalPitch(m.mono, m.sampleRate, markers.rangeStart, markers.rangeEnd);
   return tonal ? { midi: tonal.midi, voicedSec: root?.voicedSec ?? 0, spread: 0, confidence: tonal.clarity } : root;
 }
 /**
@@ -3310,10 +3306,10 @@ function applySettings(file: SettingsFile, analysed = false): void {
   const duration = material.analysis.durationSec;
   cuts = file.cuts.map((c) => {
     const m = clampMarkers({ ...c.markers, rangeEnd: Math.min(c.markers.rangeEnd, duration) });
+    // A saved root is kept as saved, automatic or not: the detection may read it differently now (design.md 62), and
+    // a song must not change by being opened. 「自動判定の値に戻す」 takes the detection's.
     const detected = rootFor(material!, m, c.params);
-    // An automatic root follows the detection as it is now (read over what plays: design.md 61).
-    const root = c.params.rootMode === "auto" && detected ? detected.midi : c.params.root;
-    return { ...c, markers: m, params: { ...c.params, root, maxVoices: DEFAULT_PARAMS.maxVoices }, detectedRoot: detected?.midi ?? null };
+    return { ...c, markers: m, params: { ...c.params, maxVoices: DEFAULT_PARAMS.maxVoices }, detectedRoot: detected?.midi ?? null };
   });
   current = file.currentCut;
   exportSettings = file.export;
@@ -3685,11 +3681,6 @@ async function loadInBackground(id: string, name: string, channels: Float32Array
   client.setSource(source, id);
   checkEngineRate(id);
   for (const cut of settings?.cuts ?? []) {
-    // An automatic root follows the detection as it is now (read over what plays: design.md 61), as in the editor.
-    if (cut.params.rootMode === "auto") {
-      const root = rootFor(m, cut.markers, cut.params);
-      if (root) cut.params = { ...cut.params, root: root.midi };
-    }
     client.defineInstrument(instrumentId(id, cut.id), id, cut.markers, { ...cut.params, maxVoices: DEFAULT_PARAMS.maxVoices }, exportLengthSec(settings?.export ?? DEFAULT_EXPORT));
   }
 }

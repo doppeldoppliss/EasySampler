@@ -32,3 +32,12 @@ describe("rootForMarkers reads the root over what plays (design.md 61)", () => {
     expect(playedSpan(markers, { ...hold, sustainEnabled: false })).toEqual({ from: 0.02, to: 0.15, lean: false });
   });
 });
+
+describe("a short played part keeps the whole range's confidence (design.md 62)", () => {
+  it("a tenth of a second of voice: its pitch, but as sure as the whole material", () => {
+    const short: Markers = { ...markers, attack: 0.03, sustainStart: 0.05, sustainEnd: 0.12 };
+    const got = rootForMarkers(track, short, hold)!;
+    expect(got.midi).toBeCloseTo(70.8, 1);
+    expect(got.confidence).toBeGreaterThan(0.4);
+  });
+});

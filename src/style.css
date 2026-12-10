@@ -1317,6 +1317,28 @@ body.keys-pinned {
 .kit-ms {
   width: 5em;
 }
+/* A key's 音作り: its knobs, folded under the row. */
+.kit-shape {
+  flex-basis: 100%;
+}
+.kit-shape > summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.kit-knobs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 6px 0 2px;
+}
+.kit-knob input[type="range"] {
+  width: 110px;
+}
+.kit-knob output {
+  display: inline-block;
+  min-width: 4.5em;
+}
 
 
 /* A kit sound's waveform: drag for where it starts (and ends). */

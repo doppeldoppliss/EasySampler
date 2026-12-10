@@ -149,7 +149,8 @@ export class SampleSound implements TrackSound {
   /** Rows are GM drum keys (a kit): an open hi-hat is cut off by a closed one and the other way round. */
   chokes = false;
   private readonly synth: BackingSynth | null;
-  private static readonly MAX_VOICES = 16;
+  /** (A crash rings over a second while the kick, the snare and the hats go on: 16 cut it short.) */
+  private static readonly MAX_VOICES = 48;
   constructor(sampleRate?: number) {
     this.synth = sampleRate ? new BackingSynth(sampleRate) : null;
   }
@@ -164,7 +165,12 @@ export class SampleSound implements TrackSound {
       if (key !== null && key !== undefined) this.synth?.noteOn(key, velocity, true);
       return;
     }
-    if (this.voices.length >= SampleSound.MAX_VOICES) this.voices.shift();
+    // Too many at once: the oldest still at full fades out (no click), and makes room once it has.
+    if (this.voices.length >= SampleSound.MAX_VOICES) {
+      const oldest = this.voices.find((v) => v.fade === 0);
+      if (oldest) oldest.fade = CHOKE_FADE;
+      if (this.voices.length >= 2 * SampleSound.MAX_VOICES) this.voices.shift();
+    }
     this.voices.push({ sample, at: 0, gain: velocity, row, fade: 0 });
   }
   noteOff(): void {

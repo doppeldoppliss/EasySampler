@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { remapMaterials } from "../audio/projects";
-import { drumRows, guessKey, keyLabel, newSlot, renderSlot, sanitizeKit, soundKey } from "./kit";
+import { drumRows, guessKey, isShaped, keyLabel, newSlot, sanitizeKit, shapeFor, soundKey } from "./kit";
+import { bakeHit } from "./kitBake";
 
 describe("drum kit", () => {
   it("puts a file on the key its name says, or the next common one free", () => {
@@ -25,12 +26,12 @@ describe("drum kit", () => {
     const sr = 1000;
     const x = new Float32Array(1000).fill(1);
     const slot = { ...newSlot(36, "s", "kick"), start: 0.1, end: 0.5, fade: 0.1, gain: 0.5 };
-    const [y] = renderSlot(slot, [x], sr, sr, (a) => a);
+    const [y] = bakeHit(36, slot, { channels: [x], sampleRate: sr }, sr, (a) => a);
     expect(y.length).toBe(400);
     expect(y[200]).toBeCloseTo(0.5);
     expect(y[0]).toBe(0); // faded in over a hair
     expect(y[399]).toBeLessThan(0.01); // faded out
-    const [z] = renderSlot({ ...slot, end: 0 }, [x], sr, 2 * sr, (a, ratio) => new Float32Array(Math.floor(a.length * ratio)).fill(1));
+    const [z] = bakeHit(36, { ...slot, end: 0 }, { channels: [x], sampleRate: sr }, 2 * sr, (a, ratio) => new Float32Array(Math.floor(a.length * ratio)).fill(1));
     expect(z.length).toBe(1800); // to the end, at twice the rate
   });
 
@@ -40,6 +41,20 @@ describe("drum kit", () => {
       [36, "b", 4],
       [42, "a", 1],
     ]);
+  });
+
+  it("a kit saved before the shapes reads them as untouched; a stored shape is held to its ranges", () => {
+    const [old, wild] = sanitizeKit({ slots: [{ key: 36, sample: "b" }, { key: 38, tune: 99, decay: 0, pan: -3, reverse: true, tone: { snap: 0.2, x: 1 } }] }).slots;
+    expect(isShaped(old)).toBe(false);
+    expect([wild.tune, wild.decay, wild.pan, wild.reverse, wild.tone]).toEqual([24, 0.1, -1, true, { snap: 0.2 }]);
+    expect(isShaped(wild)).toBe(true);
+  });
+
+  it("a key without a slot is shaped by its partner's (the electric snare by the snare's)", () => {
+    const kit = { slots: [{ ...newSlot(38, null, "snare"), tune: 3 }] };
+    expect(shapeFor(kit, 40)?.tune).toBe(3);
+    expect(shapeFor(kit, 38)?.tune).toBe(3);
+    expect(shapeFor(kit, 36)).toBeUndefined();
   });
 
   it("a copied project's kit points at the copied sounds", () => {

@@ -2808,17 +2808,20 @@ export class RollPanel {
     return counts;
   }
 
-  /** Whether the page has a kit key's sound ready (its recording loaded); a key without one plays the plain drum. */
+  /** Whether the page has a kit key's hit made (its recording's, or the plain drum's shaped by its slot: design.md 63). */
   kitSoundReady: (key: number) => boolean = () => true;
 
-  /** What the engine plays for each GM key: the kit's sound (by sample id), or the plain drum sound. */
+  /**
+   * What the engine plays for each GM key: the kit's hit (by sample id) — a key's own, or its partner's recording —
+   * and the plain drum of the key, which sounds where the engine has no hit (yet).
+   */
   kitSpec(): { samples: (string | null)[]; keys: (number | null)[] } {
     const samples: (string | null)[] = [];
     const keys: (number | null)[] = [];
     for (let key = 0; key < 128; key++) {
       // (A key without its own sound plays its partner's: an electric snare the snare's.)
       const from = soundKey(this.project.kit, key, this.kitSoundReady);
-      samples.push(from !== null ? `kit:${from}` : null);
+      samples.push(from !== null ? `kit:${from}` : this.kitSoundReady(key) ? `kit:${key}` : null);
       keys.push(from !== null ? null : key);
     }
     return { samples, keys };

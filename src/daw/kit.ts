@@ -4,7 +4,11 @@
 // the kit view, or by a drum track's notes, whose pitch is the GM key). A key
 // with no sound of its own plays the plain drum sound (簡易ドラム), so a MIDI
 // file's drums sound right away.
+// Each key's hit is shaped by its slot (design.md 63): a pitch, a length, its attack, its highs, a drive, a pan,
+// played backwards — and, for a plain drum, the knobs of its kind. The hit is made ahead (kitBake.ts) and played
+// as a sample, so none of it costs anything while the song plays.
 
+import { sanitizeTone, type DrumTone } from "../song/drumSynth";
 import { drumName } from "../song/parts";
 
 export interface KitSlot {
@@ -21,6 +25,42 @@ export interface KitSlot {
   end: number;
   /** Fade at the end (seconds). */
   fade: number;
+  /**
+   * 高さ (semitones). A recording is read faster or slower (its length changes with it, as on a sampler); a plain
+   * drum's pitches move and its length stays.
+   */
+  tune: number;
+  /** 長さ: 1 = as it is; under 1 it dies away sooner. A plain drum can also ring longer (to 4); a recording cannot. */
+  decay: number;
+  /** アタック (dB): the hit's attack brought out or held back. */
+  attackDb: number;
+  /** 明るさ (dB): the highs, on a shelf from BRIGHT_HZ. */
+  bright: number;
+  /** 歪み (0–1): driven into a soft clip, its peak kept where it was. */
+  drive: number;
+  /** パン (−1 left … 1 right), inside the drum track's own. */
+  pan: number;
+  /** Played backwards. */
+  reverse: boolean;
+  /** A plain drum's own knobs (the kick's fall and click, the snare's noise, a hat's metal). */
+  tone: DrumTone;
+}
+
+/** The shape's ranges (the kit view's sliders and a stored kit are held to them). */
+export const SHAPE_RANGE = {
+  tune: { min: -24, max: 24 },
+  decay: { min: 0.1, max: 4 },
+  attackDb: { min: -12, max: 12 },
+  bright: { min: -12, max: 12 },
+  drive: { min: 0, max: 1 },
+  pan: { min: -1, max: 1 },
+} as const;
+export type ShapeKnob = keyof typeof SHAPE_RANGE;
+const SHAPE_DEFAULT: Record<ShapeKnob, number> = { tune: 0, decay: 1, attackDb: 0, bright: 0, drive: 0, pan: 0 };
+
+/** Whether a slot changes its hit at all (a slot without a recording that does not is the plain drum as it is). */
+export function isShaped(slot: KitSlot): boolean {
+  return (Object.keys(SHAPE_DEFAULT) as ShapeKnob[]).some((k) => slot[k] !== SHAPE_DEFAULT[k]) || slot.reverse || slot.gain !== 1 || Object.keys(slot.tone).length > 0;
 }
 
 export interface Kit {
@@ -39,7 +79,7 @@ export function slotFor(kit: Kit, key: number): KitSlot | undefined {
 }
 
 export function newSlot(key: number, sample: string | null, name: string): KitSlot {
-  return { key, sample, name, gain: 1, start: 0, end: 0, fade: 0.01 };
+  return { key, sample, name, gain: 1, start: 0, end: 0, fade: 0.01, ...SHAPE_DEFAULT, reverse: false, tone: {} };
 }
 
 const NAME_KEYS: [RegExp, number][] = [
@@ -97,6 +137,21 @@ export function soundKey(kit: Kit, key: number, ready: (key: number) => boolean 
   return family?.find((k) => k !== key && has(k)) ?? null;
 }
 
+/**
+ * The slot that shapes a key's hit: its own, else (a key with neither a slot nor a partner's recording) its
+ * partner's — the electric snare takes the snare's settings, the second kick the kick's.
+ */
+export function shapeFor(kit: Kit, key: number): KitSlot | undefined {
+  const own = slotFor(kit, key);
+  if (own) return own;
+  const family = KEY_FAMILIES.find((f) => f.includes(key));
+  for (const k of family ?? []) {
+    const partner = k !== key ? slotFor(kit, k) : undefined;
+    if (partner) return partner;
+  }
+  return undefined;
+}
+
 /** A row's label: its GM name, and the sound on it (a partner's: said so). */
 export function keyLabel(kit: Kit, key: number): string {
   const from = soundKey(kit, key);
@@ -125,32 +180,17 @@ export function sanitizeKit(raw: unknown): Kit {
       start: num(o.start, 0, 0, 600),
       end: num(o.end, 0, 0, 600),
       fade: num(o.fade, 0.01, 0, 5),
+      tune: num(o.tune, 0, SHAPE_RANGE.tune.min, SHAPE_RANGE.tune.max),
+      decay: num(o.decay, 1, SHAPE_RANGE.decay.min, SHAPE_RANGE.decay.max),
+      attackDb: num(o.attackDb, 0, SHAPE_RANGE.attackDb.min, SHAPE_RANGE.attackDb.max),
+      bright: num(o.bright, 0, SHAPE_RANGE.bright.min, SHAPE_RANGE.bright.max),
+      drive: num(o.drive, 0, SHAPE_RANGE.drive.min, SHAPE_RANGE.drive.max),
+      pan: num(o.pan, 0, SHAPE_RANGE.pan.min, SHAPE_RANGE.pan.max),
+      reverse: o.reverse === true,
+      tone: sanitizeTone(o.tone),
     });
   }
   return { slots: slots.sort((a, b) => a.key - b.key) };
-}
-
-/**
- * A slot's sound as it plays: the recording's stretch from start to end,
- * resampled to the output rate, faded in over a hair (so a cut mid-wave does
- * not click), faded out over `fade`, at its volume.
- */
-export function renderSlot(slot: KitSlot, channels: readonly Float32Array[], sampleRate: number, outRate: number, resample: (x: Float32Array, ratio: number) => Float32Array): Float32Array[] {
-  const from = Math.min(channels[0].length, Math.max(0, Math.round(slot.start * sampleRate)));
-  const to = slot.end > slot.start ? Math.min(channels[0].length, Math.round(slot.end * sampleRate)) : channels[0].length;
-  return channels.map((ch) => {
-    let x: Float32Array = ch.slice(from, Math.max(from + 1, to));
-    if (sampleRate !== outRate) x = resample(x, outRate / sampleRate);
-    const fadeIn = Math.min(x.length, Math.round(0.002 * outRate));
-    const fadeOut = Math.min(x.length, Math.round(slot.fade * outRate));
-    for (let i = 0; i < x.length; i++) {
-      let g = slot.gain;
-      if (i < fadeIn) g *= i / fadeIn;
-      if (i >= x.length - fadeOut) g *= (x.length - i) / Math.max(1, fadeOut);
-      x[i] *= g;
-    }
-    return x;
-  });
 }
 
 /**

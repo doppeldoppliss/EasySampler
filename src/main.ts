@@ -64,7 +64,9 @@ import { evenStems, type RenderTrack } from "./daw/songRender";
 import { renderOff } from "./daw/renderClient";
 import { installAutoMix } from "./daw/autoMixRun";
 import { writeMidi } from "./daw/midiWrite";
-import { COMMON_KEYS, detectOnset, guessKey, KEY_FAMILIES, newSlot, renderSlot, slotFor, soundKey, type KitSlot } from "./daw/kit";
+import { COMMON_KEYS, detectOnset, guessKey, isShaped, KEY_FAMILIES, newSlot, SHAPE_RANGE, shapeFor, slotFor, soundKey, type KitSlot, type ShapeKnob } from "./daw/kit";
+import { bakeHit, hitSignature } from "./daw/kitBake";
+import { drumKindOf, TONE_KNOBS, TONE_RANGE, toneOf } from "./song/drumSynth";
 import { drumName } from "./song/parts";
 import { MidiInput } from "./audio/midiInput";
 import { autoToSec, BACKING, beatsToSec, clipsToSeq, longVibratoOf, noteBendsOf, roomOf, seqExprOf, tempoMapSec, toSeqNotes, trimClips, withHarmony, type Tempo } from "./daw/model";
@@ -2097,21 +2099,32 @@ const kitAudio = new Map<string, { name: string; sampleRate: number; channels: F
 const kitBuilt = new Map<number, string>();
 const kitBuffers = new Map<number, Float32Array[]>();
 
-/** The kit's sounds to the engine: a key whose sound changed is cut again; one that lost its sound goes. */
+/**
+ * The kit's hits to the engine (design.md 63): every GM drum key gets one made ahead — its recording's stretch or
+ * the plain drum, shaped by its slot — and a key whose settings changed is made again. A key that plays its
+ * partner's recording has none of its own.
+ */
 function rebuildKit(force = false): void {
   if (force) kitBuilt.clear();
   const rate = client.sampleRate;
+  const kit = rollPanel.kit;
+  const loaded = (key: number) => {
+    const sample = slotFor(kit, key)?.sample;
+    return !!sample && kitAudio.has(sample);
+  };
   const live = new Set<number>();
-  for (const slot of rollPanel.kit.slots) {
-    const audio = slot.sample ? kitAudio.get(slot.sample) : undefined;
-    if (!audio) continue;
-    live.add(slot.key);
-    const sig = JSON.stringify([slot.sample, slot.start, slot.end, slot.gain, slot.fade, rate]);
-    if (kitBuilt.get(slot.key) === sig) continue;
-    const buffers = renderSlot(slot, audio.channels, audio.sampleRate, rate, resample);
-    kitBuffers.set(slot.key, buffers);
-    kitBuilt.set(slot.key, sig);
-    client.setSample(`kit:${slot.key}`, buffers);
+  for (const key of GM_RANGE) {
+    const own = slotFor(kit, key);
+    const audio = (own?.sample ? kitAudio.get(own.sample) : undefined) ?? null;
+    if (!audio && soundKey(kit, key, loaded) !== null) continue;
+    const shape = audio ? own : shapeFor(kit, key);
+    live.add(key);
+    const sig = hitSignature(key, shape, audio, rate);
+    if (kitBuilt.get(key) === sig) continue;
+    const buffers = bakeHit(key, shape, audio, rate, resample);
+    kitBuffers.set(key, buffers);
+    kitBuilt.set(key, sig);
+    client.setSample(`kit:${key}`, buffers);
   }
   for (const key of [...kitBuffers.keys()]) {
     if (live.has(key)) continue;
@@ -2394,6 +2407,94 @@ function kitSoundText(key: number, own: string | null, used: Map<number, number>
   return from !== null ? `${drumName(from)}の音で鳴ります${inSong}` : `簡易ドラム${inSong}`;
 }
 
+/** The keys whose 音作り is open in the kit view (the list is drawn again after each change). */
+const kitShapeOpen = new Set<number>();
+const SHAPE_KNOBS: { knob: ShapeKnob; label: string; step: number; text: (v: number) => string; title: string }[] = [
+  { knob: "tune", label: "高さ", step: 0.5, text: (v) => `${v > 0 ? "+" : ""}${v} 半音`, title: "音の高さ(半音)。入れた音は速く / 遅く読むので長さも変わります。簡易ドラムは長さはそのままです" },
+  { knob: "decay", label: "長さ", step: 0.05, text: (v) => `${Math.round(v * 100)}%`, title: "余韻の長さ。100% が元のまま。入れた音は短くだけできます" },
+  { knob: "attackDb", label: "アタック", step: 1, text: (v) => `${v > 0 ? "+" : ""}${v} dB`, title: "叩いた瞬間の立ち上がりを強く / 弱く" },
+  { knob: "bright", label: "明るさ", step: 1, text: (v) => `${v > 0 ? "+" : ""}${v} dB`, title: "4 kHz から上の高音を上げ下げ" },
+  { knob: "drive", label: "歪み", step: 0.05, text: (v) => `${Math.round(v * 100)}%`, title: "歪ませて太く、荒くする(いちばん大きい所の大きさは変えません)" },
+  { knob: "pan", label: "パン", step: 0.05, text: (v) => (v === 0 ? "中央" : `${v < 0 ? "左" : "右"} ${Math.round(Math.abs(v) * 100)}`), title: "左右の位置(ドラムトラックのパンの中で)" },
+];
+
+/**
+ * A key's 音作り (design.md 63): the shape of its hit — pitch, length, attack, highs, drive, pan, backwards, and for a
+ * plain drum its kind's knobs and its volume. A key without a slot gets one on its first change (from its partner's
+ * settings, which it played with until then).
+ */
+function kitShapeFold(key: number, own: KitSlot | undefined, plain: boolean): HTMLElement {
+  const kit = rollPanel.kit;
+  const shown = own ?? shapeFor(kit, key) ?? newSlot(key, null, drumName(key));
+  const change = (apply: (s: KitSlot) => void) => {
+    rollPanel.updateKit((k) => {
+      let target = slotFor(k, key);
+      if (!target) {
+        target = { ...structuredClone(shown), key, sample: null, name: drumName(key) };
+        k.slots.push(target);
+      }
+      apply(target);
+    });
+    client.kitHit(key);
+  };
+  const slider = (id: string, label: string, min: number, max: number, step: number, value: number, text: (v: number) => string, title: string, reset: number, set: (s: KitSlot, v: number) => void) => {
+    const input = el("input", { type: "range", min: String(min), max: String(max), step: String(step), value: String(value), ariaLabel: `${drumName(key)}の${label}`, title: `${title}(ダブルクリックで元の値)` });
+    input.dataset.kitField = `${key}:shape:${id}`;
+    const out = el("output", { className: "num fine", textContent: text(value) });
+    input.addEventListener("input", () => (out.textContent = text(Number(input.value))));
+    input.addEventListener("change", () => change((s) => set(s, Number(input.value))));
+    input.addEventListener("dblclick", () => change((s) => set(s, reset)));
+    return el("label", { className: "inline fine kit-knob" }, [`${label} `, input, out]);
+  };
+  const parts: HTMLElement[] = SHAPE_KNOBS.map(({ knob, label, step, text, title }) => {
+    const r = SHAPE_RANGE[knob];
+    // (A recording cannot ring longer than it is; a plain drum's slider goes to 3×.)
+    const max = knob === "decay" ? (plain ? 3 : 1) : r.max;
+    return slider(knob, label, r.min, max, step, Math.min(max, shown[knob]), text, title, knob === "decay" ? 1 : 0, (s, v) => (s[knob] = v));
+  });
+  if (plain) {
+    for (const knob of TONE_KNOBS[drumKindOf(key)]) {
+      const r = TONE_RANGE[knob];
+      const base = toneOf(undefined, knob);
+      parts.push(
+        slider(`tone:${knob}`, r.label, r.min, r.max, 0.05, toneOf(shown.tone, knob), (v) => `${Math.round(v * 100)}%`, r.title, base, (s, v) => {
+          const tone = { ...s.tone };
+          if (v === base) delete tone[knob];
+          else tone[knob] = v;
+          s.tone = tone;
+        }),
+      );
+    }
+    parts.push(slider("gain", "音量", 0, 2, 0.05, shown.gain, (v) => `${Math.round(v * 100)}%`, "この楽器だけの音量", 1, (s, v) => (s.gain = v)));
+  }
+  const reverse = el("input", { type: "checkbox", checked: shown.reverse, ariaLabel: `${drumName(key)}を逆再生` });
+  reverse.dataset.kitField = `${key}:shape:reverse`;
+  reverse.addEventListener("change", () => change((s) => (s.reverse = reverse.checked)));
+  parts.push(el("label", { className: "inline fine" }, [reverse, " 逆再生"]));
+  const shaped = isShaped(shown);
+  if (own && shaped) {
+    parts.push(
+      button("音作りを戻す", "small", () => {
+        rollPanel.updateKit((k) => {
+          const target = slotFor(k, key);
+          if (!target) return;
+          // (A plain drum's slot is only its 音作り: it goes. A recording's keeps its sound and its cut.)
+          if (!target.sample) k.slots = k.slots.filter((x) => x.key !== key);
+          else Object.assign(target, { ...newSlot(key, target.sample, target.name), start: target.start, end: target.end, fade: target.fade, gain: target.gain });
+        });
+        client.kitHit(key);
+      }),
+    );
+  }
+  const fold = el("details", { className: "kit-shape" }, [el("summary", { className: "fine", textContent: shaped ? "音作り ●" : "音作り" }), el("div", { className: "kit-knobs" }, parts)]);
+  fold.open = kitShapeOpen.has(key);
+  fold.addEventListener("toggle", () => {
+    if (fold.open) kitShapeOpen.add(key);
+    else kitShapeOpen.delete(key);
+  });
+  return fold;
+}
+
 function renderKitPanel(): void {
   // (The list is drawn again after each change: the field being typed in gets the focus back.)
   const focused = document.activeElement instanceof HTMLElement && kitList.contains(document.activeElement) ? document.activeElement.dataset.kitField ?? null : null;
@@ -2435,6 +2536,7 @@ function renderKitPanel(): void {
     ];
     if (slot?.sample && audio) {
       const gain = el("input", { type: "range", min: "0", max: "2", step: "0.05", value: String(slot.gain), ariaLabel: "音量" });
+      gain.dataset.kitField = `${key}:音量`;
       gain.addEventListener("change", () => edit((s) => (s.gain = Number(gain.value))));
       gain.addEventListener("dblclick", () => edit((s) => (s.gain = 1)));
       parts.push(
@@ -2462,8 +2564,12 @@ function renderKitPanel(): void {
         ),
       );
     } else if (slot) {
-      parts.push(button("×", "small", () => rollPanel.updateKit((k) => (k.slots = k.slots.filter((x) => x.key !== key)))));
+      const remove = button("×", "small", () => rollPanel.updateKit((k) => (k.slots = k.slots.filter((x) => x.key !== key))));
+      remove.title = isShaped(slot) ? "この鍵の音作りを消して、元の簡易ドラムに戻します" : "この行を外します";
+      parts.push(remove);
     }
+    // 音作り: for a key that plays its own recording or the plain drum (one on its partner's recording follows that).
+    if (audio || soundKey(kit, key) === null) parts.push(kitShapeFold(key, slot, !audio));
     const row = el("div", { className: `kit-row${slot?.sample ? " own" : ""}` }, parts);
     // A file dropped on a row goes to that key.
     row.addEventListener("dragover", (e) => {
@@ -2494,7 +2600,7 @@ const kitPanel = el("section", { className: "panel kit-panel" }, [
   el("div", { className: "row" }, [el("span", { className: "control-label", textContent: "ドラムキット" }), button("ドラムの音を追加(複数可)", "small primary", () => kitFileInput.click()), kitFileInput, kitOneInput]),
   el("p", {
     className: "fine help",
-    textContent: "鍵(GM ドラムの配置)ごとに 1 つの音を、録音どおりに 1 回鳴らします。ファイル名(kick・snare・hihat・clap・crash など)から鍵を自動で決めます。行にファイルをドロップするとその鍵に入ります。素材の画面で波形を選んで「ドラムキットへ」でも送れます。音のない鍵は簡易ドラムで鳴ります。この画面では鍵盤がキットを鳴らします。",
+    textContent: "鍵(GM ドラムの配置)ごとに 1 つの音を、録音どおりに 1 回鳴らします。ファイル名(kick・snare・hihat・clap・crash など)から鍵を自動で決めます。行にファイルをドロップするとその鍵に入ります。素材の画面で波形を選んで「ドラムキットへ」でも送れます。音のない鍵は簡易ドラムで鳴ります。どの鍵も「音作り」で、高さ・長さ・アタック・明るさ・歪み・パン・逆再生を楽器ごとに変えられます(簡易ドラムは音色のつまみと音量も)。ドラムトラックのエフェクトは、その後ろに全体へかかります。この画面では鍵盤がキットを鳴らします。",
   }),
   kitList,
   el("div", { className: "row" }, [el("label", { className: "inline fine" }, ["鍵を追加 ", kitAddKey])]),
@@ -3482,7 +3588,9 @@ function songTracks(project: ReturnType<typeof rollPanel.snapshot>, only: string
     const notes = range ? loopNotes(all, range.startSec, range.lengthSec) : all;
     if (t.kind === "drum") {
       // The kit: each key its sound (as the engine has it), or the plain drum sound.
-      out.push({ id: t.id, instrument: null, samples: kit.samples.map((id) => (id ? (kitBuffers.get(Number(id.slice("kit:".length))) ?? null) : null)), drumKeys: kit.keys, notes, ...mix });
+      // (Only the keys its notes strike: a render carries its own copy of every hit it is given.)
+      const struck = new Set(notes.map((n) => n.note));
+      out.push({ id: t.id, instrument: null, samples: kit.samples.map((id, key) => (id && struck.has(key) ? (kitBuffers.get(Number(id.slice("kit:".length))) ?? null) : null)), drumKeys: kit.keys, notes, ...mix });
       continue;
     }
     // A part on the plain backing synth (簡易シンセ), as it plays on the page.

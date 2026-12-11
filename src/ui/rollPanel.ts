@@ -322,7 +322,7 @@ export class RollPanel {
     up: button("半音上げる", "small", () => this.transposeTrack(1), "選んだトラックの音符を全部、半音上げます"),
     octDown: button("1 オクターブ下げる", "small", () => this.transposeTrack(-12)),
     octUp: button("1 オクターブ上げる", "small", () => this.transposeTrack(12)),
-    dup: button("トラックを複製", "small", () => this.duplicateTrack(), "選んだトラックを、音符・エフェクト・音量ごと複製します"),
+    dup: button("トラックを複製", "small", () => this.duplicateTrack(), "選んだトラックを、音符・FX・音量ごと複製します"),
   };
   private readonly markerList = el("div", { className: "row tempo-list marker-list" });
   // 原曲・伴奏: a long recording on an audio track of its own (the page decodes and keeps it).
@@ -341,7 +341,7 @@ export class RollPanel {
     this.roll.selectMode = !this.roll.selectMode;
     this.refreshButtons();
   });
-  private readonly undoButton = button("元に戻す", "small", () => this.undo(), "Ctrl+Z(曲・ミックスの画面) — 音符・トラック・ミキサー・エフェクト・テンポなど、曲の変更を 1 つ戻します");
+  private readonly undoButton = button("元に戻す", "small", () => this.undo(), "Ctrl+Z(曲・ミックスの画面) — 音符・トラック・ミキサー・FX・テンポなど、曲の変更を 1 つ戻します");
   private readonly redoButton = button("やり直す", "small", () => this.redo(), "Ctrl+Y");
   private readonly deleteButton = button("削除", "small", () => this.roll.deleteSelected());
   private readonly duplicateButton = button("複製", "small", () => this.roll.duplicateSelected(), "選んだ音符の直後にコピーを置きます(Ctrl+D)");
@@ -540,8 +540,8 @@ export class RollPanel {
     el("option", { value: "3", textContent: "和音・伴奏: 強め(+3 dB)" }),
     el("option", { value: "6", textContent: "和音・伴奏: かなり強め(+6 dB)" }),
   ]);
-  /** 自分で入れたエフェクトも整える: the automatic mixing reaches the effects set by hand too (design.md 37). */
-  private readonly tidyOwnBox = el("input", { type: "checkbox", ariaLabel: "自分で入れたエフェクトも整える" });
+  /** 自分で入れた FX も整える: the automatic mixing reaches the effects set by hand too (design.md 37). */
+  private readonly tidyOwnBox = el("input", { type: "checkbox", ariaLabel: "自分で入れた FX も整える" });
 
   /** Whether the automatic mixing is to tidy the effects set by hand as well. */
   tidyOwn(): boolean {
@@ -569,7 +569,7 @@ export class RollPanel {
   private readonly roomBox = el("div", { className: "room-box" }, [
     el("div", { className: "row tight" }, [
       el("span", { className: "control-label", textContent: "リバーブ" }),
-      el("label", { className: "inline fine", title: "オンのとき、曲全体で 1 つのリバーブ(部屋)を使います。各トラックのエフェクトの「リバーブ」は、その部屋へ送る量(混ぜる量)になり、広さ・こもり・プリディレイはここの値が全トラック共通で使われます。響きがまとまり、処理も軽くなります。オフにすると、トラックごとに別々のリバーブがかかります" }, [this.roomShared, " 共通の 1 つを使う(軽い・響きがまとまる)"]),
+      el("label", { className: "inline fine", title: "オンのとき、曲全体で 1 つのリバーブ(部屋)を使います。各トラックの FX の「リバーブ」は、その部屋へ送る量(混ぜる量)になり、広さ・こもり・プリディレイはここの値が全トラック共通で使われます。響きがまとまり、処理も軽くなります。オフにすると、トラックごとに別々のリバーブがかかります" }, [this.roomShared, " 共通の 1 つを使う(軽い・響きがまとまる)"]),
       ...this.roomInputs.map((r) => r.row),
     ]),
   ]);
@@ -819,7 +819,7 @@ export class RollPanel {
       el("details", { className: "fine hint" }, [
         el("summary", { textContent: "バランスの取り方(目安)" }),
         el("p", { textContent: "まずは下の「まとめて自動ミックス」で目安に整え、「ミックスを診断する」で気になる点を確かめてから、次の手順を参考に耳で直すのが早道です。" }),
-        el("p", { textContent: "1. 基準を 1 本決める(原曲・伴奏か主旋律)。そのメーターが -10 dB 前後になるよう合わせ、以後は動かさない。 2. ほかのトラックを基準より小さく足していく。マスターのピークは -6〜-3 dB に収め、「0 dB 超え」を出さない。 3. 主役・ベース・キックは中央、伴奏・ハモリ・シンバル・効果音は左右へ(パン)。 4. 中域(声の帯域)が混むときはトラックのエフェクトの EQ で少し削る。奥へ下げたい音は高域を削るかリバーブ。 5. マスターのエフェクトは控えめに(ローカット、軽いコンプ程度)。投稿先の音量合わせは書き出しの「音量」で。" }),
+        el("p", { textContent: "1. 基準を 1 本決める(原曲・伴奏か主旋律)。そのメーターが -10 dB 前後になるよう合わせ、以後は動かさない。 2. ほかのトラックを基準より小さく足していく。マスターのピークは -6〜-3 dB に収め、「0 dB 超え」を出さない。 3. 主役・ベース・キックは中央、伴奏・ハモリ・シンバル・効果音は左右へ(パン)。 4. 中域(声の帯域)が混むときはトラックの FX の EQ で少し削る。奥へ下げたい音は高域を削るかリバーブ。 5. マスターの FX は控えめに(ローカット、軽いコンプ程度)。投稿先の音量合わせは書き出しの「音量」で。" }),
       ]),
       this.mixStrips,
       // 自動ミックス (design.md 37): everything the automatic mixing does in one place — the one-shot run and the
@@ -827,7 +827,7 @@ export class RollPanel {
       el("div", { className: "automix-box" }, [
         el("div", { className: "row tight" }, [
           el("span", { className: "control-label", textContent: "自動ミックス" }),
-          button("まとめて自動ミックス", "small primary", () => this.onAutoMixAll(), "トラック名(名前のないものだけ)→ パン(真ん中のままのトラックだけ)→ トラックの EQ → キックに合わせて沈める → 残響 → 音量 → マスター EQ → 広がり → 密度を上げる を、この順で続けて行い、最後に診断を出します(「自分で入れたエフェクトも整える」がオンなら、マスターのコンプも外します。場面の強弱は入りません)。下の設定を使います。それぞれ「元に戻す」で 1 段ずつ戻せます"),
+          button("まとめて自動ミックス", "small primary", () => this.onAutoMixAll(), "トラック名(名前のないものだけ)→ パン(真ん中のままのトラックだけ)→ トラックの EQ → キックに合わせて沈める → 残響 → 音量 → マスター EQ → 広がり → 密度を上げる を、この順で続けて行い、最後に診断を出します(「自分で入れた FX も整える」がオンなら、マスターのコンプも外します。場面の強弱は入りません)。下の設定を使います。それぞれ「元に戻す」で 1 段ずつ戻せます"),
           button("ミックスを診断する", "small", () => this.onDiagnose(), "トラックを 1 本ずつと曲全体を書き出して、聞こえの大きさ・ピーク・気になる点を一覧にします(設定は変えません)"),
           button("密度を上げる", "small", () => this.onDensify(), "市販の曲に比べて音が薄い・ピークばかり高いときに。曲を書き出して測り、飛び出したピーク(ドラムの頭など)だけを丸める高さを決めて、マスターの「ピークを丸める」に入れます(ピークと聞こえの大きさの差を 12 dB まで、最大でもいちばん高いピークの 5 dB 下から)。再生でも書き出しでも効きます。音量や EQ を大きく変えたら押し直してください。元に戻すで戻せます。「まとめて自動ミックス」には入っていません"),
           button("場面の強弱を付ける", "small", () => this.autoDynamics(), "曲全体の音量が一定に聞こえるときに。小節ごとに、鳴っているトラックの数・長さ・強さから厚みを測って場面に分け、薄い場面(鳴っているトラックが少ない所)を最大 3 dB 下げる「マスター音量の線」を引きます。厚い場面の頭には 1 拍前から戻ります。今あるマスター音量の線は置き換えます(元に戻すで戻せます)。「まとめて自動ミックス」には入っていません"),
@@ -836,7 +836,7 @@ export class RollPanel {
           el("label", { className: "inline fine", title: "マスター EQ で寄せる音域の形。標準 / 電子音・ボカロ系は低音と高音が多め / 生楽器系はなだらか" }, ["音域の目安 ", this.balanceSelect]),
           el("label", { className: "inline fine" }, [this.bassLevelSelect]),
           el("label", { className: "inline fine" }, [this.chordsLevelSelect]),
-          el("label", { className: "inline fine", title: "オンにすると、自分で入れたエフェクトも整えます: リバーブは量を役割の目安に(響きの質はそのまま。ベース・ドラム・速いパートは外す)、サイドチェーンは自動の目安に、EQ はつまみを残してローカットを足す(ベースは低い音を削らない位置に)、ベースのコーラス・ステレオ幅・オートパン・ディレイ・リバーブは外す、ディレイは 30% まで。コンプ・サチュレーションなど音色のエフェクトは触りません" }, [this.tidyOwnBox, " 自分で入れたエフェクトも整える"]),
+          el("label", { className: "inline fine", title: "オンにすると、自分で入れた FX も整えます: リバーブは量を役割の目安に(響きの質はそのまま。ベース・ドラム・速いパートは外す)、サイドチェーンは自動の目安に、EQ はつまみを残してローカットを足す(ベースは低い音を削らない位置に)、ベースのコーラス・ステレオ幅・オートパン・ディレイ・リバーブは外す、ディレイは 30% まで。コンプ・サチュレーションなど音色の FX は触りません" }, [this.tidyOwnBox, " 自分で入れた FX も整える"]),
         ]),
         el("details", { className: "automix-steps" }, [
           el("summary", { className: "fine", textContent: "1 つずつ行う(まとめて自動ミックスの中身)" }),
@@ -871,8 +871,8 @@ export class RollPanel {
       ]),
       el("div", { className: "row song-export" }, [
         el("span", { className: "control-label", textContent: "曲の書き出し" }),
-        button("曲を WAV で", "small primary", () => this.onExport("wav"), "全トラックをミックスし、マスターのエフェクトをかけた 1 本の WAV"),
-        button("トラック別の WAV(zip)", "small", () => this.onExport("stems"), "トラックごとに 1 本ずつ(各トラックのエフェクト込み、マスターなし)"),
+        button("曲を WAV で", "small primary", () => this.onExport("wav"), "全トラックをミックスし、マスターの FX をかけた 1 本の WAV"),
+        button("トラック別の WAV(zip)", "small", () => this.onExport("stems"), "トラックごとに 1 本ずつ(各トラックの FX 込み、マスターなし)"),
         button("MIDI(.mid)", "small", () => this.onExport("mid"), "音符だけを MIDI ファイルに(別の DAW へ持っていく用)"),
         el("label", { className: "inline fine", title: "ループ範囲だけを、つなぎ目なくループできる長さで書き出します(WAV・トラック別)" }, [this.loopOnlyBox, " ループ範囲だけ"]),
         el("label", { className: "inline", title: "曲の WAV を、投稿先がそろえる聞こえの大きさ(LUFS)に合わせて書き出します。上限はトゥルーピーク -1 dB(リミッター)。「大きめ」は音量を揃えない場所で市販の曲に近い大きさに聞こえるよう、リミッターで数 dB 抑えて持ち上げます(YouTube やニコニコでは下げられるだけなので、そちら向けを選んでください)。トラック別の WAV はそのままです" }, [this.loudnessSelect]),
@@ -2011,7 +2011,7 @@ export class RollPanel {
    * The new effects (null: left), and the counts.
    */
   /**
-   * (`own`: 自分で入れたエフェクトも整える — a hand-set one is changed too: where none is wanted it goes, otherwise
+   * (`own`: 自分で入れた FX も整える — a hand-set one is changed too: where none is wanted it goes, otherwise
    * `own` says what it becomes; counted in `tidied`.)
    */
   private autoEffect<K extends "duck" | "reverb">(
@@ -2097,7 +2097,7 @@ export class RollPanel {
   }
 
   /**
-   * 自分で入れたエフェクトも整える, the rest: on a bass, what widens or smears it (chorus, stereo width, auto-pan, delay,
+   * 自分で入れた FX も整える, the rest: on a bass, what widens or smears it (chorus, stereo width, auto-pan, delay,
    * reverb) off — the lows in the middle, mono and dry; elsewhere a delay over 30% brought to 30%.
    */
   tidyOwnEffects(): void {
@@ -2122,7 +2122,7 @@ export class RollPanel {
       said.push(`「${t.name}」${off.join("・")}${roles[i] === "bass" ? "をオフ" : ""}`);
       return fx;
     });
-    this.applyTrackFx(fxs, said.length ? `エフェクトを整えました: ${said.join("、")}。「元に戻す」で戻せます。` : "ベースの広がり系エフェクトや、大きすぎるディレイはありませんでした。");
+    this.applyTrackFx(fxs, said.length ? `FX を整えました: ${said.join("、")}。「元に戻す」で戻せます。` : "ベースの広がり系 FX や、大きすぎるディレイはありませんでした。");
   }
 
   /** パンを自動で広げる: the chords and accompaniment out to the sides, the rest in the middle (tracks with a pan line left alone). */
@@ -2240,7 +2240,7 @@ export class RollPanel {
       fx.clip = { on: true, thresholdDb: rounding.thresholdDb };
     });
     this.onTrackChange();
-    this.info.textContent = `マスターの「ピークを丸める」を ${rounding.thresholdDb.toFixed(1).replace("-", "−")} dBFS(いちばん高いピークの ${rounding.underPeakDb.toFixed(1)} dB 下)に入れました。ピークと聞こえの大きさの差: ${rounding.beforePlr.toFixed(1)} → ${rounding.afterPlr.toFixed(1)} dB${rounding.afterPlr > target + 0.3 ? `(目安の ${target} dB には届いていません。これ以上は歪みが聞こえやすいので止めています)` : ""}。${this.project.masterAuto.length ? "マスター音量の線(場面の強弱)がある曲なので、書き出した曲全体で測ると差はこれより大きく出ます(線が薄い場面を下げるぶん。この数字は線をかける前のものです)。" : ""}再生して、ドラムの頭が潰れて聞こえたらマスターのエフェクトで高さを上げてください。「元に戻す」(Ctrl + Z)で戻せます。`;
+    this.info.textContent = `マスターの「ピークを丸める」を ${rounding.thresholdDb.toFixed(1).replace("-", "−")} dBFS(いちばん高いピークの ${rounding.underPeakDb.toFixed(1)} dB 下)に入れました。ピークと聞こえの大きさの差: ${rounding.beforePlr.toFixed(1)} → ${rounding.afterPlr.toFixed(1)} dB${rounding.afterPlr > target + 0.3 ? `(目安の ${target} dB には届いていません。これ以上は歪みが聞こえやすいので止めています)` : ""}。${this.project.masterAuto.length ? "マスター音量の線(場面の強弱)がある曲なので、書き出した曲全体で測ると差はこれより大きく出ます(線が薄い場面を下げるぶん。この数字は線をかける前のものです)。" : ""}再生して、ドラムの頭が潰れて聞こえたらマスターの FX で高さを上げてください。「元に戻す」(Ctrl + Z)で戻せます。`;
   }
 
   /** The fitted master EQ applied (one step to undo), what it did said, and the chart drawn. */
@@ -2558,7 +2558,7 @@ export class RollPanel {
       const fx = button("FX", `small toggle${fxOn ? " on" : ""}`, () => {
         this.selectTrack(i);
         this.onOpenFx();
-      }, fxOn ? "このトラックにエフェクトがかかっています(押すとエフェクトを開きます)" : "このトラックのエフェクトを開きます");
+      }, fxOn ? "このトラックに FX がかかっています(押すと FX を開きます)" : "このトラックの FX を開きます");
       const plays = this.playsLabel(t);
       const far = this.farWarning(t);
       const shift = far ? this.octaveFitOf(t) : 0;
@@ -2580,7 +2580,7 @@ export class RollPanel {
         ? button(`自動 ${autos.join("・")}`, "small mix-auto", () => {
             this.selectTrack(i);
             this.onOpenFx();
-          }, `自動ミックスで入れた設定: ${autos.join("・")}。押すとエフェクトを開きます(手で変えると自分の設定になり、自動では触らなくなります)`)
+          }, `自動ミックスで入れた設定: ${autos.join("・")}。押すと FX を開きます(手で変えると自分の設定になり、自動では触らなくなります)`)
         : el("span", { className: "mix-auto" });
       const strip = el("div", { className: `mix-strip${i === this.selected ? " selected" : ""}` }, [
         el("span", { className: "mix-name", textContent: t.name, title: t.name }),
@@ -2612,7 +2612,7 @@ export class RollPanel {
       el("span", { className: "mix-fader" }, [el("span", { className: "meter vertical tall" }, [this.masterFills[1]])]),
       this.masterTexts[1],
       this.clipMarks[1],
-      button("FX", "small", () => this.onOpenMasterFx(), "マスター(曲全体)のエフェクトを開きます"),
+      button("FX", "small", () => this.onOpenMasterFx(), "マスター(曲全体)の FX を開きます"),
     ]);
     this.mixStrips.replaceChildren(...strips, master);
   }
@@ -2698,7 +2698,7 @@ export class RollPanel {
         ? button("FX", "small toggle on fx-mark track-fx", () => {
             this.selectTrack(i);
             this.onOpenFx();
-          }, "このトラックにエフェクトがかかっています(押すとエフェクトを開きます)")
+          }, "このトラックに FX がかかっています(押すと FX を開きます)")
         : null;
       remove.hidden = this.project.tracks.length < 2;
       // A track on a cut: straight to that cut's settings on the 素材 side.

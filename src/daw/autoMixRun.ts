@@ -237,7 +237,7 @@ export function installAutoMix(deps: AutoMixDeps): void {
       const at = (a: number) => tried.find((t) => t.attackDb === a)!.punchDb.toFixed(1);
       const names = kickKeys(project.kit).map((k) => `「${drumName(k)}」`).join("・");
       const said = attack
-        ? `ドラムキットの${names}だけに、トランジェントのアタック +${attack} dB を入れました(低音でのキックの立ち上がり ${at(0)} → ${at(attack)} dB、目安 ${PUNCH_DB} dB 以上)。スネアやハットの立ち上がりはそのままです。ドラムキットの「音作り」→「エフェクト」で変えられます。`
+        ? `ドラムキットの${names}だけに、トランジェントのアタック +${attack} dB を入れました(低音でのキックの立ち上がり ${at(0)} → ${at(attack)} dB、目安 ${PUNCH_DB} dB 以上)。スネアやハットの立ち上がりはそのままです。ドラムキットの「音作り」→「FX」で変えられます。`
         : Number(at(0)) >= PUNCH_DB
           ? `キックの立ち上がりは ${at(0)} dB で、目安(${PUNCH_DB} dB 以上)に届いています。`
           : `キックの立ち上がりは ${at(0)} dB で目安(${PUNCH_DB} dB)より弱めですが、キックのアタックを上げてもほとんど変わらないので入れていません(ベースを少し下げると出ます)。`;
@@ -487,7 +487,7 @@ export function installAutoMix(deps: AutoMixDeps): void {
     note("残響");
     if (tidy) {
       rollPanel.tidyOwnEffects();
-      note("エフェクトの整理");
+      note("FX の整理");
       // (A compressor on the master widens the gap between the peak and the loudness that 密度を上げる narrows.)
       if (rollPanel.masterCompressorOff()) said.push("マスターのコンプ: 自分で入れていたマスターのコンプを外しました(ドラムの頭を通してほかを下げ、ピークと聞こえの大きさの差を広げるため。密度は最後の「密度を上げる」で詰めます)。");
     }
@@ -562,7 +562,7 @@ export function installAutoMix(deps: AutoMixDeps): void {
       // What stands out.
       const points: string[] = [];
       if (whole.correlation > 0.95) points.push(`左右の広がりがほとんどありません(${wide})。和音・伴奏を左右に振るか、リバーブを少し足すと広がります。目安は相関 0.7〜0.9。`);
-      else if (whole.correlation < 0.5) points.push(`左右が広がりすぎています(${wide})。スマホのスピーカーなど 1 つで鳴らすと音が痩せます。ステレオ幅のエフェクトやパンを控えめにしてください。`);
+      else if (whole.correlation < 0.5) points.push(`左右が広がりすぎています(${wide})。スマホのスピーカーなど 1 つで鳴らすと音が痩せます。ステレオ幅の FX やパンを控えめにしてください。`);
       // Leaning to one side (over 400 Hz, where the ear places a sound): the panned tracks are not shared out.
       if (Math.abs(whole.balanceDb) > 1.5) {
         const to = whole.balanceDb > 0 ? "左" : "右";
@@ -570,7 +570,7 @@ export function installAutoMix(deps: AutoMixDeps): void {
         points.push(`音が${to}に寄っています(中高域で${to}が ${Math.abs(whole.balanceDb).toFixed(1)} dB 大きい)。${to}に振ったトラックのうち大きいものを${other}へ移すと釣り合います。目安は 1 dB 以内。`);
       }
       // A compressor on the master (the automatic mixing never puts one there).
-      if (project.masterFx.compressor.on) points.push(`マスターにコンプが入っています(レシオ ${project.masterFx.compressor.ratio}:1)。マスターのコンプはドラムの頭を通してほかを下げるので、ピークと聞こえの大きさの差を広げがちです(2 曲で測って 0.1〜1.0 dB 広がりました)。音を詰めたいなら、外して「密度を上げる」を使ってください(「自分で入れたエフェクトも整える」をオンにした「まとめて自動ミックス」は外します)。`);
+      if (project.masterFx.compressor.on) points.push(`マスターにコンプが入っています(レシオ ${project.masterFx.compressor.ratio}:1)。マスターのコンプはドラムの頭を通してほかを下げるので、ピークと聞こえの大きさの差を広げがちです(2 曲で測って 0.1〜1.0 dB 広がりました)。音を詰めたいなら、外して「密度を上げる」を使ってください(「自分で入れた FX も整える」をオンにした「まとめて自動ミックス」は外します)。`);
       if (song.peakDb > 0) points.push(`曲全体が 0 dB を超えます(トゥルーピーク +${song.peakDb.toFixed(1)} dB)。再生と書き出しでは抑えますが、そのぶん潰れます。全体の音量(フェーダー)かマスターのコンプのメイクアップを下げると素直な音になります。`);
       const leads = [...lufsOf].filter(([i]) => roles[i] === "lead" || roles[i] === "audio").map(([, l]) => l);
       const lead = leads.length ? Math.max(...leads) : null;
@@ -597,15 +597,15 @@ export function installAutoMix(deps: AutoMixDeps): void {
       const wet = project.tracks.filter((t, i) => heard.has(i) && t.fx.reverb.on);
       // (Many rooms at a little each are fine: counted only when they are also heavy on average.)
       const meanWet = wet.reduce((x, t) => x + t.fx.reverb.mix, 0) / Math.max(1, wet.length);
-      if (wet.length >= 3 && wet.length > (heard.size * 2) / 3 && meanWet >= 0.15) points.push(`${heard.size} 本中 ${wet.length} 本にリバーブがかかっていて、量も平均 ${Math.round(meanWet * 100)}% と多めです。全体がぼやけやすいので、速いパートや低いパートからは外すか、「自分で入れたエフェクトも整える」をオンにして「まとめて自動ミックス」を試してください。`);
+      if (wet.length >= 3 && wet.length > (heard.size * 2) / 3 && meanWet >= 0.15) points.push(`${heard.size} 本中 ${wet.length} 本にリバーブがかかっていて、量も平均 ${Math.round(meanWet * 100)}% と多めです。全体がぼやけやすいので、速いパートや低いパートからは外すか、「自分で入れた FX も整える」をオンにして「まとめて自動ミックス」を試してください。`);
       // (Only when the lows were still short after the fit: a shelf at its top that got there is fine.)
       if (project.masterFx.eq.on && project.masterFx.eq.lowDb >= 6 && (rollPanel.lowsShortDb ?? -Infinity) < -6) points.push("マスター EQ の低音が上限(+6 dB)です。低音が足りない曲は、EQ よりシンセベースを重ねるほうが効果的です(「マスター EQ を目安に寄せる」のあと、足りなければ下にボタンが出ます)。");
       // The bass's lows worked against (a low cut over them, a swaying pan), and names given twice: said up top too.
-      for (const r of rows) for (const n of r.notes) if (/ローカット|左右に揺れる|低音が削れて/.test(n)) points.push(`「${r.name}」: ${n}。ベースは低い音が仕事なので、エフェクトの EQ のローカット・オートパン・フィルターを外すのが目安です。`);
+      for (const r of rows) for (const n of r.notes) if (/ローカット|左右に揺れる|低音が削れて/.test(n)) points.push(`「${r.name}」: ${n}。ベースは低い音が仕事なので、FX の EQ のローカット・オートパン・フィルターを外すのが目安です。`);
       const names = rows.map((r) => r.name);
       const twice = [...new Set(names.filter((n, k) => names.indexOf(n) !== k))];
       if (twice.length) points.push(`同じ名前のトラックがあります(${twice.map((n) => `「${n}」`).join("、")})。見分けやすいように名前を変えてください。`);
-      for (const r of rows) if (r.peakDb !== null && r.peakDb > 0) points.push(`「${r.name}」だけで 0 dB を超えています(+${r.peakDb.toFixed(1)} dB)。トラックの音量かエフェクト(コンプのメイクアップなど)を下げてください。`);
+      for (const r of rows) if (r.peakDb !== null && r.peakDb > 0) points.push(`「${r.name}」だけで 0 dB を超えています(+${r.peakDb.toFixed(1)} dB)。トラックの音量か FX(コンプのメイクアップなど)を下げてください。`);
       rollPanel.showDiagnosis(rows, song, points);
       rollPanel.info.textContent = `診断しました: 曲全体 ${song.lufs.toFixed(1)} LUFS・ピーク ${song.peakDb.toFixed(1)} dBTP、気になる点 ${points.length} 件(下の「診断の結果」)。`;
     } finally {

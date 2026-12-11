@@ -1,4 +1,4 @@
-// The effect rack (エフェクト): the kinds of plug-ins 音MAD makers reach
+// The effect rack (FX): the kinds of plug-ins 音MAD makers reach
 // for — stutter, transient shaper, compressor, EQ, saturation, air, LFO
 // filter, bit crusher, chorus, gate, delay, reverb, mid/side width, auto-pan,
 // limiter —

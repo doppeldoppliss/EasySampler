@@ -717,12 +717,12 @@ legend {
   accent-color: var(--accent);
 }
 
-/* エフェクト: a group that is on shows it in its summary. */
+/* FX: a group that is on shows it in its summary. */
 details.sub.fx > summary.on {
   color: var(--accent);
 }
 
-/* エフェクト: sections in the order the rack applies them, and a line of what is on. */
+/* FX: sections in the order the rack applies them, and a line of what is on. */
 .fx-head {
   margin: 14px 0 2px;
   font-size: 12px;

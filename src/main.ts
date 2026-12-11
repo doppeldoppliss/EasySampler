@@ -1237,7 +1237,7 @@ const BEATS: [string, string][] = [
 /** The track's effect rack (design.md 13.1: effects are the song side's). */
 /**
  * Which rack the effects panel edits: the selected track's, the master's (the whole mix), or one drum's own
- * (design.md 64: the kit view's エフェクト — run over the key's one hit and made part of it).
+ * (design.md 64: the kit view's FX — run over the key's one hit and made part of it).
  */
 let fxTarget: "track" | "master" | "drum" = "track";
 /** The GM key whose effects the panel shows while its target is a drum. */
@@ -1272,7 +1272,7 @@ function bakeDrumSoon(): void {
     if (fxTarget === "drum" && view === "kit") client.kitHit(fxDrum);
   }, 120);
 }
-/** The kit rows' エフェクト marks (by key): shown again when the rack changes without the list being drawn again. */
+/** The kit rows' FX marks (by key): shown again when the rack changes without the list being drawn again. */
 const kitFxMarks = new Map<number, () => void>();
 
 function fxRange(label: string, min: number, max: number, step: number, get: () => number, set: (f: FxSettings, v: number) => void, format: (v: number) => string): HTMLElement {
@@ -1407,11 +1407,11 @@ function fxHead(text: string): HTMLElement {
   return el("h3", { className: "fx-head", textContent: text });
 }
 
-const fxResetButton = button("エフェクトをすべてオフに", "small", () => {
+const fxResetButton = button("FX をすべてオフに", "small", () => {
   updateFx((f) => Object.assign(f, structuredClone(DEFAULT_FX)));
   refreshControls();
   if (fxTarget === "drum") return;
-  rollPanel.info.textContent = `${fxTarget === "master" ? "マスター" : `トラック「${rollPanel.trackName}」`}のエフェクトをすべてオフにしました。「元に戻す」(Ctrl + Z)で戻せます。`;
+  rollPanel.info.textContent = `${fxTarget === "master" ? "マスター" : `トラック「${rollPanel.trackName}」`}の FX をすべてオフにしました。「元に戻す」(Ctrl + Z)で戻せます。`;
 });
 
 const fxTargetRow = el("div", { className: "row" }, [el("span", { className: "fine", textContent: "かける先:" }), fxTrackButton, fxMasterButton]);
@@ -1421,10 +1421,10 @@ const fxDrumRow = el("div", { className: "row", hidden: true }, [fxDrumText, but
 const fxDrumNote = el("p", {
   className: "fine",
   hidden: true,
-  textContent: "この楽器の 1 打だけにかけて、余韻(リバーブやディレイの残り)ごと音に焼き込みます(上から順に)。つまみを止めると作り直して鳴らします。音作りの「音量」と「パン」はエフェクトの後ろです。曲の拍に合わせるもの(スタッター・ゲート・サイドチェーン)と、連打をまとめて抑えるコンプは、ドラムトラックのエフェクトで(ミックスの画面)。ディレイ・フィルターの揺れ・オートパンの速さは、曲の最初のテンポに合わせます。リバーブはこの楽器だけの響きです(ミックスの「共通の 1 つを使う」とは別)。",
+  textContent: "この楽器の 1 打だけにかけて、余韻(リバーブやディレイの残り)ごと音に焼き込みます(上から順に)。つまみを止めると作り直して鳴らします。音作りの「音量」と「パン」は FX の後ろです。曲の拍に合わせるもの(スタッター・ゲート・サイドチェーン)と、連打をまとめて抑えるコンプは、ドラムトラックの FX で(ミックスの画面)。ディレイ・フィルターの揺れ・オートパンの速さは、曲の最初のテンポに合わせます。リバーブはこの楽器だけの響きです(ミックスの「共通の 1 つを使う」とは別)。",
 });
 const fxPanel = el("details", { className: "panel fx-panel" }, [
-  el("summary", { className: "row" }, [el("span", { className: "control-label", textContent: "エフェクト" }), fxTrackLabel, fxActiveLine]),
+  el("summary", { className: "row" }, [el("span", { className: "control-label", textContent: "FX" }), fxTrackLabel, fxActiveLine]),
   fxTargetRow,
   fxDrumRow,
   fxDrumNote,
@@ -2216,7 +2216,7 @@ function rebuildKit(force = false): void {
  * through the track's effects and the master, as it sounds in the song.
  */
 function routeKeyboard(): void {
-  keysTitle.textContent = songSide() ? `鍵盤(「${rollPanel.trackName}」をエフェクト込みで)` : view === "kit" ? "鍵盤(ドラムキット)" : "試し弾き";
+  keysTitle.textContent = songSide() ? `鍵盤(「${rollPanel.trackName}」を FX 込みで)` : view === "kit" ? "鍵盤(ドラムキット)" : "試し弾き";
   keysNote.hidden = view !== "material";
   const editing = material && cuts[current] ? instrumentId(material.id, cuts[current].id) : null;
   const spec = rollPanel.kitSpec();
@@ -2548,8 +2548,8 @@ function kitShapeFold(key: number, own: KitSlot | undefined, plain: boolean): HT
   parts.push(el("label", { className: "inline fine" }, [reverse, " 逆再生"]));
   // The key's own effects (design.md 64): the panel opens under the row.
   const fxOpen = fxTarget === "drum" && fxDrum === key;
-  const fxButton = button("エフェクト", `small toggle${fxOpen ? " on" : ""}`, () => (fxOpen ? closeDrumFx() : openDrumFx(key)));
-  fxButton.title = "この楽器だけにエフェクトをかけます(EQ・コンプ・歪み・ディレイ・リバーブなど)。1 打に焼き込むので、再生は重くなりません";
+  const fxButton = button("FX", `small toggle${fxOpen ? " on" : ""}`, () => (fxOpen ? closeDrumFx() : openDrumFx(key)));
+  fxButton.title = "この楽器だけに FX をかけます(EQ・コンプ・歪み・ディレイ・リバーブなど)。1 打に焼き込むので、再生は重くなりません";
   fxButton.dataset.kitField = `${key}:fx`;
   parts.push(fxButton);
   const summary = el("summary", { className: "fine" });
@@ -2567,12 +2567,12 @@ function kitShapeFold(key: number, own: KitSlot | undefined, plain: boolean): HT
     refreshControls();
     client.kitHit(key);
   });
-  restore.title = "この楽器の音作りとエフェクトを、すべて元に戻します";
+  restore.title = "この楽器の音作りと FX を、すべて元に戻します";
   const mark = () => {
     const now = slotFor(rollPanel.kit, key) ?? shown;
     const rack = hitFx(now);
     const names = rack ? fxSummaries.filter(({ key: k }) => rack[k].on).map(({ label }) => label.replace(/\(.*\)$/, "")) : [];
-    fxButton.textContent = names.length ? `エフェクト(${names.join("、")})` : "エフェクト";
+    fxButton.textContent = names.length ? `FX(${names.join("、")})` : "FX";
     summary.textContent = isShaped(now) ? "音作り ●" : "音作り";
     restore.hidden = !own || !isShaped(now);
   };
@@ -2729,7 +2729,7 @@ const kitPanel = el("section", { className: "panel kit-panel" }, [
   el("div", { className: "row" }, [el("span", { className: "control-label", textContent: "ドラムキット" }), button("ドラムの音を追加(複数可)", "small primary", () => kitFileInput.click()), kitFileInput, kitOneInput]),
   el("p", {
     className: "fine help",
-    textContent: "鍵(GM ドラムの配置)ごとに 1 つの音を、録音どおりに 1 回鳴らします。ファイル名(kick・snare・hihat・clap・crash など)から鍵を自動で決めます。行にファイルをドロップするとその鍵に入ります。素材の画面で波形を選んで「ドラムキットへ」でも送れます。音のない鍵は簡易ドラムで鳴ります。どの鍵も「音作り」で、高さ・長さ・アタック・明るさ・歪み・パン・逆再生を楽器ごとに変えられます(簡易ドラムは音色のつまみと音量も)。「音作り」の中の「エフェクト」で、EQ・コンプ・ディレイ・リバーブなどもその楽器だけにかけられます。ドラムトラックのエフェクトは、その後ろに全体へかかります。この画面では鍵盤がキットを鳴らします。",
+    textContent: "鍵(GM ドラムの配置)ごとに 1 つの音を、録音どおりに 1 回鳴らします。ファイル名(kick・snare・hihat・clap・crash など)から鍵を自動で決めます。行にファイルをドロップするとその鍵に入ります。素材の画面で波形を選んで「ドラムキットへ」でも送れます。音のない鍵は簡易ドラムで鳴ります。どの鍵も「音作り」で、高さ・長さ・アタック・明るさ・歪み・パン・逆再生を楽器ごとに変えられます(簡易ドラムは音色のつまみと音量も)。「音作り」の中の「FX」で、EQ・コンプ・ディレイ・リバーブなどもその楽器だけにかけられます。ドラムトラックの FX は、その後ろに全体へかかります。この画面では鍵盤がキットを鳴らします。",
   }),
   kitList,
   el("div", { className: "row" }, [
@@ -2793,7 +2793,7 @@ const songTab = el("button", { type: "button", className: "view-tab", role: "tab
 kitTab.addEventListener("click", () => setView("kit"));
 materialTab.addEventListener("click", () => setView("material"));
 songTab.addEventListener("click", () => setView("song"));
-const mixTab = el("button", { type: "button", className: "view-tab", role: "tab" }, [el("span", { className: "view-tab-title", textContent: "ミックス" }), el("span", { className: "fine view-tab-info", textContent: "音量・パン・エフェクト・書き出し" })]);
+const mixTab = el("button", { type: "button", className: "view-tab", role: "tab" }, [el("span", { className: "view-tab-title", textContent: "ミックス" }), el("span", { className: "fine view-tab-info", textContent: "音量・パン・FX・書き出し" })]);
 mixTab.addEventListener("click", () => setView("mix"));
 const viewTabs = el("nav", { className: "view-tabs", role: "tablist", ariaLabel: "表示" }, [materialTab, kitTab, songTab, mixTab]);
 
@@ -3848,7 +3848,7 @@ async function exportSong(kind: "wav" | "stems" | "mid"): Promise<void> {
         const even = evenStems(rendered.map((r) => r.channels));
         const entries: ZipEntry[] = rendered.map((r, i) => ({ name: `${stamp}/${r.name}`, data: new Uint8Array(encodeWavBytes(even.stems[i], rate, songInfo, undefined, { bits: 24 })) }));
         const lowered = even.gain < 1 ? `。音割れしないよう全部を同じだけ ${(20 * Math.log10(even.gain)).toFixed(1)} dB 下げました` : "";
-        built = { key, blob: new Blob([zipStore(entries)], { type: "application/zip" }), fileName: `${stamp}_トラック別.zip`, summary: `WAV ${rendered.length} 本(24bit、同じ長さ、各トラックのエフェクト込み・マスターなし)${lowered}${silenced ? `。ミュート(またはソロの外)のトラック ${silenced} 本は入れていません` : ""}` };
+        built = { key, blob: new Blob([zipStore(entries)], { type: "application/zip" }), fileName: `${stamp}_トラック別.zip`, summary: `WAV ${rendered.length} 本(24bit、同じ長さ、各トラックの FX 込み・マスターなし)${lowered}${silenced ? `。ミュート(またはソロの外)のトラック ${silenced} 本は入れていません` : ""}` };
       }
       songBuilt = built;
     } catch (error) {

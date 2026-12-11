@@ -203,19 +203,9 @@ const fxMasterButton = button("マスター(曲全体)", "small toggle", () => {
   showFxTarget();
 });
 rollPanel.onPlayingChange = (playing) => {
-  refreshSongStops();
   if (!playing) return;
   client.stopPreview();
 };
-// The song playing on in the 素材 / ドラムキット view: a stop for it there (its own controls are in the 曲 view).
-const songStops = [0, 1].map(() => button("■ 曲を止める", "small song-stop", () => rollPanel.pause()));
-for (const b of songStops) b.title = "曲の再生を止めます(位置はそのまま。曲の画面で続きから再生できます)";
-const kitTransport = el("div", { className: "sticky-transport kit-transport axis-kit" }, [el("div", { className: "row tight transport" }, [songStops[1]])]);
-function refreshSongStops(): void {
-  const on = rollPanel.playing && (view === "material" || view === "kit");
-  for (const b of songStops) b.hidden = !on;
-  kitTransport.hidden = !on;
-}
 
 // A control that was just changed gives the focus back, so Space / Ctrl+Z keep working after a dropdown.
 document.addEventListener("change", (event) => {
@@ -2835,7 +2825,6 @@ function setView(next: View): void {
   keysAway = next === "mix";
   rollPanel.setMixVisible(next === "mix");
   showPinned();
-  refreshSongStops();
   // (A material preview does not follow into the other views.)
   if (next !== "material") client.stopPreview();
   else {
@@ -2850,9 +2839,14 @@ function setView(next: View): void {
   window.scrollTo({ top: 0 });
 }
 
-// The play controls follow the page's scroll (in the 素材 view: ▶, 元の音 | 仕上がり, the time; in the 曲 view: the song's).
-const materialTransport = el("div", { className: "sticky-transport material-transport axis-material" }, [el("div", { className: "row tight transport" }, [playButton, modeToggle, seekClock, songStops[0]])]);
-const workspace = el("main", { className: "workspace", hidden: true }, [viewTabs, guide, materialTransport, materialPanel, tunePanel, kitTransport, kitPanel, keysPanel, rollPanel.transport, rollPanel.element, rollPanel.mixElement, fxPanel, exportPanel, detailsPanel]);
+// The play controls follow the page's scroll. The song's bar is in every view (design.md 67); the 素材 view has
+// the material's own under it (▶, 元の音 | 仕上がり, the time), each named there so the two ▶ are told apart.
+const materialTransport = el("div", { className: "sticky-transport material-transport axis-material" }, [
+  el("div", { className: "row tight transport" }, [el("span", { className: "fine bar-name", textContent: "素材" }), playButton, modeToggle, seekClock]),
+]);
+const workspace = el("main", { className: "workspace", hidden: true }, [viewTabs, rollPanel.transport, guide, materialTransport, materialPanel, tunePanel, kitPanel, keysPanel, rollPanel.element, rollPanel.mixElement, fxPanel, exportPanel, detailsPanel]);
+// (The material's bar stays under the song's while the page scrolls: it is told how tall that one is.)
+new ResizeObserver(() => workspace.style.setProperty("--song-bar", `${Math.round(rollPanel.transport.getBoundingClientRect().height)}px`)).observe(rollPanel.transport);
 fxPanel.before(fxHome);
 setView(view);
 
@@ -3339,9 +3333,8 @@ window.addEventListener("keydown", (event) => {
     pickerListen.click();
     return;
   }
-  if (view === "kit") return;
-  // (The song plays with no material open too.)
-  if (songSide() || rollPanel.playing) {
+  // (The song plays with no material open too. In the 素材 view Space is the material's ▶, and stops a song playing.)
+  if (songSide() || view === "kit" || rollPanel.playing) {
     event.preventDefault();
     rollPanel.toggle();
     return;

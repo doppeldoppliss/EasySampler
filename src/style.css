@@ -1221,9 +1221,9 @@ body.keys-pinned {
   white-space: nowrap;
 }
 /* Each view shows its own panels: 素材 (axis-material), ドラムキット (axis-kit), 曲 (axis-song), ミックス (axis-mix);
-   the song's play bar (axis-play) in 曲 and ミックス. */
-.workspace[data-view="material"] > :is(.axis-song, .axis-kit, .axis-mix, .axis-play),
-.workspace[data-view="kit"] > :is(.axis-material, .axis-song, .axis-mix, .axis-play),
+   the song's play bar is in all of them. */
+.workspace[data-view="material"] > :is(.axis-song, .axis-kit, .axis-mix),
+.workspace[data-view="kit"] > :is(.axis-material, .axis-song, .axis-mix),
 .workspace[data-view="song"] > :is(.axis-material, .axis-kit, .axis-mix),
 .workspace[data-view="mix"] > :is(.axis-material, .axis-kit, .axis-song) {
   display: none;
@@ -1417,9 +1417,31 @@ button.recording { background: var(--warn); color: var(--accent-text); border-co
     top: calc(48px + env(safe-area-inset-top, 0px));
   }
 }
-.workspace:is([data-view="song"], [data-view="mix"]) > .song-transport,
 .workspace[data-view="mix"] > .mix-panel {
   order: 1;
+}
+/* The song's bar in every view. Where the keys are not the song's (素材, ドラムキット) it has no 録音; in the 素材 view
+   the material's own bar stays under it, and each says whose it is. */
+.workspace:is([data-view="material"], [data-view="kit"]) .song-transport .record-button,
+.workspace:not([data-view="material"]) .bar-name {
+  display: none;
+}
+.bar-name {
+  font-weight: 600;
+}
+.sticky-transport.material-transport {
+  top: calc(var(--song-bar, 0px) + 6px);
+  z-index: 2;
+}
+@media (min-width: 601px) {
+  .sticky-transport.material-transport {
+    padding-right: 12px;
+  }
+}
+@media (max-width: 600px) {
+  .sticky-transport.material-transport {
+    top: calc(48px + env(safe-area-inset-top, 0px) + var(--song-bar, 0px) + 6px);
+  }
 }
 .workspace[data-view="mix"] > .fx-panel {
   order: 2;

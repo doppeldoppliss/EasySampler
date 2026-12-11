@@ -753,8 +753,11 @@ export class RollPanel {
       this.commit();
     });
 
-    this.transport = el("div", { className: "sticky-transport song-transport axis-play" }, [
+    // (In every view. Recording takes the keys, which are the song's only in the 曲 and ミックス views: its button is theirs.)
+    this.recordButton.classList.add("record-button");
+    this.transport = el("div", { className: "sticky-transport song-transport" }, [
       el("div", { className: "row roll-transport" }, [
+        el("span", { className: "fine bar-name", textContent: "曲" }),
         this.playButton,
         this.recordButton,
         this.metronomeToggle,

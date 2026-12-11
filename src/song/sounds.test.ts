@@ -77,3 +77,57 @@ describe("audio track clips", () => {
     expect(l[100]).toBeCloseTo(2100 / 10000, 3);
   });
 });
+
+describe("a drum row with more than one hit (design.md 68)", () => {
+  const flat = (value: number, n = 64) => [new Float32Array(n).fill(value)];
+  const play = (s: SampleSound, row: number, velocity: number) => {
+    s.noteOn(row, velocity);
+    const l = new Float32Array(64);
+    const r = new Float32Array(64);
+    s.render(l, r, 64);
+    return l[10];
+  };
+
+  it("a strike between two layers plays both by their shares; past the ends, the nearest", () => {
+    const s = new SampleSound();
+    s.rows = [{ velocities: [0.2, 0.8, 1], hits: [[flat(1)], [flat(2)], [flat(4)]] }];
+    expect(play(s, 0, 0.1)).toBeCloseTo(0.1 * 1, 6);
+    expect(play(s, 0, 0.2)).toBeCloseTo(0.2 * 1, 6);
+    expect(play(s, 0, 0.5)).toBeCloseTo(0.5 * 1.5, 6);
+    expect(play(s, 0, 0.8)).toBeCloseTo(0.8 * 2, 6);
+    expect(play(s, 0, 0.9)).toBeCloseTo(0.9 * 3, 6);
+    expect(play(s, 0, 1)).toBeCloseTo(4, 6);
+    expect(s.idle()).toBe(true);
+  });
+
+  it("two layers of different lengths: each to its own end", () => {
+    const s = new SampleSound();
+    s.rows = [{ velocities: [0, 1], hits: [[flat(1, 16)], [flat(1, 48)]] }];
+    s.noteOn(0, 0.5);
+    const l = new Float32Array(64);
+    s.render(l, new Float32Array(64), 64);
+    expect([l[8], l[32], l[50]].map((v) => Math.round(v * 1000) / 1000)).toEqual([0.5, 0.25, 0]);
+    expect(s.idle()).toBe(true);
+  });
+
+  it("takes follow one another: never the same twice running, all of them heard, the same order every time", () => {
+    const order = () => {
+      const s = new SampleSound();
+      s.rows = [null, { velocities: [0.8], hits: [[flat(1), flat(2), flat(3), flat(4)]] }];
+      return Array.from({ length: 64 }, () => Math.round(play(s, 1, 1)));
+    };
+    const a = order();
+    for (let i = 1; i < a.length; i++) expect(a[i]).not.toBe(a[i - 1]);
+    expect(new Set(a).size).toBe(4);
+    expect(order()).toEqual(a);
+    // (Not round and round: a hit on every sixteenth would get the same take on every beat.)
+    expect(a.slice(0, 16)).not.toEqual(a.slice(16, 32));
+  });
+
+  it("one hit as before, and a set of one", () => {
+    const s = new SampleSound();
+    s.rows = [flat(3), { velocities: [0.8], hits: [[flat(3)]] }];
+    expect(play(s, 0, 0.5)).toBeCloseTo(1.5, 6);
+    expect(play(s, 1, 0.5)).toBeCloseTo(1.5, 6);
+  });
+});

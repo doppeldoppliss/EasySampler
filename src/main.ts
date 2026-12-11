@@ -65,7 +65,8 @@ import { renderOff } from "./daw/renderClient";
 import { installAutoMix } from "./daw/autoMixRun";
 import { writeMidi } from "./daw/midiWrite";
 import { COMMON_KEYS, detectOnset, guessKey, hitFx, isShaped, KEY_FAMILIES, newSlot, SHAPE_RANGE, shapeFor, slotFor, soundKey, type Kit, type KitSlot, type ShapeKnob } from "./daw/kit";
-import { bakeHit, hitSignature } from "./daw/kitBake";
+import { bakeHits, hitSignature, usualHit } from "./daw/kitBake";
+import type { HitSet } from "./song/sounds";
 import { drumKindOf, TONE_KNOBS, TONE_RANGE, toneOf } from "./song/drumSynth";
 import { drumName } from "./song/parts";
 import { MidiInput } from "./audio/midiInput";
@@ -2134,7 +2135,7 @@ window.addEventListener("beforeunload", (e) => {
 /** The kit's recordings by sample id (kept as audio:<id>), and what the engine plays per key (cut, faded, at its rate). */
 const kitAudio = new Map<string, { name: string; sampleRate: number; channels: Float32Array[] }>();
 const kitBuilt = new Map<number, string>();
-const kitBuffers = new Map<number, Float32Array[]>();
+const kitBuffers = new Map<number, HitSet>();
 
 /** What a kit plays on a key: whose hit (`from`: the key itself, or the partner whose recording it plays), from what, and its signature. */
 function hitPlan(kit: Kit, key: number, bpm: number): { from: number; shape: KitSlot | undefined; audio: { channels: Float32Array[]; sampleRate: number } | null; sig: string } {
@@ -2151,23 +2152,28 @@ function hitPlan(kit: Kit, key: number, bpm: number): { from: number; shape: Kit
 }
 
 /** Hits of a kit that is not the one the engine plays (a snapshot the automatic mixing tries a setting on), by signature. */
-const triedHits = new Map<string, Float32Array[]>();
+const triedHits = new Map<string, HitSet>();
 
 /**
- * The hit a project's kit plays on a key (design.md 65): the engine's own when the kit is as the page has it, else
+ * The hits a project's kit plays on a key (design.md 65): the engine's own when the kit is as the page has it, else
  * made for the asking — the automatic mixing measures a kick with more attack, a kit without what it put in.
  */
-function drumHit(project: { kit: Kit; bpm: number }, key: number): Float32Array[] | null {
+function drumHits(project: { kit: Kit; bpm: number }, key: number): HitSet | null {
   if (!GM_RANGE.includes(key)) return null;
   const { from, shape, audio, sig } = hitPlan(project.kit, key, project.bpm);
   if (kitBuilt.get(from) === sig) return kitBuffers.get(from) ?? null;
   let made = triedHits.get(sig);
   if (!made) {
-    made = bakeHit(from, shape, audio, client.sampleRate, resample, project.bpm);
+    made = bakeHits(from, shape, audio, client.sampleRate, resample, project.bpm);
     if (triedHits.size >= 32) triedHits.delete(triedHits.keys().next().value!);
     triedHits.set(sig, made);
   }
   return made;
+}
+/** The one hit a key's level is read from: the hit as shaped (the usual strength, the first take). */
+function drumHit(project: { kit: Kit; bpm: number }, key: number): Float32Array[] | null {
+  const hits = drumHits(project, key);
+  return hits && usualHit(hits);
 }
 
 /**
@@ -2186,7 +2192,7 @@ function rebuildKit(force = false): void {
     const { shape, audio, sig } = plan;
     live.add(key);
     if (kitBuilt.get(key) === sig) continue;
-    const buffers = bakeHit(key, shape, audio, rate, resample, rollPanel.bpm);
+    const buffers = bakeHits(key, shape, audio, rate, resample, rollPanel.bpm);
     kitBuffers.set(key, buffers);
     kitBuilt.set(key, sig);
     client.setSample(`kit:${key}`, buffers);
@@ -2481,6 +2487,8 @@ const SHAPE_KNOBS: { knob: ShapeKnob; label: string; step: number; text: (v: num
   { knob: "bright", label: "明るさ", step: 1, text: (v) => `${v > 0 ? "+" : ""}${v} dB`, title: "4 kHz から上の高音を上げ下げ" },
   { knob: "drive", label: "歪み", step: 0.05, text: (v) => `${Math.round(v * 100)}%`, title: "歪ませて太く、荒くする(いちばん大きい所の大きさは変えません)" },
   { knob: "pan", label: "パン", step: 0.05, text: (v) => (v === 0 ? "中央" : `${v < 0 ? "左" : "右"} ${Math.round(Math.abs(v) * 100)}`), title: "左右の位置(ドラムトラックのパンの中で)" },
+  { knob: "velTone", label: "強さで音色", step: 0.05, text: (v) => `${Math.round(v * 100)}%`, title: "音符の強さで、音量だけでなく音色も変えます: 弱い音は丸く、強い音は鋭く。ふつうの強さ(80%)の音はそのまま。0% は音量だけ" },
+  { knob: "vary", label: "揺らぎ", step: 0.05, text: (v) => `${Math.round(v * 100)}%`, title: "続けて叩いても毎回わずかに違う音にします(高さ・明るさ・大きさ。簡易ドラムはノイズも)。0% は毎回同じ 1 打" },
 ];
 
 /**
@@ -2532,6 +2540,13 @@ function kitShapeFold(key: number, own: KitSlot | undefined, plain: boolean): HT
     }
     parts.push(slider("gain", "音量", 0, 2, 0.05, shown.gain, (v) => `${Math.round(v * 100)}%`, "この楽器だけの音量", 1, (s, v) => (s.gain = v)));
   }
+  // 強さで音色 and 揺らぎ are heard only over more than one strike: three, soft to hard.
+  const strikes = button("▶ 弱・中・強", "small", () => {
+    [0.3, 0.8, 1].forEach((velocity, i) => setTimeout(() => client.kitHit(key, velocity), i * 380));
+  });
+  strikes.title = "弱い・ふつう・強いの 3 打を続けて鳴らします(「強さで音色」と「揺らぎ」の確かめに)";
+  strikes.dataset.kitField = `${key}:strikes`;
+  parts.push(strikes);
   const reverse = el("input", { type: "checkbox", checked: shown.reverse, ariaLabel: `${drumName(key)}を逆再生` });
   reverse.dataset.kitField = `${key}:shape:reverse`;
   reverse.addEventListener("change", () => change((s) => (s.reverse = reverse.checked)));
@@ -2719,7 +2734,7 @@ const kitPanel = el("section", { className: "panel kit-panel" }, [
   el("div", { className: "row" }, [el("span", { className: "control-label", textContent: "ドラムキット" }), button("ドラムの音を追加(複数可)", "small primary", () => kitFileInput.click()), kitFileInput, kitOneInput]),
   el("p", {
     className: "fine help",
-    textContent: "鍵(GM ドラムの配置)ごとに 1 つの音を、録音どおりに 1 回鳴らします。ファイル名(kick・snare・hihat・clap・crash など)から鍵を自動で決めます。行にファイルをドロップするとその鍵に入ります。素材の画面で波形を選んで「ドラムキットへ」でも送れます。音のない鍵は簡易ドラムで鳴ります。どの鍵も「音作り」で、高さ・長さ・アタック・明るさ・歪み・パン・逆再生を楽器ごとに変えられます(簡易ドラムは音色のつまみと音量も)。「音作り」の中の「FX」で、EQ・コンプ・ディレイ・リバーブなどもその楽器だけにかけられます。ドラムトラックの FX は、その後ろに全体へかかります。この画面では鍵盤がキットを鳴らします。",
+    textContent: "鍵(GM ドラムの配置)ごとに 1 つの音を、録音どおりに 1 回鳴らします。ファイル名(kick・snare・hihat・clap・crash など)から鍵を自動で決めます。行にファイルをドロップするとその鍵に入ります。素材の画面で波形を選んで「ドラムキットへ」でも送れます。音のない鍵は簡易ドラムで鳴ります。どの鍵も「音作り」で、高さ・長さ・アタック・明るさ・歪み・パン・逆再生を楽器ごとに変えられます(簡易ドラムは音色のつまみと音量も)。「強さで音色」は音符の強さで音色も変え、「揺らぎ」は連打を毎回少し違う音にします。「音作り」の中の「FX」で、EQ・コンプ・ディレイ・リバーブなどもその楽器だけにかけられます。ドラムトラックの FX は、その後ろに全体へかかります。この画面では鍵盤がキットを鳴らします。",
   }),
   kitList,
   el("div", { className: "row" }, [
@@ -3721,7 +3736,7 @@ function songTracks(project: ReturnType<typeof rollPanel.snapshot>, only: string
       // (Only the keys its notes strike: a render carries its own copy of every hit it is given.)
       const struck = new Set(notes.map((n) => n.note));
       // (From the project's own kit: the automatic mixing renders snapshots whose kit differs from the page's.)
-      out.push({ id: t.id, instrument: null, samples: kit.keys.map((_, key) => (struck.has(key) ? drumHit(project, key) : null)), drumKeys: kit.keys, notes, ...mix });
+      out.push({ id: t.id, instrument: null, samples: kit.keys.map((_, key) => (struck.has(key) ? drumHits(project, key) : null)), drumKeys: kit.keys, notes, ...mix });
       continue;
     }
     // A part on the plain backing synth (簡易シンセ), as it plays on the page.

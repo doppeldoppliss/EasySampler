@@ -7,6 +7,7 @@
 import type { FxSettings, InstrumentParams, Markers } from "../instrument/types";
 import type { SeqNote } from "../song/parts";
 import type { AutoPoint, MixSettings, Room } from "../song/player";
+import type { DrumHits } from "../song/sounds";
 import type { LongVibrato, NoteBends, PreparedSource } from "./engine";
 
 export interface TrackSpec extends MixSettings {
@@ -45,7 +46,7 @@ export type ToEngine =
   | { type: "noteOff"; note: number }
   | { type: "allOff" }
   // A rendered one-shot (a drum row's sound), kept by id; null forgets it.
-  | { type: "sample"; id: string; channels: Float32Array[] | null }
+  | { type: "sample"; id: string; channels: DrumHits | null }
   | { type: "previewSample"; id: string }
   // A short note on an instrument (placing a note on a track's roll), apart from the keyboard.
   | { type: "preview"; instrument: string; note: number; sec: number }
@@ -55,7 +56,7 @@ export type ToEngine =
   // The kit (design.md 13.2) on the keyboard: on, the keys play the kit's sounds (by sample id, per GM key) instead of the instrument.
   | { type: "liveKit"; on: boolean; samples: (string | null)[]; keys: (number | null)[] }
   // One hit of the kit (a drum row's name tapped), whatever the keyboard plays.
-  | { type: "kitHit"; key: number }
+  | { type: "kitHit"; key: number; velocity?: number }
   | { type: "song"; tracks: TrackSpec[] }
   | { type: "songMix"; id: string; mix: MixSettings }
   | { type: "master"; fx: FxSettings | null }

@@ -13,6 +13,7 @@ import type { MaterialAnalysis } from "../engine/prepare";
 import type { FxSettings, InstrumentParams, Markers } from "../instrument/types";
 import type { SeqNote } from "../song/parts";
 import type { AutoPoint, MixSettings } from "../song/player";
+import type { DrumHits } from "../song/sounds";
 import type { AnalysisRequest, AnalysisResponse } from "../workers/analysis.worker";
 import workletUrl from "../engine/worklet.ts?worker&url";
 
@@ -184,8 +185,8 @@ export class EngineClient {
     this.post({ type: "dropInstrument", id });
   }
 
-  /** A rendered one-shot (a drum row's sound) for the engine, by id; null forgets it. */
-  setSample(id: string, channels: Float32Array[] | null): void {
+  /** A rendered one-shot (a drum row's sound; or its set of hits — design.md 68) for the engine, by id; null forgets it. */
+  setSample(id: string, channels: DrumHits | null): void {
     this.pending = this.pending.filter((m) => !(m.type === "sample" && m.id === id));
     this.post({ type: "sample", id, channels });
   }
@@ -196,11 +197,11 @@ export class EngineClient {
     this.post({ type: "liveKit", on, samples, keys });
   }
 
-  /** One hit of the kit (a drum row tapped), apart from the keyboard. */
-  kitHit(key: number): void {
+  /** One hit of the kit (a drum row tapped), apart from the keyboard — at the usual strength unless one is given. */
+  kitHit(key: number, velocity?: number): void {
     this.claimPlayback();
     this.unlock();
-    this.post({ type: "kitHit", key });
+    this.post({ type: "kitHit", key, velocity });
   }
 
   /** Plays a kept one-shot once (a drum row being placed). */

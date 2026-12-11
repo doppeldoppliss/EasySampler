@@ -7,6 +7,7 @@
 import { FxChain } from "../fx/chain";
 import { DEFAULT_FX, type FxSettings } from "../instrument/types";
 import { renderDrum } from "../song/drumSynth";
+import type { HitSet } from "../song/sounds";
 import { hitFx, type KitSlot } from "./kit";
 
 /** Where 明るさ's shelf turns (Hz). */
@@ -17,6 +18,29 @@ const SILENCE = 1e-4;
 /** The effects whose speed follows the song's tempo: a hit with one is made again when the tempo changes. */
 const tempoSynced = (fx: FxSettings) => fx.delay.on || fx.pan.on || (fx.filter.on && fx.filter.lfoOctaves > 0);
 
+/** The strength a note has when none is given (the model's DEFAULT_VELOCITY): the hit as shaped is the hit at this strength. */
+export const USUAL_VELOCITY = 0.8;
+/**
+ * 強さで音色 at 100% (design.md 68): the hits made for a soft, a usual and a hard strike — how far each one's highs
+ * (the 明るさ shelf) and attack are moved from the hit as shaped. A strike between two plays both, mixed.
+ */
+export const VELOCITY_LAYERS: readonly { velocity: number; brightDb: number; attackDb: number }[] = [
+  { velocity: 0.2, brightDb: -9, attackDb: -5 },
+  { velocity: USUAL_VELOCITY, brightDb: 0, attackDb: 0 },
+  { velocity: 1, brightDb: 4, attackDb: 2 },
+];
+/**
+ * 揺らぎ at 100% (design.md 68): each take's pitch (semitones), highs (dB), level (dB) and — a plain drum's —
+ * length (a share), from the hit as shaped. The first is the hit itself. (Fixed, not drawn by chance: the same
+ * settings make the same hits every time.)
+ */
+export const TAKES: readonly { tune: number; brightDb: number; levelDb: number; decay: number }[] = [
+  { tune: 0, brightDb: 0, levelDb: 0, decay: 0 },
+  { tune: 0.25, brightDb: -1.2, levelDb: 0.8, decay: -0.12 },
+  { tune: -0.25, brightDb: 2, levelDb: -1.5, decay: 0.05 },
+  { tune: 0.1, brightDb: -2, levelDb: 1.5, decay: 0.12 },
+];
+
 /** A recording to cut the hit from, or null for the plain drum. */
 export type HitAudio = { channels: readonly Float32Array[]; sampleRate: number } | null;
 
@@ -24,7 +48,7 @@ export type HitAudio = { channels: readonly Float32Array[]; sampleRate: number }
 export function hitSignature(key: number, shape: KitSlot | undefined, audio: HitAudio, outRate: number, bpm = 120): string {
   const s = shape;
   const rack = hitFx(s);
-  return JSON.stringify([key, audio ? s?.sample : null, outRate, s ? [audio ? [s.start, s.end, s.fade] : 0, s.gain, s.tune, s.decay, s.attackDb, s.bright, s.drive, s.pan, s.reverse, audio ? 0 : s.tone] : 0, rack ? [rack, tempoSynced(rack) ? bpm : 0] : 0]);
+  return JSON.stringify([key, audio ? s?.sample : null, outRate, s ? [audio ? [s.start, s.end, s.fade] : 0, s.gain, s.tune, s.decay, s.attackDb, s.bright, s.drive, s.pan, s.reverse, audio ? 0 : s.tone, s.velTone || 0, s.vary || 0] : 0, rack ? [rack, tempoSynced(rack) ? bpm : 0] : 0]);
 }
 
 /**
@@ -32,8 +56,9 @@ export function hitSignature(key: number, shape: KitSlot | undefined, audio: Hit
  * the plain drum of the key; shaped by `shape` (none: the plain drum as it is), then through the slot's own effects
  * — longer by their tail (a reverb, a delay's repeats at `bpm`), the volume and the pan after them, as a track's
  * fader is. One channel, two when the recording has two, the effects widen it or the hit is panned.
+ * (`take`: a plain drum's noise is other noise for each — bakeHits.)
  */
-export function bakeHit(key: number, shape: KitSlot | undefined, audio: HitAudio, outRate: number, resample: (x: Float32Array, ratio: number) => Float32Array, bpm = 120): Float32Array[] {
+export function bakeHit(key: number, shape: KitSlot | undefined, audio: HitAudio, outRate: number, resample: (x: Float32Array, ratio: number) => Float32Array, bpm = 120, take = 0): Float32Array[] {
   let chans: Float32Array[];
   if (audio && shape) {
     const n = audio.channels[0].length;
@@ -46,7 +71,7 @@ export function bakeHit(key: number, shape: KitSlot | undefined, audio: HitAudio
       return ratio !== 1 ? resample(x, ratio) : x;
     });
   } else {
-    chans = [renderDrum(key, outRate, { tone: shape?.tone, tune: shape?.tune, decay: shape?.decay })];
+    chans = [renderDrum(key, outRate, { tone: shape?.tone, tune: shape?.tune, decay: shape?.decay, take })];
   }
   if (!shape) return chans;
   let length = chans[0].length;
@@ -108,6 +133,46 @@ export function bakeHit(key: number, shape: KitSlot | undefined, audio: HitAudio
     chans = [left, right];
   }
   return chans;
+}
+
+/**
+ * All the hits a key plays (design.md 68): one — the hit as shaped — unless the slot asks for more. 強さで音色: one
+ * for each of VELOCITY_LAYERS, the highs and the attack moved by its share of them. 揺らぎ: for each of those, the
+ * TAKES, moved by its share of theirs. Every hit goes the whole way bakeHit goes (its own effects too), so a soft
+ * strike's reverb is a soft strike's.
+ */
+export function bakeHits(key: number, shape: KitSlot | undefined, audio: HitAudio, outRate: number, resample: (x: Float32Array, ratio: number) => Float32Array, bpm = 120): HitSet {
+  const tone = shape?.velTone || 0;
+  const vary = shape?.vary || 0;
+  const layers = shape && tone > 0 ? VELOCITY_LAYERS : [VELOCITY_LAYERS[1]];
+  const takes = shape && vary > 0 ? TAKES : [TAKES[0]];
+  return {
+    velocities: layers.map((l) => l.velocity),
+    hits: layers.map((layer) =>
+      takes.map((t, take) => {
+        if (!shape) return bakeHit(key, shape, audio, outRate, resample, bpm);
+        const brightDb = tone * layer.brightDb + vary * t.brightDb;
+        const attackDb = tone * layer.attackDb;
+        if (brightDb === 0 && attackDb === 0 && take === 0) return bakeHit(key, shape, audio, outRate, resample, bpm);
+        const moved: KitSlot = {
+          ...shape,
+          bright: shape.bright + brightDb,
+          attackDb: shape.attackDb + attackDb,
+          tune: shape.tune + vary * t.tune,
+          gain: shape.gain * 10 ** ((vary * t.levelDb) / 20),
+          // (A recording cannot ring longer than it is: only a plain drum's length moves.)
+          decay: audio ? shape.decay : shape.decay * (1 + vary * t.decay),
+        };
+        return bakeHit(key, moved, audio, outRate, resample, bpm, take);
+      }),
+    ),
+  };
+}
+
+/** The hit as shaped among a key's hits: the usual strength's layer, its first take. */
+export function usualHit(set: HitSet): Float32Array[] {
+  const at = set.velocities.indexOf(USUAL_VELOCITY);
+  return set.hits[Math.max(0, at)][0];
 }
 
 /**

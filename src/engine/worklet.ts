@@ -10,7 +10,7 @@ import { ShortTermMeter } from "../audio/loudness";
 import { FxChain } from "../fx/chain";
 import { DEFAULT_FX, type InstrumentParams, type Markers } from "../instrument/types";
 import { SongPlayer, type TrackSound } from "../song/player";
-import { BackingSound, ClipSound, EngineSound, SampleSound } from "../song/sounds";
+import { BackingSound, ClipSound, EngineSound, SampleSound, type DrumHits } from "../song/sounds";
 import type { PreparedSource } from "./engine";
 import type { FromEngine, ToEngine, TrackSpec } from "./messages";
 
@@ -39,7 +39,7 @@ interface Instrument {
 class EngineProcessor extends AudioWorkletProcessor {
   private readonly sources = new Map<string, PreparedSource | null>();
   /** Rendered one-shots (drum rows), by id. */
-  private readonly samples = new Map<string, Float32Array[]>();
+  private readonly samples = new Map<string, DrumHits>();
   private readonly samplePreview = new SampleSound();
   /** The kit on the keyboard (the kit view), and its sample ids per key. */
   private readonly liveKit = new SampleSound(sampleRate);
@@ -200,7 +200,7 @@ class EngineProcessor extends AudioWorkletProcessor {
         if (message.on) this.live.allOff();
         break;
       case "kitHit":
-        this.liveKit.noteOn(message.key, 0.8);
+        this.liveKit.noteOn(message.key, message.velocity ?? 0.8);
         break;
       case "sample":
         if (message.channels) this.samples.set(message.id, message.channels);

@@ -139,13 +139,29 @@ export class EngineSound implements TrackSound {
   }
 }
 
+/**
+ * A drum's hits made ahead for more than one way of striking it (design.md 68): `hits[layer][take]`, each the
+ * channels of one hit. The layers go from soft to hard, each made for its velocity in `velocities` — a strike
+ * between two plays both, mixed. A layer's takes differ a little and follow one another, so a run of hits is not
+ * the same hit over and over.
+ */
+export interface HitSet {
+  velocities: number[];
+  hits: Float32Array[][][];
+}
+/** What a drum row plays: one hit (its channels), or a set of them. */
+export type DrumHits = Float32Array[] | HitSet;
+
 /** A drum track: each row a rendered one-shot, played as it is (no pitch change, no note-off), or the plain drum sound of a GM key. */
 export class SampleSound implements TrackSound {
   /** Row → sample, as the track was loaded. */
-  rows: (Float32Array[] | null)[] = [];
+  rows: (DrumHits | null)[] = [];
   /** Row → GM drum key, for a row on the plain drum sound (簡易ドラム). */
   keys: (number | null)[] = [];
-  private voices: { sample: Float32Array[]; at: number; gain: number; row: number; fade: number }[] = [];
+  /** (`other`: the next layer up, mixed in by `mix` — a strike between two layers.) */
+  private voices: { sample: Float32Array[]; other: Float32Array[] | null; mix: number; at: number; gain: number; row: number; fade: number }[] = [];
+  /** Per row, how many strikes of a set with takes there were and the take the last one got. */
+  private readonly turns = new Map<number, { count: number; last: number }>();
   /** Rows are GM drum keys (a kit): an open hi-hat is cut off by a closed one and the other way round. */
   chokes = false;
   private readonly synth: BackingSynth | null;
@@ -159,8 +175,8 @@ export class SampleSound implements TrackSound {
       const group = CHOKE.get(row);
       if (group !== undefined) for (const v of this.voices) if (v.row !== row && CHOKE.get(v.row) === group && v.fade === 0) v.fade = CHOKE_FADE;
     }
-    const sample = this.rows[row];
-    if (!sample) {
+    const hits = this.rows[row];
+    if (!hits) {
       const key = this.keys[row];
       if (key !== null && key !== undefined) this.synth?.noteOn(key, velocity, true);
       return;
@@ -171,7 +187,36 @@ export class SampleSound implements TrackSound {
       if (oldest) oldest.fade = CHOKE_FADE;
       if (this.voices.length >= 2 * SampleSound.MAX_VOICES) this.voices.shift();
     }
-    this.voices.push({ sample, at: 0, gain: velocity, row, fade: 0 });
+    if (Array.isArray(hits)) {
+      this.voices.push({ sample: hits, other: null, mix: 0, at: 0, gain: velocity, row, fade: 0 });
+      return;
+    }
+    // A set: the layers on either side of how hard it is struck (the nearest one past the ends), and the take whose turn it is.
+    const v = hits.velocities;
+    let low = 0;
+    while (low < v.length - 1 && velocity >= v[low + 1]) low++;
+    const mix = low < v.length - 1 && velocity > v[low] ? (velocity - v[low]) / (v[low + 1] - v[low]) : 0;
+    const take = this.take(row, hits.hits[low].length);
+    const sample = hits.hits[low][take];
+    if (!sample) return;
+    this.voices.push({ sample, other: mix > 0 ? (hits.hits[low + 1][take] ?? null) : null, mix, at: 0, gain: velocity, row, fade: 0 });
+  }
+  /**
+   * The take a strike gets: not the one before it, otherwise without a pattern (a hat on every sixteenth would get
+   * the same take on every beat if they went round in order) — and the same from the song's start every time, so
+   * a file rendered twice is the same file.
+   */
+  private take(row: number, takes: number): number {
+    if (takes <= 1) return 0;
+    const turn = this.turns.get(row) ?? { count: 0, last: -1 };
+    let x = (Math.imul(row + 1, 0x9e3779b1) ^ Math.imul(turn.count + 1, 0x85ebca6b)) >>> 0;
+    x ^= x >>> 15;
+    x = Math.imul(x, 0x2c1b3c6d) >>> 0;
+    x ^= x >>> 12;
+    let take = (x >>> 0) % takes;
+    if (take === turn.last) take = (take + 1) % takes;
+    this.turns.set(row, { count: turn.count + 1, last: take });
+    return take;
   }
   noteOff(): void {
     // a one-shot plays to its end
@@ -188,20 +233,31 @@ export class SampleSound implements TrackSound {
     for (const v of this.voices) {
       const l = v.sample[0];
       const r = v.sample[1] ?? l;
-      const n = Math.min(frames, l.length - v.at);
+      // (A strike between two layers: both, by their shares — the same take, so one hit shaped two ways.)
+      const ol = v.other ? v.other[0] : null;
+      const or = v.other ? (v.other[1] ?? v.other[0]) : null;
+      const length = ol ? Math.max(l.length, ol.length) : l.length;
+      const n = Math.min(frames, length - v.at);
       for (let i = 0; i < n; i++) {
         let g = v.gain;
         if (v.fade > 0) {
           g *= v.fade / CHOKE_FADE;
           v.fade = Math.max(1e-9, v.fade - 1);
         }
-        left[i] += l[v.at + i] * g;
-        if (right !== left) right[i] += r[v.at + i] * g;
+        const at = v.at + i;
+        if (ol && or) {
+          const a = 1 - v.mix;
+          left[i] += ((at < l.length ? l[at] * a : 0) + (at < ol.length ? ol[at] * v.mix : 0)) * g;
+          if (right !== left) right[i] += ((at < r.length ? r[at] * a : 0) + (at < or.length ? or[at] * v.mix : 0)) * g;
+        } else {
+          left[i] += l[at] * g;
+          if (right !== left) right[i] += r[at] * g;
+        }
       }
       v.at += n;
     }
     // (A choked hit is done once its fade has run out.)
-    this.voices = this.voices.filter((v) => v.at < v.sample[0].length && !(v.fade > 0 && v.fade < 1));
+    this.voices = this.voices.filter((v) => v.at < Math.max(v.sample[0].length, v.other ? v.other[0].length : 0) && !(v.fade > 0 && v.fade < 1));
   }
   idle(): boolean {
     return this.voices.length === 0 && (this.synth?.idle() ?? true);

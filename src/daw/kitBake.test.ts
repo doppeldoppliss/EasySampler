@@ -3,7 +3,8 @@ import { resample } from "../engine/prepare";
 import { renderDrum } from "../song/drumSynth";
 import { DEFAULT_FX, type FxSettings } from "../instrument/types";
 import { hitFx, isShaped, newSlot, sanitizeKit } from "./kit";
-import { bakeHit, hitSignature } from "./kitBake";
+import { DEFAULT_VELOCITY } from "./model";
+import { bakeHit, bakeHits, hitSignature, TAKES, USUAL_VELOCITY, usualHit, VELOCITY_LAYERS } from "./kitBake";
 
 const SR = 48000;
 const peak = (x: Float32Array) => x.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
@@ -183,5 +184,81 @@ describe("a drum's own effects (design.md 64)", () => {
     expect(slot.fx?.reverb.size).toBeLessThanOrEqual(1);
     expect(slot.fx?.eq.on).toBe(false);
     expect(sanitizeKit({ slots: [{ key: 38 }] }).slots[0].fx).toBeUndefined();
+  });
+});
+
+describe("more than one hit per key (design.md 68)", () => {
+  it("a slot that asks for neither has the one hit, as before", () => {
+    expect(USUAL_VELOCITY).toBe(DEFAULT_VELOCITY);
+    for (const [shape, sound] of [[undefined, null], [newSlot(38, null, "snare"), null], [{ ...newSlot(36, "a", "kick"), drive: 0.4, bright: 3 }, audio()]] as const) {
+      const set = bakeHits(shape?.key ?? 38, shape, sound, SR, resample);
+      expect(set.velocities).toEqual([USUAL_VELOCITY]);
+      expect(set.hits).toEqual([[bakeHit(shape?.key ?? 38, shape, sound, SR, resample)]]);
+    }
+  });
+
+  it("強さで音色: a soft, a usual and a hard hit — the usual one as shaped, the soft rounder, the hard sharper", () => {
+    // (A recording with highs to move: a burst of noise dying away.)
+    let seed = 1;
+    const burst = Float32Array.from({ length: Math.round(0.2 * SR) }, (_, i) => ((seed = (seed * 16807) % 2147483647) / 1073741824 - 1) * Math.exp(-i / (0.04 * SR)));
+    for (const sound of [null, { channels: [burst], sampleRate: SR }]) {
+      const slot = { ...newSlot(38, sound ? "a" : null, "snare"), velTone: 1 };
+      const set = bakeHits(38, slot, sound, SR, resample);
+      expect(set.velocities).toEqual(VELOCITY_LAYERS.map((l) => l.velocity));
+      expect(set.hits.map((l) => l.length)).toEqual([1, 1, 1]);
+      const [soft, usual, hard] = set.hits.map((l) => l[0][0]);
+      expect(usual).toEqual(bakeHit(38, { ...slot, velTone: 0 }, sound, SR, resample)[0]);
+      expect(usualHit(set)[0]).toBe(usual);
+      expect(highShare(soft)).toBeLessThan(0.7 * highShare(usual));
+      expect(highShare(hard)).toBeGreaterThan(1.1 * highShare(usual));
+      // (Half the amount: half the way.)
+      const half = bakeHits(38, { ...slot, velTone: 0.5 }, sound, SR, resample).hits[0][0][0];
+      expect(highShare(half)).toBeGreaterThan(highShare(soft));
+      expect(highShare(half)).toBeLessThan(highShare(usual));
+    }
+  });
+
+  it("揺らぎ: a few takes — the first the hit as shaped, the others a little off in pitch, highs and level", () => {
+    const slot = { ...newSlot(36, "a", "kick"), vary: 1 };
+    const set = bakeHits(36, slot, audio(), SR, resample);
+    expect(set.velocities).toEqual([USUAL_VELOCITY]);
+    const takes = set.hits[0].map((t) => t[0]);
+    expect(takes.length).toBe(TAKES.length);
+    expect(takes[0]).toEqual(bakeHit(36, { ...slot, vary: 0 }, audio(), SR, resample)[0]);
+    // A higher take is read faster (shorter), a lower one slower; none is louder or quieter by more than 2 dB.
+    expect(takes[1].length).toBeLessThan(takes[0].length);
+    expect(takes[2].length).toBeGreaterThan(takes[0].length);
+    for (const t of takes.slice(1)) {
+      const db = 20 * Math.log10(peak(t) / peak(takes[0]));
+      expect(Math.abs(db)).toBeLessThan(2);
+      expect(Math.abs(db)).toBeGreaterThan(0.3);
+    }
+    // (A little of it: nearer.)
+    const few = bakeHits(36, { ...slot, vary: 0.2 }, audio(), SR, resample).hits[0].map((t) => t[0]);
+    expect(Math.abs(few[1].length - few[0].length)).toBeLessThan(Math.abs(takes[1].length - takes[0].length));
+  });
+
+  it("揺らぎ on a plain drum: its noise is other noise in each take, and the same settings make the same takes", () => {
+    const slot = { ...newSlot(42, null, "hat"), vary: 0.5 };
+    const takes = bakeHits(42, slot, null, SR, resample).hits[0].map((t) => t[0]);
+    expect(takes[0]).toEqual(renderDrum(42, SR));
+    for (let a = 0; a < takes.length; a++) for (let b = a + 1; b < takes.length; b++) expect(Array.from(takes[a].subarray(0, 256))).not.toEqual(Array.from(takes[b].subarray(0, 256)));
+    expect(bakeHits(42, slot, null, SR, resample).hits[0].map((t) => t[0])).toEqual(takes);
+    // (Its length stays near: the takes are one drum.)
+    for (const t of takes) expect(Math.abs(t.length / takes[0].length - 1)).toBeLessThan(0.1);
+  });
+
+  it("both: every layer has every take; the signature follows the two settings; a stored kit keeps them, held to 0–1", () => {
+    const slot = { ...newSlot(38, null, "snare"), velTone: 0.6, vary: 0.4 };
+    const set = bakeHits(38, slot, null, SR, resample);
+    expect(set.hits.map((l) => l.length)).toEqual([TAKES.length, TAKES.length, TAKES.length]);
+    const sig = (s: typeof slot) => hitSignature(38, s, null, SR);
+    expect(sig({ ...slot })).toBe(sig(slot));
+    expect(sig({ ...slot, velTone: 0.7 })).not.toBe(sig(slot));
+    expect(sig({ ...slot, vary: 0 })).not.toBe(sig(slot));
+    expect(isShaped(slot)).toBe(true);
+    const [kept, old] = sanitizeKit({ slots: [{ key: 38, velTone: 3, vary: 0.4 }, { key: 36 }] }).slots.sort((a, b) => b.key - a.key);
+    expect([kept.velTone, kept.vary]).toEqual([1, 0.4]);
+    expect([old.velTone, old.vary]).toEqual([0, 0]);
   });
 });

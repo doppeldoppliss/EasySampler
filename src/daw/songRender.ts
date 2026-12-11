@@ -8,7 +8,7 @@ import { FxChain } from "../fx/chain";
 import type { FxSettings, InstrumentParams, Markers } from "../instrument/types";
 import type { SeqNote } from "../song/parts";
 import { SongPlayer, type AutoPoint, type PlayerTrack, type Room, type TrackSound } from "../song/player";
-import { BackingSound, ClipSound, EngineSound, SampleSound } from "../song/sounds";
+import { BackingSound, ClipSound, EngineSound, SampleSound, type DrumHits } from "../song/sounds";
 
 export interface RenderInstrument {
   source: PreparedSource;
@@ -22,8 +22,8 @@ export interface RenderTrack {
   id: string;
   /** A melodic track's cut, or null for a drum track (or one that plays nothing). */
   instrument: RenderInstrument | null;
-  /** A drum track's rows: the one-shot each plays. */
-  samples?: (Float32Array[] | null)[];
+  /** A drum track's rows: the one-shot each plays (or its hits by strength and take: design.md 68). */
+  samples?: (DrumHits | null)[];
   /** A drum track: the GM key of each row on the plain drum sound (null where a one-shot plays). */
   drumKeys?: (number | null)[];
   /** A track on the plain backing synth (簡易シンセ), and its 音色. */

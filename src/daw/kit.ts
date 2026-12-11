@@ -47,6 +47,13 @@ export interface KitSlot {
   /** A plain drum's own knobs (the kick's fall and click, the snare's noise, a hat's metal). */
   tone: DrumTone;
   /**
+   * 強さで音色 (0–1; design.md 68): how much a strike's strength changes the sound, not only its level — soft ones
+   * rounder, hard ones sharper; a note of the usual strength (80%) stays as shaped. 0: the level only, as it was.
+   */
+  velTone: number;
+  /** 揺らぎ (0–1; design.md 68): how far a few takes of the hit differ (pitch, highs, level; a plain drum's noise too) — they follow one another. 0: one hit. */
+  vary: number;
+  /**
    * The key's own effects (design.md 64): the rack a track has, run over its one hit and made part of it, tail and
    * all. Absent: none. (Its transient marked `auto`: the kick's attack the automatic mixing put in — design.md 65.)
    */
@@ -77,9 +84,11 @@ export const SHAPE_RANGE = {
   bright: { min: -12, max: 12 },
   drive: { min: 0, max: 1 },
   pan: { min: -1, max: 1 },
+  velTone: { min: 0, max: 1 },
+  vary: { min: 0, max: 1 },
 } as const;
 export type ShapeKnob = keyof typeof SHAPE_RANGE;
-const SHAPE_DEFAULT: Record<ShapeKnob, number> = { tune: 0, decay: 1, attackDb: 0, bright: 0, drive: 0, pan: 0 };
+const SHAPE_DEFAULT: Record<ShapeKnob, number> = { tune: 0, decay: 1, attackDb: 0, bright: 0, drive: 0, pan: 0, velTone: 0, vary: 0 };
 
 /** Whether a slot changes its hit at all (a slot without a recording that does not is the plain drum as it is). */
 export function isShaped(slot: KitSlot): boolean {
@@ -230,6 +239,8 @@ export function sanitizeKit(raw: unknown): Kit {
       pan: num(o.pan, 0, SHAPE_RANGE.pan.min, SHAPE_RANGE.pan.max),
       reverse: o.reverse === true,
       tone: sanitizeTone(o.tone),
+      velTone: num(o.velTone, 0, SHAPE_RANGE.velTone.min, SHAPE_RANGE.velTone.max),
+      vary: num(o.vary, 0, SHAPE_RANGE.vary.min, SHAPE_RANGE.vary.max),
       ...(o.fx && typeof o.fx === "object" ? { fx: sanitizeFx(o.fx) } : {}),
       ...(typeof o.balanced === "number" && Number.isFinite(o.balanced) ? { balanced: o.balanced } : {}),
     });

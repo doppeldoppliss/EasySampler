@@ -89,6 +89,8 @@ export interface DrumOptions {
   tune?: number;
   /** Its length, as a multiple of the kind's own (1). */
   decay?: number;
+  /** Another take (design.md 68): its noise is other noise. 0, or none: the backing synth's own. */
+  take?: number;
 }
 
 /** A second-order filter (RBJ), a0 = 1. */
@@ -162,7 +164,7 @@ export function renderDrum(key: number, sampleRate: number, options: DrumOptions
   const tone = (knob: ToneKnob) => toneOf(options.tone, knob);
 
   // The noise: white (the backing synth's generator and seed), its top rounded off.
-  let seed = 0x1234567;
+  let seed = (0x1234567 + Math.imul(Math.max(0, Math.round(options.take ?? 0)), 0x2545f491)) >>> 0 || 0x1234567;
   const white = () => {
     let x = seed;
     x ^= x << 13;

@@ -12,6 +12,11 @@ import { hitFx, type KitSlot } from "./kit";
 
 /** Where 明るさ's shelf turns (Hz). */
 export const BRIGHT_HZ = 4000;
+/** Where 太さ's shelf turns (Hz): a voice's and a drum's body are under it. */
+export const LOW_HZ = 200;
+/** 音程の落ち方 on a recording: how far above its pitch it starts at 100% (a ratio), and the time constant of its fall (seconds). */
+export const FALL_FROM = 2;
+export const FALL_SEC = 0.025;
 const BLOCK = 128;
 /** A hit's effects ring out to here (−80 dBFS): what follows is cut. */
 const SILENCE = 1e-4;
@@ -48,7 +53,7 @@ export type HitAudio = { channels: readonly Float32Array[]; sampleRate: number }
 export function hitSignature(key: number, shape: KitSlot | undefined, audio: HitAudio, outRate: number, bpm = 120): string {
   const s = shape;
   const rack = hitFx(s);
-  return JSON.stringify([key, audio ? s?.sample : null, outRate, s ? [audio ? [s.start, s.end, s.fade] : 0, s.gain, s.tune, s.decay, s.attackDb, s.bright, s.drive, s.pan, s.reverse, audio ? 0 : s.tone, s.velTone || 0, s.vary || 0] : 0, rack ? [rack, tempoSynced(rack) ? bpm : 0] : 0]);
+  return JSON.stringify([key, audio ? s?.sample : null, outRate, s ? [audio ? [s.start, s.end, s.fade] : 0, s.gain, s.tune, s.decay, s.attackDb, s.bright, s.drive, s.pan, s.reverse, audio ? 0 : s.tone, s.velTone || 0, s.vary || 0, s.low || 0, audio ? [s.drop || 0, s.res ? [s.res, s.resNote, s.resSec] : 0] : 0] : 0, rack ? [rack, tempoSynced(rack) ? bpm : 0] : 0]);
 }
 
 /**
@@ -68,7 +73,8 @@ export function bakeHit(key: number, shape: KitSlot | undefined, audio: HitAudio
     const ratio = outRate / audio.sampleRate / 2 ** (shape.tune / 12);
     chans = audio.channels.map((ch) => {
       const x = ch.slice(from, Math.max(from + 1, to));
-      return ratio !== 1 ? resample(x, ratio) : x;
+      const y = ratio !== 1 ? resample(x, ratio) : x;
+      return shape.drop > 0 ? fallIn(y, shape.drop, outRate) : y;
     });
   } else {
     chans = [renderDrum(key, outRate, { tone: shape?.tone, tune: shape?.tune, decay: shape?.decay, take })];
@@ -87,11 +93,17 @@ export function bakeHit(key: number, shape: KitSlot | undefined, audio: HitAudio
       }
     }
   }
-  if (shape.attackDb !== 0 || shape.bright !== 0) {
+  // 共鳴: the recording rings on at one pitch — longer by the ring.
+  if (audio && shape.res > 0) {
+    chans = ringOn(chans, outRate, shape.res, 440 * 2 ** ((shape.resNote - 69) / 12), shape.resSec);
+    length = chans[0].length;
+  }
+  const low = shape.low || 0;
+  if (shape.attackDb !== 0 || shape.bright !== 0 || low !== 0) {
     run(chans, outRate, {
       ...DEFAULT_FX,
       transient: { on: shape.attackDb !== 0, attackDb: shape.attackDb, sustainDb: 0 },
-      eq: { ...DEFAULT_FX.eq, on: shape.bright !== 0, highDb: shape.bright, highHz: BRIGHT_HZ },
+      eq: { ...DEFAULT_FX.eq, on: shape.bright !== 0 || low !== 0, highDb: shape.bright, highHz: BRIGHT_HZ, ...(low !== 0 ? { lowDb: low, lowHz: LOW_HZ } : {}) },
     });
   }
   if (shape.drive > 0) {
@@ -167,6 +179,75 @@ export function bakeHits(key: number, shape: KitSlot | undefined, audio: HitAudi
       }),
     ),
   };
+}
+
+/**
+ * 音程の落ち方 on a recording: read faster at first — `amount` of the way to FALL_FROM times — and at its own speed
+ * soon after, so it starts high and falls into its pitch (a little shorter for it).
+ */
+function fallIn(x: Float32Array, amount: number, sampleRate: number): Float32Array {
+  const n = x.length;
+  if (n < 4) return x;
+  const out = new Float32Array(n);
+  const tau = FALL_SEC * sampleRate;
+  const extra = (FALL_FROM - 1) * amount;
+  let at = 0;
+  let made = 0;
+  for (; made < n && at < n - 1; made++) {
+    // (Four points, a cubic through the middle two.)
+    const i = Math.floor(at);
+    const t = at - i;
+    const a = x[Math.max(0, i - 1)];
+    const b = x[i];
+    const c = x[i + 1];
+    const d = x[Math.min(n - 1, i + 2)];
+    out[made] = b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
+    at += 1 + extra * Math.exp(-made / tau);
+  }
+  return out.subarray(0, Math.max(1, made));
+}
+
+/**
+ * 共鳴: each channel through a resonator at `hz` whose ring dies away over `sec` (to −60 dB), added to the hit —
+ * at `amount` 1 the ring's peak is the hit's. What rings is the recording's own energy at that pitch (a struck
+ * sound has some everywhere), so the ring follows what was recorded. Longer by the ring's time.
+ */
+function ringOn(chans: Float32Array[], sampleRate: number, amount: number, hz: number, sec: number): Float32Array[] {
+  const n = chans[0].length;
+  const total = n + Math.round(sec * sampleRate);
+  const r = 10 ** (-3 / (sec * sampleRate));
+  const w = (2 * Math.PI * Math.min(hz, 0.45 * sampleRate)) / sampleRate;
+  const a1 = 2 * r * Math.cos(w);
+  const a2 = -r * r;
+  let ringPeak = 0;
+  const rings = chans.map((c) => {
+    const y = new Float64Array(total);
+    let y1 = 0;
+    let y2 = 0;
+    let x1 = 0;
+    for (let i = 0; i < total; i++) {
+      // (The sample before, and poles only: a click's ring starts from nothing and is all ring — none of the click
+      // itself comes through, which would be measured as the ring's peak.)
+      const v = x1 + a1 * y1 + a2 * y2;
+      x1 = i < n ? c[i] : 0;
+      y2 = y1;
+      y1 = v;
+      y[i] = v;
+      ringPeak = Math.max(ringPeak, Math.abs(v));
+    }
+    return y;
+  });
+  const dry = peakOf(chans);
+  if (ringPeak < 1e-12 || dry === 0) return chans;
+  const gain = (amount * dry) / ringPeak;
+  const fade = Math.min(total, Math.round(0.003 * sampleRate));
+  return chans.map((c, k) => {
+    const out = new Float32Array(total);
+    out.set(c);
+    for (let i = 0; i < total; i++) out[i] += gain * rings[k][i];
+    for (let i = 0; i < fade; i++) out[total - 1 - i] *= i / fade;
+    return out;
+  });
 }
 
 /** The hit as shaped among a key's hits: the usual strength's layer, its first take. */

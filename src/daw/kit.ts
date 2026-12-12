@@ -38,8 +38,21 @@ export interface KitSlot {
   attackDb: number;
   /** 明るさ (dB): the highs, on a shelf from BRIGHT_HZ. */
   bright: number;
+  /** 太さ (dB; design.md 70): the lows, on a shelf from LOW_HZ. */
+  low: number;
   /** 歪み (0–1): driven into a soft clip, its peak kept where it was. */
   drive: number;
+  /**
+   * A recording's 響き (design.md 70) — what a plain drum has in its own knobs, for a sound that was recorded.
+   * 音程の落ち方 (0–1): it starts higher (an octave at 1) and falls to its pitch within a few hundredths of a second.
+   */
+  drop: number;
+  /** 共鳴 (0–1): the recording rings on at one pitch, as a drum's shell does when struck (1 = the ring as loud as the recording). */
+  res: number;
+  /** 共鳴の高さ: the pitch it rings at (a MIDI note; 33 = A1, 55 Hz — a kick's body; 55 = G3 — a snare's). */
+  resNote: number;
+  /** 共鳴の長さ: seconds for the ring to die away (to −60 dB). */
+  resSec: number;
   /** パン (−1 left … 1 right), inside the drum track's own. */
   pan: number;
   /** Played backwards. */
@@ -82,17 +95,25 @@ export const SHAPE_RANGE = {
   decay: { min: 0.1, max: 4 },
   attackDb: { min: -12, max: 12 },
   bright: { min: -12, max: 12 },
+  low: { min: -12, max: 12 },
   drive: { min: 0, max: 1 },
+  drop: { min: 0, max: 1 },
+  res: { min: 0, max: 1 },
+  resNote: { min: 24, max: 96 },
+  resSec: { min: 0.05, max: 1.5 },
   pan: { min: -1, max: 1 },
   velTone: { min: 0, max: 1 },
   vary: { min: 0, max: 1 },
 } as const;
 export type ShapeKnob = keyof typeof SHAPE_RANGE;
-const SHAPE_DEFAULT: Record<ShapeKnob, number> = { tune: 0, decay: 1, attackDb: 0, bright: 0, drive: 0, pan: 0, velTone: 0, vary: 0 };
+/** Each knob at rest: the hit as it is. */
+export const SHAPE_DEFAULT: Record<ShapeKnob, number> = { tune: 0, decay: 1, attackDb: 0, bright: 0, low: 0, drive: 0, drop: 0, res: 0, resNote: 45, resSec: 0.3, pan: 0, velTone: 0, vary: 0 };
+/** The knobs that say how 共鳴 rings: heard only while there is some. */
+const RING_KNOBS: readonly ShapeKnob[] = ["resNote", "resSec"];
 
 /** Whether a slot changes its hit at all (a slot without a recording that does not is the plain drum as it is). */
 export function isShaped(slot: KitSlot): boolean {
-  return (Object.keys(SHAPE_DEFAULT) as ShapeKnob[]).some((k) => slot[k] !== SHAPE_DEFAULT[k]) || slot.reverse || slot.gain !== 1 || Object.keys(slot.tone).length > 0 || hitFx(slot) !== null;
+  return (Object.keys(SHAPE_DEFAULT) as ShapeKnob[]).some((k) => slot[k] !== SHAPE_DEFAULT[k] && (slot.res > 0 || !RING_KNOBS.includes(k))) || slot.reverse || slot.gain !== 1 || Object.keys(slot.tone).length > 0 || hitFx(slot) !== null;
 }
 
 export interface Kit {
@@ -235,7 +256,12 @@ export function sanitizeKit(raw: unknown): Kit {
       decay: num(o.decay, 1, SHAPE_RANGE.decay.min, SHAPE_RANGE.decay.max),
       attackDb: num(o.attackDb, 0, SHAPE_RANGE.attackDb.min, SHAPE_RANGE.attackDb.max),
       bright: num(o.bright, 0, SHAPE_RANGE.bright.min, SHAPE_RANGE.bright.max),
+      low: num(o.low, 0, SHAPE_RANGE.low.min, SHAPE_RANGE.low.max),
       drive: num(o.drive, 0, SHAPE_RANGE.drive.min, SHAPE_RANGE.drive.max),
+      drop: num(o.drop, 0, SHAPE_RANGE.drop.min, SHAPE_RANGE.drop.max),
+      res: num(o.res, 0, SHAPE_RANGE.res.min, SHAPE_RANGE.res.max),
+      resNote: num(o.resNote, SHAPE_DEFAULT.resNote, SHAPE_RANGE.resNote.min, SHAPE_RANGE.resNote.max),
+      resSec: num(o.resSec, SHAPE_DEFAULT.resSec, SHAPE_RANGE.resSec.min, SHAPE_RANGE.resSec.max),
       pan: num(o.pan, 0, SHAPE_RANGE.pan.min, SHAPE_RANGE.pan.max),
       reverse: o.reverse === true,
       tone: sanitizeTone(o.tone),

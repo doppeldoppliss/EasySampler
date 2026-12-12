@@ -262,3 +262,111 @@ describe("more than one hit per key (design.md 68)", () => {
     expect([old.velTone, old.vary]).toEqual([0, 0]);
   });
 });
+
+describe("a recording's 響き: 太さ, 音程の落ち方, 共鳴 (design.md 70)", () => {
+  /** How much of `x` is at `hz` (over samples from..to). */
+  const at = (x: Float32Array, hz: number, from = 0, to = x.length) => {
+    let re = 0;
+    let im = 0;
+    for (let i = from; i < to; i++) {
+      re += x[i] * Math.cos((2 * Math.PI * hz * i) / SR);
+      im += x[i] * Math.sin((2 * Math.PI * hz * i) / SR);
+    }
+    return Math.hypot(re, im) / Math.max(1, to - from);
+  };
+  /** A struck sound: a click (energy at every pitch; 5 ms in, past the hit's fade-in) into a tone at 600 Hz, 0.1 s long. */
+  const struck = () => {
+    const n = Math.round(0.1 * SR);
+    const x = Float32Array.from({ length: n }, (_, i) => (i < 240 ? 0 : 0.4 * Math.sin((2 * Math.PI * 600 * i) / SR) * Math.exp(-(i - 240) / (0.02 * SR))));
+    x[240] = 0.8;
+    x[241] = -0.5;
+    return { channels: [x], sampleRate: SR };
+  };
+  const base = () => ({ ...newSlot(36, "s", "kick"), fade: 0 });
+
+  it("at rest they change nothing: a slot kept before them (none of the three in it) makes the hit it made", () => {
+    const old = sanitizeKit({ slots: [{ key: 36, sample: "s", name: "kick", fade: 0, bright: 3 }] }).slots[0];
+    expect([old.low, old.drop, old.res]).toEqual([0, 0, 0]);
+    const { low: _low, drop: _drop, res: _res, resNote: _note, resSec: _sec, ...before } = old;
+    void [_low, _drop, _res, _note, _sec];
+    expect(bakeHit(36, old, audio(), SR, resample)).toEqual(bakeHit(36, before as typeof old, audio(), SR, resample));
+    expect(hitSignature(36, old, audio(), SR)).toBe(hitSignature(36, before as typeof old, audio(), SR));
+  });
+
+  it("太さ: the lows up or down, the rest about where it was — on a plain drum too", () => {
+    // (A tone at 100 Hz and one at 2 kHz, to see each.)
+    const two = { channels: [Float32Array.from({ length: Math.round(0.3 * SR) }, (_, i) => 0.3 * Math.sin((2 * Math.PI * 100 * i) / SR) + 0.3 * Math.sin((2 * Math.PI * 2000 * i) / SR))], sampleRate: SR };
+    const plain = bakeHit(36, base(), two, SR, resample)[0];
+    const thick = bakeHit(36, { ...base(), low: 6 }, two, SR, resample)[0];
+    const thin = bakeHit(36, { ...base(), low: -12 }, two, SR, resample)[0];
+    const mid = [4800, 12000] as const;
+    expect(20 * Math.log10(at(thick, 100, ...mid) / at(plain, 100, ...mid))).toBeGreaterThan(4);
+    expect(20 * Math.log10(at(thin, 100, ...mid) / at(plain, 100, ...mid))).toBeLessThan(-8);
+    expect(Math.abs(20 * Math.log10(at(thick, 2000, ...mid) / at(plain, 2000, ...mid)))).toBeLessThan(0.5);
+    const kick = bakeHit(36, newSlot(36, null, "kick"), null, SR, resample)[0];
+    const thinKick = bakeHit(36, { ...newSlot(36, null, "kick"), low: -12 }, null, SR, resample)[0];
+    expect(rms(thinKick)).toBeLessThan(0.5 * rms(kick));
+    expect(hitSignature(36, { ...base(), low: 6 }, two, SR)).not.toBe(hitSignature(36, base(), two, SR));
+  });
+
+  it("音程の落ち方: the recording starts high and is at its own pitch soon after, a little shorter", () => {
+    const tone = { channels: [Float32Array.from({ length: Math.round(0.3 * SR) }, (_, i) => 0.5 * Math.sin((2 * Math.PI * 200 * i) / SR))], sampleRate: SR };
+    const plain = bakeHit(36, base(), tone, SR, resample)[0];
+    const fall = bakeHit(36, { ...base(), drop: 1 }, tone, SR, resample)[0];
+    // The first 5 ms: near an octave up (400 Hz) — more there than at 200; after 150 ms: at 200.
+    expect(at(fall, 370, 0, 240)).toBeGreaterThan(at(fall, 200, 0, 240));
+    expect(at(plain, 370, 0, 240)).toBeLessThan(at(plain, 200, 0, 240));
+    const late = [7200, 12000] as const;
+    expect(at(fall, 200, ...late)).toBeGreaterThan(0.9 * at(plain, 200, ...late));
+    // (What it read faster, it has not: 25 ms of an octave's fall is 25 ms shorter.)
+    expect(plain.length - fall.length).toBeGreaterThan(Math.round(0.02 * SR));
+    expect(plain.length - fall.length).toBeLessThan(Math.round(0.03 * SR));
+    expect(hitSignature(36, { ...base(), drop: 1 }, tone, SR)).not.toBe(hitSignature(36, base(), tone, SR));
+  });
+
+  it("共鳴: the hit rings on at the pitch chosen, for the time chosen, as loud as asked", () => {
+    const dry = bakeHit(36, base(), struck(), SR, resample)[0];
+    const slot = { ...base(), res: 1, resNote: 33, resSec: 0.4 };
+    const [wet] = bakeHit(36, slot, struck(), SR, resample);
+    // Longer by the ring; after the recording's end there is a tone at 55 Hz (A1) and nothing of the 600 Hz.
+    expect(wet.length).toBe(dry.length + Math.round(0.4 * SR));
+    const after = [dry.length, dry.length + 4800] as const;
+    expect(at(wet, 55, ...after)).toBeGreaterThan(20 * at(wet, 600, ...after));
+    expect(rms(wet, ...after)).toBeGreaterThan(0.05);
+    // It dies away: 60 dB over the 0.4 s, so about 30 dB between 0.1 s and 0.3 s after the strike.
+    const early = rms(wet, Math.round(0.1 * SR), Math.round(0.12 * SR));
+    const end = rms(wet, Math.round(0.3 * SR), Math.round(0.32 * SR));
+    expect(20 * Math.log10(early / end)).toBeGreaterThan(24);
+    expect(20 * Math.log10(early / end)).toBeLessThan(36);
+    expect(Math.abs(wet[wet.length - 1])).toBe(0);
+    // The ring alone (what was added): its peak is the recording's at 100%, half of it at 50%.
+    const ring = (amount: number) => {
+      const y = bakeHit(36, { ...slot, res: amount }, struck(), SR, resample)[0];
+      return peak(y.map((v, i) => v - (dry[i] ?? 0)));
+    };
+    expect(ring(1) / peak(dry)).toBeCloseTo(1, 2);
+    expect(ring(0.5) / peak(dry)).toBeCloseTo(0.5, 2);
+    // Another pitch, another ring; a recording twice as loud rings twice as loud.
+    const high = bakeHit(36, { ...slot, resNote: 64 }, struck(), SR, resample)[0];
+    expect(at(high, 330, ...after)).toBeGreaterThan(20 * at(high, 55, ...after));
+    const loud = struck();
+    loud.channels[0] = loud.channels[0].map((v) => v * 0.5);
+    const half = bakeHit(36, slot, loud, SR, resample)[0];
+    expect(rms(half, ...after) / rms(wet, ...after)).toBeCloseTo(0.5, 2);
+    // Its settings are part of what the hit is made from — how it rings only while there is some.
+    expect(hitSignature(36, slot, struck(), SR)).not.toBe(hitSignature(36, base(), struck(), SR));
+    expect(hitSignature(36, { ...slot, resNote: 40 }, struck(), SR)).not.toBe(hitSignature(36, slot, struck(), SR));
+    expect(hitSignature(36, { ...base(), resNote: 40, resSec: 1 }, struck(), SR)).toBe(hitSignature(36, base(), struck(), SR));
+    expect(isShaped({ ...base(), resNote: 40, resSec: 1 })).toBe(false);
+    expect(isShaped(slot)).toBe(true);
+  });
+
+  it("a recording in two channels rings in two, by one measure", () => {
+    const x = struck().channels[0];
+    const two = { channels: [x, x.map((v) => v * 0.5)], sampleRate: SR };
+    const [l, r] = bakeHit(36, { ...base(), res: 1, resNote: 45, resSec: 0.2 }, two, SR, resample);
+    expect(l.length).toBe(r.length);
+    const after = [x.length, x.length + 2400] as const;
+    expect(rms(r, ...after) / rms(l, ...after)).toBeCloseTo(0.5, 2);
+  });
+});

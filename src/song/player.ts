@@ -7,7 +7,7 @@
 // from where (song seconds).
 
 import { canonicalFx, FxChain } from "../fx/chain";
-import { DEFAULT_FX, type FxSettings, type NoteFades } from "../instrument/types";
+import { DEFAULT_FX, type AmpOver, type FxSettings, type NoteFades } from "../instrument/types";
 import type { SeqNote } from "./parts";
 import type { NoteExpr } from "../engine/engine";
 
@@ -28,6 +28,8 @@ export interface TrackSound {
   setFades?(fades: NoteFades | null): void;
   /** The track's own 離したら止める (a sound of cuts): true / false, or null for each cut's own. */
   setStop?(stop: boolean | null): void;
+  /** The track's own 強弱の効き方 and 音の消え方 (a sound of cuts); null for each cut's own. */
+  setAmp?(over: AmpOver | null): void;
   /** A sound that can start a note part-way (an audio clip): playback starting inside a note picks it up there. */
   resume?(note: number, intoSec: number, velocity: number): void;
 }

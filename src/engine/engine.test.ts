@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { analyzePitch } from "../analysis/pyin";
 import { rootPitch } from "../analysis/rootPitch";
-import { DEFAULT_PARAMS, type InstrumentParams } from "../instrument/types";
+import { DEFAULT_PARAMS, withDecayChoice, type InstrumentParams } from "../instrument/types";
 import { demoPhrasePitch, demoSyllable, synthVoice } from "../testsignals/synthVoice";
 import { Engine, fallSec, kobushiBend, linkBend, longVibratoDelay, longVibratoDepth, longVibratoRamp, noteBend, scoopSec } from "./engine";
 import { analyzeMaterial, prepareSource, resample } from "./prepare";
@@ -324,6 +324,73 @@ describe("音符の終わりで (design.md 76): the track's own 離したら止�
       for (let i = 0; i < out.length; i++) worst = Math.max(worst, Math.abs(out[i] - plain[i]));
       expect(worst).toBe(0);
     }
+  });
+});
+
+describe("強弱の効き方・音の消え方 on the track (design.md 78)", () => {
+  const amp = (over: Partial<InstrumentParams["amp"]>) => ({ amp: { ...DEFAULT_PARAMS.amp, ...over } });
+  const same = (a: Float32Array, b: Float32Array) => {
+    let worst = 0;
+    for (let i = 0; i < a.length; i++) worst = Math.max(worst, Math.abs(a[i] - b[i]));
+    return worst;
+  };
+
+  it("the track's 強弱の効き方 is used in place of the cut's; null leaves the cut's", () => {
+    const material = demoSyllable(SR);
+    const run = (cutSens: number, over: number | null, velocity: number) => {
+      const { engine } = setup(material, amp({ velocitySens: cutSens }));
+      engine.setAmp(over === null ? null : { velocitySens: over, decay: null });
+      return play(engine, 62, 0.3, 0.1, velocity);
+    };
+    const full = run(0, null, 1);
+    // The cut takes no notice of the velocity; the track makes it count in full: a note at 0.5 is half as loud.
+    expect(same(run(0, null, 0.5), full)).toBe(0);
+    expect(rms(run(0, 1, 0.5), 0, full.length) / rms(full, 0, full.length)).toBeCloseTo(0.5, 3);
+    // And the other way: the cut follows the velocity, the track switches that off.
+    expect(same(run(1, 0, 0.5), full)).toBe(0);
+    // Just as the same value on the cut would be.
+    expect(same(run(0.2, 0.75, 0.4), run(0.75, null, 0.4))).toBe(0);
+    // A side left null is the cut's.
+    const { engine } = setup(material, amp({ velocitySens: 0.75 }));
+    engine.setAmp({ velocitySens: null, decay: null });
+    expect(same(play(engine, 62, 0.3, 0.1, 0.4), run(0.75, null, 0.4))).toBe(0);
+  });
+
+  it("the track's 音の消え方 sounds as the same choice on the cut does; 消えない holds a cut that dies away", () => {
+    const material = demoSyllable(SR);
+    const run = (cut: InstrumentParams["amp"], over: "none" | "short" | "piano" | "long" | null, hold = 1.2) => {
+      const { engine } = setup(material, { amp: cut });
+      engine.setAmp(over === null ? null : { velocitySens: null, decay: over });
+      return play(engine, 62, hold, 0.4);
+    };
+    const held = DEFAULT_PARAMS.amp;
+    for (const choice of ["short", "piano", "long"] as const) {
+      expect(same(run(held, choice), run(withDecayChoice(held, choice), null))).toBe(0);
+    }
+    // 短く is gone in about half a second; the cut's own carries on.
+    const short = run(held, "short");
+    expect(rms(short, Math.round(0.8 * SR), Math.round(1.1 * SR))).toBeLessThan(1e-3);
+    expect(rms(run(held, null), Math.round(0.8 * SR), Math.round(1.1 * SR))).toBeGreaterThan(0.01);
+    // A cut that dies away, held by the track: as a cut that does not.
+    expect(same(run(withDecayChoice(held, "short"), "none"), run({ ...held, release: Math.max(held.release, 0.25) }, null))).toBe(0);
+    // And a decay changed while a note sounds takes from the next block (the keyboard, a setting turned mid-song).
+    const { engine } = setup(material, { amp: held });
+    engine.setAmp({ velocitySens: null, decay: "short" });
+    engine.noteOn(62, 1);
+    const l = new Float32Array(128);
+    const r = new Float32Array(128);
+    const blocks = (sec: number) => {
+      let peak = 0;
+      for (let i = 0; i < Math.round((sec * SR) / 128); i++) {
+        engine.render(l, r);
+        for (const x of l) peak = Math.max(peak, Math.abs(x));
+      }
+      return peak;
+    };
+    blocks(0.1);
+    engine.setAmp({ velocitySens: null, decay: "none" });
+    blocks(0.7);
+    expect(blocks(0.3)).toBeGreaterThan(0.01); // 0.8–1.1 s in: 短く would be gone by now
   });
 });
 

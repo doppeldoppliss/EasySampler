@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { analyzeMaterial, prepareSource } from "../engine/prepare";
-import { DEFAULT_FX, DEFAULT_PARAMS } from "../instrument/types";
+import { DEFAULT_FX, DEFAULT_PARAMS, withDecayChoice, type AmpOver } from "../instrument/types";
 import { parseMidi } from "../song/midi";
 import { demoSyllable } from "../testsignals/synthVoice";
 import { writeMidi } from "./midiWrite";
@@ -226,6 +226,27 @@ describe("renderSong", () => {
       expect([...(await render(shot(false), true)).channels[0]]).toEqual([...stops]);
       expect([...(await render(shot(true), false)).channels[0]]).toEqual([...rings]);
       expect([...(await render(shot(true), null)).channels[0]]).toEqual([...stops]);
+    }
+  });
+
+  it("強弱の効き方・音の消え方 (design.md 78): the track's choice in place of the cut's — one cut and a 音階セット", async () => {
+    const withAmp = (over: Partial<typeof instrument.params.amp>) => ({ ...instrument, params: { ...instrument.params, amp: { ...instrument.params.amp, ...over } } });
+    const notes = [{ start: 0, end: 1.2, note: 62, velocity: 0.5, drum: false }];
+    const one = (inst: typeof instrument, amp?: AmpOver | null) => renderSong({ sampleRate: SR, bpm: 120, masterFx: null, raw: true, tracks: [{ id: "a", instrument: inst, notes, amp, ...plain }] });
+    const set = (inst: typeof instrument, amp?: AmpOver | null) => renderSong({ sampleRate: SR, bpm: 120, masterFx: null, raw: true, tracks: [{ id: "a", instrument: null, chop: { parts: [inst], plays: new Array(12).fill(0) }, notes, amp, ...plain }] });
+    for (const render of [one, set]) {
+      const own = (await render(withAmp({ velocitySens: 0 }))).channels[0];
+      // The velocity counted in full by the track: as a cut that counts it in full.
+      const counted = (await render(withAmp({ velocitySens: 0 }), { velocitySens: 1, decay: null })).channels[0];
+      expect([...counted]).toEqual([...(await render(withAmp({ velocitySens: 1 }))).channels[0]]);
+      expect(counted).not.toEqual(own);
+      // 短く by the track: as the cut set to 短く.
+      const short = (await render(withAmp({ velocitySens: 0 }), { velocitySens: null, decay: "short" })).channels[0];
+      const cutShort = { ...instrument, params: { ...instrument.params, amp: withDecayChoice({ ...instrument.params.amp, velocitySens: 0 }, "short") } };
+      expect([...short]).toEqual([...(await render(cutShort)).channels[0]]);
+      // Nothing set: the cut's own, as before.
+      expect([...(await render(withAmp({ velocitySens: 0 }), null)).channels[0]]).toEqual([...own]);
+      expect([...(await render(withAmp({ velocitySens: 0 }), { velocitySens: null, decay: null })).channels[0]]).toEqual([...own]);
     }
   });
 

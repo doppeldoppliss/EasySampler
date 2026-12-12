@@ -184,7 +184,10 @@ class EngineProcessor extends AudioWorkletProcessor {
       if (sound instanceof ClipSound) sound.clips = t.clips ?? [];
       // (The track's own fades: its cuts', or its clips'.)
       if (sound instanceof ClipSound || sound instanceof EngineSound || sound instanceof ChopSound) sound.setFades(t.fades ?? null);
-      if (sound instanceof EngineSound || sound instanceof ChopSound) sound.setStop(t.stop ?? null);
+      if (sound instanceof EngineSound || sound instanceof ChopSound) {
+        sound.setStop(t.stop ?? null);
+        sound.setAmp(t.amp ?? null);
+      }
       if (sound instanceof BackingSound) sound.setPreset(t.synth);
       if (sound instanceof EngineSound && sound.instrument !== t.instrument) this.apply(sound, t.instrument);
       if (sound instanceof EngineSound) {
@@ -230,6 +233,8 @@ class EngineProcessor extends AudioWorkletProcessor {
         this.liveChop.setFades(message.fades ?? null);
         this.live.setStop(message.stop ?? null);
         this.liveChop.setStop(message.stop ?? null);
+        this.live.setAmp(message.amp ?? null);
+        this.liveChop.setAmp(message.amp ?? null);
         // A 音階セット track: the keys go to its names' cuts (what was held on the other lets go).
         if (message.chop) {
           this.setChop(this.liveChop, message.chop);
@@ -288,6 +293,7 @@ class EngineProcessor extends AudioWorkletProcessor {
         if (this.previewNote >= 0) this.preview.noteOff(this.previewNote);
         this.preview.setFades(message.fades ?? null);
         this.preview.setStop(message.stop ?? null);
+        this.preview.setAmp(message.amp ?? null);
         this.preview.noteOn(message.note, 0.8);
         this.previewNote = message.note;
         this.previewLeft = Math.round(message.sec * sampleRate);

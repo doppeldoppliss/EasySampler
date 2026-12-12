@@ -33,7 +33,7 @@
 // Nothing here allocates while rendering.
 
 import { normalizeRemoved, playedParts } from "../instrument/layout";
-import { fadeSec, type InstrumentParams, type Markers, type NoteFades } from "../instrument/types";
+import { DECAY_CHOICES, DECAY_RELEASE_SEC, DECAY_TO_SILENCE, fadeSec, type AmpOver, type InstrumentParams, type Markers, type NoteFades } from "../instrument/types";
 import { ForceState, vocoderBands } from "./force";
 
 export interface PreparedSource {
@@ -362,6 +362,8 @@ export class Engine {
   private fades: NoteFades | null = null;
   /** The track's own 離したら止める, in place of the instrument's (null: the instrument's). */
   private stopOver: boolean | null = null;
+  /** The track's own 強弱の効き方 and 音の消え方, in place of the instrument's (null: the instrument's). */
+  private ampOver: AmpOver | null = null;
   /** 長い音にビブラート (a song track's setting; null = off): notes written at least `minSec` long get it. */
   private longVibrato: LongVibrato | null = null;
   /** しゃくり・フォール (a song track's setting; null = off). */
@@ -549,6 +551,14 @@ export class Engine {
    */
   setStop(stop: boolean | null): void {
     this.stopOver = stop;
+  }
+
+  /**
+   * The track's own 強弱の効き方 and 音の消え方 (design.md 78), in place of the instrument's; null (or a side of it
+   * null): the instrument's own. The velocity from the next note; the decay from the next block.
+   */
+  setAmp(over: AmpOver | null): void {
+    this.ampOver = over && (over.velocitySens !== null || over.decay !== null) ? { velocitySens: over.velocitySens, decay: over.decay } : null;
   }
 
   /**
@@ -825,7 +835,9 @@ export class Engine {
     const params = this.params!;
     v.active = true;
     v.note = note;
-    v.velocityGain = 1 - params.amp.velocitySens + params.amp.velocitySens * Math.max(0, Math.min(1, velocity));
+    // (How much the velocity counts: the track's own where it has one — design.md 78.)
+    const sens = this.ampOver?.velocitySens ?? params.amp.velocitySens;
+    v.velocityGain = 1 - sens + sens * Math.max(0, Math.min(1, velocity));
     v.released = false;
     v.releasedAt = Infinity;
     v.retuneCorr = 0;
@@ -1343,9 +1355,14 @@ export class Engine {
     // (The track's own, where it has them — design.md 75.)
     const over = this.fades;
     const attackStep = 1 / Math.max(1, (over?.in ? fadeSec(over.in.sec, over.in.beats, this.bpm) : fadeSec(amp.attack, amp.attackBeats, this.bpm)) * sr);
-    const decayCoef = Math.exp(-1 / Math.max(1, amp.decay * sr));
+    // 音の消え方: the track's own where it has one — 消えない holds the level, a ready choice dies away to nothing in its time.
+    const decayOver = this.ampOver?.decay ?? null;
+    const sustain = decayOver === null ? amp.sustain : decayOver === "none" ? 1 : 0;
+    const decayCoef = Math.exp(-1 / Math.max(1, (decayOver === null || decayOver === "none" ? amp.decay : DECAY_CHOICES[decayOver] / DECAY_TO_SILENCE) * sr));
     // Letting go fades over the release, or the 終わりのフェード when that is longer.
-    const releaseStep = 1 / Math.max(1, (over?.out ? fadeSec(over.out.sec, over.out.beats, this.bpm) : Math.max(fadeSec(amp.release, amp.releaseBeats, this.bpm), fadeOutSec)) * sr);
+    // (A decaying sound of the track's choosing stops as a damper does, as that choice sets on a cut.)
+    const damper = decayOver !== null && decayOver !== "none" ? DECAY_RELEASE_SEC : 0;
+    const releaseStep = 1 / Math.max(1, (over?.out ? fadeSec(over.out.sec, over.out.beats, this.bpm) : Math.max(fadeSec(amp.release, amp.releaseBeats, this.bpm), fadeOutSec, damper)) * sr);
     // 終わりのフェード: over the last `fadeOut` seconds before the material runs out (when that is known).
     const fadeOutSamples = fadeOutSec * sr;
     const remaining = fadeOutSamples > 0 ? this.playoutRemaining(v) : Infinity;
@@ -1368,12 +1385,12 @@ export class Engine {
           }
           break;
         case Env.Decay:
-          v.level = amp.sustain + (v.level - amp.sustain) * decayCoef;
+          v.level = sustain + (v.level - sustain) * decayCoef;
           // Decaying to nothing (sustain 0: a struck, piano-like note): once it is below -80 dB the note is over.
-          if (amp.sustain <= 1e-4 && v.level < 1e-4) {
+          if (sustain <= 1e-4 && v.level < 1e-4) {
             v.level = 0;
             v.env = Env.Off;
-          } else if (Math.abs(v.level - amp.sustain) < 1e-4) v.env = Env.Sustain;
+          } else if (Math.abs(v.level - sustain) < 1e-4) v.env = Env.Sustain;
           break;
         case Env.Release:
           v.level -= releaseStep;

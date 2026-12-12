@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BACKING, CHOP, cutsOf, fadesOf, hasFades, stopOf, newAudioTrack, newDrumTrack, newTrack, playsCut, emptyProject, estimateKey, fromSongNotes, harmonizePitch, withHarmony, sanitizeProject, setTimeSig, shifted, snap, snapDown, songEnd, toSeqNotes, type Note } from "./model";
+import { BACKING, CHOP, ampOf, cutsOf, fadesOf, hasFades, playOf, stopOf, newAudioTrack, newDrumTrack, newTrack, playsCut, emptyProject, estimateKey, fromSongNotes, harmonizePitch, withHarmony, sanitizeProject, setTimeSig, shifted, snap, snapDown, songEnd, toSeqNotes, type Note } from "./model";
 
 const note = (start: number, length: number, pitch: number): Note => ({ id: 0, start, length, pitch, velocity: 0.8 });
 
@@ -188,5 +188,24 @@ describe("音符の終わりで (design.md 76)", () => {
     expect(stopOf({ ...newTrack("a"), instrument: BACKING, noteEnd: "stop" })).toBeNull();
     expect(stopOf({ ...newDrumTrack("d"), noteEnd: "stop" })).toBeNull();
     expect(stopOf({ ...newAudioTrack("a", "m"), noteEnd: "ring" })).toBeNull();
+  });
+});
+
+describe("強弱の効き方・音の消え方 on the track (design.md 78)", () => {
+  it("a track leaves both to its cuts until told; saved choices are read back, anything else is the cut's own", () => {
+    expect(newTrack("a").amp).toEqual({ velocitySens: null, decay: null });
+    expect(sanitizeProject({ tracks: [{}] }).tracks[0].amp).toEqual({ velocitySens: null, decay: null });
+    const read = sanitizeProject({ tracks: [{ amp: { velocitySens: 0.5, decay: "piano" } }, { amp: { velocitySens: 7, decay: "custom" } }, { amp: { velocitySens: "x", decay: "none" } }, { amp: 3 }] }).tracks.map((t) => t.amp);
+    expect(read).toEqual([{ velocitySens: 0.5, decay: "piano" }, { velocitySens: 1, decay: null }, { velocitySens: null, decay: "none" }, { velocitySens: null, decay: null }]);
+  });
+
+  it("what the sound is told: nothing with neither set, or on a track that plays no cuts", () => {
+    expect(ampOf(newTrack("a", "m/c"))).toBeNull();
+    expect(ampOf({ ...newTrack("a", "m/c"), amp: { velocitySens: 0, decay: null } })).toEqual({ velocitySens: 0, decay: null });
+    expect(ampOf({ ...newTrack("a"), instrument: CHOP, amp: { velocitySens: null, decay: "short" } })).toEqual({ velocitySens: null, decay: "short" });
+    expect(ampOf({ ...newTrack("a"), instrument: BACKING, amp: { velocitySens: 0, decay: "short" } })).toBeNull();
+    expect(ampOf({ ...newDrumTrack("d"), amp: { velocitySens: 0, decay: "short" } })).toBeNull();
+    expect(ampOf({ ...newAudioTrack("a", "m"), amp: { velocitySens: 0, decay: "short" } })).toBeNull();
+    expect(playOf(newTrack("a", "m/c"))).toEqual({ fades: null, stop: null, amp: null });
   });
 });

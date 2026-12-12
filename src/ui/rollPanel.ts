@@ -15,6 +15,7 @@ import {
   cutsOf,
   fadesOf,
   hasFades,
+  playOf,
   stopOf,
   type NoteEnd,
   playsCut,
@@ -77,7 +78,7 @@ import {
   BENDS_RANGES,
 } from "../daw/model";
 import type { MixSettings } from "../song/player";
-import { DEFAULT_FX, FADE_BEATS, TRACK_FADE_MAX_SEC, fadeBeatsText, fadeSec, type FxSettings, type NoteFades } from "../instrument/types";
+import { DEFAULT_FX, FADE_BEATS, TRACK_FADE_MAX_SEC, fadeBeatsText, fadeSec, type AmpOver, type FxSettings, type NoteFades, type PlayOver } from "../instrument/types";
 import { MidiParseError, parseMidi } from "../song/midi";
 import { songParts } from "../song/parts";
 import { drumRows, keyLabel, soundKey, type Kit } from "../daw/kit";
@@ -478,7 +479,28 @@ export class RollPanel {
     el("label", { className: "inline" }, ["音符の終わりで ", this.noteEndSelect]),
     this.noteEndNote,
   ]);
+  // 強弱の効き方・音の消え方 (design.md 78): the track's own, in place of its cuts'.
+  private readonly velSensSelect = el("select", { ariaLabel: "強弱の効き方" }, [
+    el("option", { value: "cut", textContent: "音源のまま" }),
+    el("option", { value: "0", textContent: "0%(どの強さでも同じ音量)" }),
+    el("option", { value: "0.25", textContent: "25%" }),
+    el("option", { value: "0.5", textContent: "50%" }),
+    el("option", { value: "0.75", textContent: "75%" }),
+    el("option", { value: "1", textContent: "100%(強弱どおり)" }),
+  ]);
+  private readonly decaySelect = el("select", { ariaLabel: "音の消え方" }, [
+    el("option", { value: "cut", textContent: "音源のまま" }),
+    el("option", { value: "none", textContent: "消えない(音符の間鳴り続ける)" }),
+    el("option", { value: "short", textContent: "短く(約 0.5 秒)" }),
+    el("option", { value: "piano", textContent: "ピアノ風(約 3 秒)" }),
+    el("option", { value: "long", textContent: "長く(約 8 秒)" }),
+  ]);
+  private readonly ampRow = el("div", { className: "row" }, [
+    el("label", { className: "inline", title: "音符の強弱(下の欄の「強弱」)を、どれだけ音量に効かせるか。0% はどの強さでも同じ音量、100% は強弱どおり" }, ["強弱の効き方 ", this.velSensSelect]),
+    el("label", { className: "inline", title: "鳴り始めから音量がだんだん下がる形にするか(打楽器・ピアノ・ベルのような音)、音符の間鳴り続けるか。秒数は聞こえなくなるまでの目安" }, ["音の消え方 ", this.decaySelect]),
+  ]);
   private readonly fadesRow = el("div", { className: "track-options track-fades" }, [
+    this.ampRow,
     this.noteEndRow,
     el("div", { className: "row" }, [
       el("strong", { className: "fine", textContent: "フェード" }),
@@ -826,6 +848,18 @@ export class RollPanel {
       el("div", { className: "row" }, [el("strong", { className: "fine", textContent: "フレーズの区切り" }), bend("restBefore", "前に休み", "拍以上で始まり"), bend("restAfter", "後ろに休み", "拍以上で終わり")]),
       el("p", { className: "fine", textContent: "深さ 0 はかけません。まっすぐな部分・深くなる部分は 1 秒前後の音符でのおよその割合です(短い音符・長い音符では、自然に聞こえるよう少し縮み・伸びます)。しゃくりは、フレーズの始まりと 1 秒以上伸ばす音符にかかります。" }),
     );
+    const ampChanged = () => {
+      const sens = this.velSensSelect.value;
+      const decay = this.decaySelect.value;
+      this.track.amp = { velocitySens: sens === "cut" ? null : Number(sens), decay: decay === "cut" ? null : (decay as AmpOver["decay"]) };
+      this.showFades();
+      this.reload();
+      this.onLiveChange();
+      this.scheduleSave();
+      this.commit();
+    };
+    this.velSensSelect.addEventListener("change", ampChanged);
+    this.decaySelect.addEventListener("change", ampChanged);
     this.noteEndSelect.addEventListener("change", () => {
       this.track.noteEnd = this.noteEndSelect.value as NoteEnd;
       this.showFades();
@@ -1117,6 +1151,12 @@ export class RollPanel {
     this.fadesNote.textContent = audio
       ? "クリップの頭と、クリップが終わったあとにかかります。拍で決めた長さは曲のテンポに従います。"
       : "入り = 音符の頭、終わり = 音符が終わってから消えるまで。決めた側は、音源側の設定の代わりに使います(同じ音源をほかのトラックでは別の設定で使えます)。";
+    // 強弱の効き方・音の消え方: the track's own (a value the menu does not have — from a file — gets an entry of its own).
+    this.ampRow.hidden = audio;
+    const sens = t.amp.velocitySens;
+    if (sens !== null && ![...this.velSensSelect.options].some((o) => Number(o.value) === sens)) this.velSensSelect.append(el("option", { value: String(sens), textContent: `${Math.round(sens * 100)}%` }));
+    this.velSensSelect.value = sens === null ? "cut" : String(sens);
+    this.decaySelect.value = t.amp.decay ?? "cut";
     // 音符の終わりで: what the track's cuts do there — by the track's choice, or each by its own.
     this.noteEndRow.hidden = audio;
     this.noteEndSelect.value = t.noteEnd;
@@ -1157,12 +1197,12 @@ export class RollPanel {
 
   /** The song's tempo (the sampling side can take it for its export length). */
   /** The keyboard in the 曲 view: the selected track — its cut (or the kit, for a drum track) and its effects. */
-  liveTarget(): { instrument: string | null; drum: boolean; fx: FxSettings; chop: ChopSpec | null; fades: NoteFades | null; stop: boolean | null } {
+  liveTarget(): { instrument: string | null; drum: boolean; fx: FxSettings; chop: ChopSpec | null; play: PlayOver } {
     const t = this.track;
     const own = playsCut(t) ? t.instrument : null;
     // (音階セット: each key plays its name's cut.)
     const chop = t.kind === "melodic" && t.instrument === CHOP ? { slots: [...t.chop.slots], fill: t.chop.fill } : null;
-    return { instrument: own, drum: t.kind === "drum", fx: t.fx, chop, fades: fadesOf(t), stop: stopOf(t) };
+    return { instrument: own, drum: t.kind === "drum", fx: t.fx, chop, play: playOf(t) };
   }
 
   get bpm(): number {
@@ -3066,7 +3106,7 @@ export class RollPanel {
               : "録音した高さのまま"
             : `→ ${NOTE_NAMES[plays[name]]} の音源を${moved ? ` ${moved}` : ""}鳴らす`;
       const listen = button("▶", "small", () => {
-        if (playing !== null && root !== undefined && !this.playing) this.client.previewNote(playing, chopKey(name, root), 0.6, fadesOf(t), stopOf(t));
+        if (playing !== null && root !== undefined && !this.playing) this.client.previewNote(playing, chopKey(name, root), 0.6, playOf(t));
       }, `${label} の音符で鳴る音を聞く`);
       listen.disabled = playing === null;
       const open = this.chopOpen === name;
@@ -3498,8 +3538,7 @@ export class RollPanel {
         drumKeys: t.kind === "drum" ? kit.keys : undefined,
         notes: toSeqNotes(t.kind === "melodic" ? withHarmony(t.notes, t.harmony, glide) : t.notes, this.project, glide > 0, t.kind === "melodic" ? seqExprOf(t) : undefined),
         glide,
-        fades: fadesOf(t),
-        stop: stopOf(t),
+        ...playOf(t),
         vibrato: t.kind === "melodic" ? longVibratoOf(t, this.project.bpm) : null,
         bends: t.kind === "melodic" ? noteBendsOf(t) : null,
         synth: t.instrument === BACKING ? t.synth : undefined,
@@ -3520,8 +3559,8 @@ export class RollPanel {
     if (this.track.instrument === BACKING) this.client.previewSynth(this.track.synth, pitch);
     else if (this.track.instrument === CHOP) {
       const cut = this.chopCutAt(this.track, pitch);
-      if (cut) this.client.previewNote(cut, pitch, undefined, fadesOf(this.track), stopOf(this.track));
-    } else if (this.track.instrument) this.client.previewNote(this.track.instrument, pitch, undefined, fadesOf(this.track), stopOf(this.track));
+      if (cut) this.client.previewNote(cut, pitch, undefined, playOf(this.track));
+    } else if (this.track.instrument) this.client.previewNote(this.track.instrument, pitch, undefined, playOf(this.track));
   }
 
   /** The loop range in song seconds, null while it is off. */

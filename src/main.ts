@@ -66,7 +66,7 @@ import { clock, RangePicker } from "./ui/rangePicker";
 import { isMidiFile } from "./song/midi";
 import { chopPlays } from "./song/chop";
 import { cutLabels, materialLabel } from "./instrument/cutName";
-import { fadesOf, stopOf } from "./daw/model";
+import { playOf } from "./daw/model";
 import { RollPanel, type ChopCandidate, type InstrumentOption } from "./ui/rollPanel";
 import { steadyScore, steadyStretches, type SteadyStretch } from "./analysis/steady";
 import { evenStems, type RenderTrack } from "./daw/songRender";
@@ -2334,7 +2334,7 @@ function routeKeyboard(): void {
   const spec = rollPanel.kitSpec();
   if (songSide()) {
     const target = rollPanel.liveTarget();
-    client.setLive(target.instrument ?? editing, target.fx, true, target.chop, target.fades, target.stop);
+    client.setLive(target.instrument ?? editing, target.fx, true, target.chop, target.play);
     client.setLiveKit(target.drum, spec.samples, spec.keys);
     return;
   }
@@ -3878,9 +3878,8 @@ function songTracks(project: ReturnType<typeof rollPanel.snapshot>, only: string
   for (const t of project.tracks) {
     if (only !== null && t.id !== only && !keys.has(t.id)) continue;
     const mix = {
-      // (The track's own fades: its cuts', or its clips'.)
-      fades: fadesOf(t),
-      stop: stopOf(t),
+      // (How the track plays its cuts — or its clips — in place of their own settings.)
+      ...playOf(t),
       fx: t.fx,
       gain: t.gain,
       pan: t.pan,

@@ -4,7 +4,7 @@
 
 import { sanitizeFx } from "../export/settings";
 import { emptyKit, sanitizeKit, type Kit } from "./kit";
-import { DEFAULT_FX, sanitizeNoteFades, type FxSettings, type NoteFades } from "../instrument/types";
+import { DEFAULT_FX, sanitizeAmpOver, sanitizeNoteFades, type AmpOver, type FxSettings, type NoteFades, type PlayOver } from "../instrument/types";
 import { DEFAULT_SYNTH, isSynthPreset, type SynthPreset } from "../song/backing";
 import { CHOP_NAMES } from "../song/chop";
 import type { Role } from "./roles";
@@ -64,6 +64,8 @@ export interface Track {
    * there (over the 終わり fade), "ring": the recording plays out, "cut": as the cut says (its 離したら止める).
    */
   noteEnd: NoteEnd;
+  /** 強弱の効き方・音の消え方 (design.md 78): the track's own, in place of its cuts'; a side left null is the cut's own. */
+  amp: AmpOver;
   /** On the 簡易シンセ (instrument BACKING): its 音色 (SYNTH_PRESETS). */
   synth: SynthPreset;
   /** Its part in the song set by hand (ミックス view), or null: worked out from the notes (roles.ts). */
@@ -267,6 +269,13 @@ export function stopOf(t: Pick<Track, "kind" | "instrument" | "noteEnd">): boole
   return t.kind !== "melodic" || t.instrument === BACKING || t.noteEnd === "cut" ? null : t.noteEnd === "stop";
 }
 
+/** The track's own 強弱の効き方 and 音の消え方 as its sound takes them: null when it sets neither, or plays no cuts. */
+export function ampOf(t: Pick<Track, "kind" | "instrument" | "amp">): AmpOver | null {
+  return t.kind === "melodic" && t.instrument !== BACKING && (t.amp.velocitySens !== null || t.amp.decay !== null) ? { velocitySens: t.amp.velocitySens, decay: t.amp.decay } : null;
+}
+/** How a track plays its cuts, in place of their own settings: its fades, its 音符の終わりで, its level shape. */
+export const playOf = (t: Pick<Track, "kind" | "instrument" | "fades" | "noteEnd" | "amp">): Required<PlayOver> => ({ fades: fadesOf(t), stop: stopOf(t), amp: ampOf(t) });
+
 /** Whether a track has fades of its own to set (design.md 75): one that plays cuts — one or a 音階セット — or clips. */
 export const hasFades = (t: Pick<Track, "kind" | "instrument">): boolean => t.kind === "audio" || (t.kind === "melodic" && t.instrument !== BACKING);
 /** The track's own fades as its sound takes them: null when it sets none (or has none to set). */
@@ -455,7 +464,7 @@ export function longVibratoOf(t: Pick<Track, "vibrato">, bpm: number): { minSec:
 }
 
 export function newTrack(name: string, instrument: string | null = null): Track {
-  return { id: newTrackId(), name, kind: "melodic", instrument, chop: emptyChop(), notes: [], fx: structuredClone(DEFAULT_FX), gain: 1, pan: 0, mute: false, solo: false, glide: 0, fades: { in: null, out: null }, noteEnd: "cut", synth: DEFAULT_SYNTH, role: null, main: false, emphasis: false, vibrato: { ...DEFAULT_TRACK_VIBRATO }, bends: { ...DEFAULT_TRACK_BENDS }, harmony: structuredClone(DEFAULT_HARMONY), noteLength: 1, noteVelocity: DEFAULT_VELOCITY, volumeAuto: [], panAuto: [] };
+  return { id: newTrackId(), name, kind: "melodic", instrument, chop: emptyChop(), notes: [], fx: structuredClone(DEFAULT_FX), gain: 1, pan: 0, mute: false, solo: false, glide: 0, fades: { in: null, out: null }, noteEnd: "cut", amp: { velocitySens: null, decay: null }, synth: DEFAULT_SYNTH, role: null, main: false, emphasis: false, vibrato: { ...DEFAULT_TRACK_VIBRATO }, bends: { ...DEFAULT_TRACK_BENDS }, harmony: structuredClone(DEFAULT_HARMONY), noteLength: 1, noteVelocity: DEFAULT_VELOCITY, volumeAuto: [], panAuto: [] };
 }
 
 /** An audio track: clips of materials on the timeline (a new clip plays `material`). */
@@ -884,6 +893,7 @@ export function sanitizeProject(raw: unknown): Project {
           glide: num(tr.glide, 0, 0, 2),
           fades: sanitizeNoteFades(tr.fades),
           noteEnd: (tr.noteEnd === "stop" || tr.noteEnd === "ring" ? tr.noteEnd : "cut") as NoteEnd,
+          amp: sanitizeAmpOver(tr.amp),
           synth: isSynthPreset(tr.synth) ? tr.synth : DEFAULT_SYNTH,
           role: typeof tr.role === "string" && ROLES.includes(tr.role as Role) ? (tr.role as Role) : null,
           main: tr.main === true,

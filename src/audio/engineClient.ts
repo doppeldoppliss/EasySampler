@@ -10,7 +10,7 @@ import type { PitchTrack, PyinOptions } from "../analysis/pyin";
 import type { PreparedSource } from "../engine/engine";
 import type { ChopSpec, FromEngine, ToEngine, TrackSpec } from "../engine/messages";
 import type { MaterialAnalysis } from "../engine/prepare";
-import type { FxSettings, InstrumentParams, Markers, NoteFades } from "../instrument/types";
+import type { FxSettings, InstrumentParams, Markers, PlayOver } from "../instrument/types";
 import type { SeqNote } from "../song/parts";
 import type { AutoPoint, MixSettings } from "../song/player";
 import type { DrumHits } from "../song/sounds";
@@ -212,11 +212,11 @@ export class EngineClient {
   }
 
   /** A short note on an instrument (placing a note on a track), apart from the keyboard. */
-  /** (fades: the fades of the track it is placed on, when that has its own.) */
-  previewNote(instrument: string, note: number, sec = 0.25, fades: NoteFades | null = null, stop: boolean | null = null): void {
+  /** (play: how the track it is placed on plays its cuts, where that has settings of its own.) */
+  previewNote(instrument: string, note: number, sec = 0.25, play: PlayOver = {}): void {
     this.claimPlayback();
     this.unlock();
-    this.post({ type: "preview", instrument, note, sec, fades, stop });
+    this.post({ type: "preview", instrument, note, sec, ...play });
   }
 
   /** A short note on the plain backing in a 音色 (a 簡易シンセ track). */
@@ -232,11 +232,11 @@ export class EngineClient {
   /** What the keyboard plays, and through which effects. */
   /** What the keyboard plays, through which effects, and whether through the master too (the 曲 view). */
   /** (chop: a 音階セット track's names — each key then plays its name's instrument.) */
-  /** (fades, stop: the track's own fades and 離したら止める, which the keyboard then has too.) */
-  setLive(instrument: string | null, fx: FxSettings | null, master = false, chop: ChopSpec | null = null, fades: NoteFades | null = null, stop: boolean | null = null): void {
+  /** (play: how the track plays its cuts — its own fades, 離したら止める, level shape — which the keyboard then has too.) */
+  setLive(instrument: string | null, fx: FxSettings | null, master = false, chop: ChopSpec | null = null, play: PlayOver = {}): void {
     if (instrument) this.liveInstrument = instrument;
     this.pending = this.pending.filter((m) => m.type !== "live");
-    this.post({ type: "live", instrument, fx, master, chop, fades, stop });
+    this.post({ type: "live", instrument, fx, master, chop, fades: play.fades ?? null, stop: play.stop ?? null, amp: play.amp ?? null });
   }
 
   /**

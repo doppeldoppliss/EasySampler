@@ -391,6 +391,31 @@ export const DECAY_TO_SILENCE = Math.log(1000);
 export const DECAY_CHOICES = { short: 0.5, piano: 3, long: 8 } as const;
 export type DecayChoice = "none" | keyof typeof DECAY_CHOICES | "custom";
 
+/**
+ * A track's own level shape, used in place of its cuts' (design.md 78): how much a note's velocity counts
+ * (強弱の効き方, 0–1) and the 音の消え方 (消えない, or a ready choice). A side left null is the cut's own.
+ */
+export interface AmpOver {
+  velocitySens: number | null;
+  decay: "none" | keyof typeof DECAY_CHOICES | null;
+}
+/** How a track plays its cuts, in place of their own settings (design.md 75, 76, 78): what its sound is told. */
+export interface PlayOver {
+  fades?: NoteFades | null;
+  stop?: boolean | null;
+  amp?: AmpOver | null;
+}
+
+/** A decaying sound stops this fast when let go (a damper), unless its release is longer — as a ready 音の消え方 sets on a cut. */
+export const DECAY_RELEASE_SEC = 0.25;
+
+export function sanitizeAmpOver(raw: unknown): AmpOver {
+  const a = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const sens = typeof a.velocitySens === "number" && Number.isFinite(a.velocitySens) ? Math.min(1, Math.max(0, a.velocitySens)) : null;
+  const decay = a.decay === "none" || (typeof a.decay === "string" && a.decay in DECAY_CHOICES) ? (a.decay as AmpOver["decay"]) : null;
+  return { velocitySens: sens, decay };
+}
+
 /** Which 音の消え方 the amp settings amount to (a ready choice only with nothing left after it). */
 export function decayChoiceOf(amp: InstrumentParams["amp"]): DecayChoice {
   if (amp.sustain >= 1) return "none";
@@ -407,7 +432,7 @@ export function decayChoiceOf(amp: InstrumentParams["amp"]): DecayChoice {
  */
 export function withDecayChoice(amp: InstrumentParams["amp"], choice: DecayChoice): InstrumentParams["amp"] {
   if (choice === "none") return { ...amp, decay: DEFAULT_PARAMS.amp.decay, sustain: 1 };
-  const release = Math.max(amp.release, 0.25);
+  const release = Math.max(amp.release, DECAY_RELEASE_SEC);
   if (choice === "custom") return amp.sustain < 1 ? amp : { ...amp, decay: DECAY_CHOICES.piano / DECAY_TO_SILENCE, sustain: 0, release };
   return { ...amp, decay: DECAY_CHOICES[choice] / DECAY_TO_SILENCE, sustain: 0, release };
 }

@@ -6,7 +6,7 @@ import { Engine, type LongVibrato, type NoteBends, type NoteExpr, type PreparedS
 import { BackingSynth } from "./backing";
 import { CHOP_NAMES, nameOf } from "./chop";
 import type { TrackSound } from "./player";
-import { fadeSec, type NoteFades } from "../instrument/types";
+import { fadeSec, type AmpOver, type NoteFades } from "../instrument/types";
 
 /** Drum keys that cut each other off (open / closed / pedal hi-hat). */
 const CHOKE: ReadonlyMap<number, number> = new Map([
@@ -150,6 +150,10 @@ export class EngineSound implements TrackSound {
   setStop(stop: boolean | null): void {
     this.engine.setStop(stop);
   }
+  /** The track's own 強弱の効き方 and 音の消え方, in place of the cut's (design.md 78). */
+  setAmp(over: AmpOver | null): void {
+    this.engine.setAmp(over);
+  }
   setLongVibrato(v: LongVibrato | null): void {
     this.engine.setLongVibrato(v);
   }
@@ -193,6 +197,7 @@ export class ChopSound implements TrackSound {
   private bpm = 120;
   private fades: NoteFades | null = null;
   private stop: boolean | null = null;
+  private amp: AmpOver | null = null;
   private bufL = new Float32Array(128);
   private bufR = new Float32Array(128);
 
@@ -203,6 +208,7 @@ export class ChopSound implements TrackSound {
       p.setTempo(this.bpm);
       p.setFades(this.fades);
       p.setStop(this.stop);
+      p.setAmp(this.amp);
     }
     for (const [note, p] of this.held) if (!parts.includes(p)) this.held.delete(note);
     this.parts = parts;
@@ -266,6 +272,11 @@ export class ChopSound implements TrackSound {
   setStop(stop: boolean | null): void {
     this.stop = stop;
     for (const p of this.parts) p.setStop(stop);
+  }
+  /** The track's own 強弱の効き方 and 音の消え方: every cut of the set. */
+  setAmp(over: AmpOver | null): void {
+    this.amp = over;
+    for (const p of this.parts) p.setAmp(over);
   }
   /** Voices sounding, over all its cuts. */
   get sounding(): number {

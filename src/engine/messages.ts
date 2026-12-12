@@ -4,7 +4,7 @@
 // and voice settings) are named by ids; tracks of a song play an instrument
 // (or the plain backing); the "live" channel is what the keyboard plays.
 
-import type { FxSettings, InstrumentParams, Markers, NoteFades } from "../instrument/types";
+import type { AmpOver, FxSettings, InstrumentParams, Markers, NoteFades } from "../instrument/types";
 import type { SeqNote } from "../song/parts";
 import type { AutoPoint, MixSettings, Room } from "../song/player";
 import type { DrumHits } from "../song/sounds";
@@ -35,6 +35,8 @@ export interface TrackSpec extends MixSettings {
   fades?: NoteFades | null;
   /** The track's own 離したら止める, in place of its cuts' (null or absent = each cut's own). */
   stop?: boolean | null;
+  /** The track's own 強弱の効き方 and 音の消え方, in place of its cuts' (null or absent = each cut's own). */
+  amp?: AmpOver | null;
   /** 長い音にビブラート (null or absent = off). */
   vibrato?: LongVibrato | null;
   /** しゃくり・フォール (null or absent = off). */
@@ -54,7 +56,7 @@ export type ToEngine =
   // The keyboard: which instrument it plays, through which effects.
   // master: the keyboard goes through the master effects too (the 曲 view: heard as in the song); otherwise it bypasses them.
   // chop: the keyboard on a 音階セット track — each key plays its name's instrument.
-  | { type: "live"; instrument: string | null; fx: FxSettings | null; master?: boolean; chop?: ChopSpec | null; fades?: NoteFades | null; stop?: boolean | null }
+  | { type: "live"; instrument: string | null; fx: FxSettings | null; master?: boolean; chop?: ChopSpec | null; fades?: NoteFades | null; stop?: boolean | null; amp?: AmpOver | null }
   | { type: "noteOn"; note: number; velocity: number }
   | { type: "noteOff"; note: number }
   | { type: "allOff" }
@@ -62,7 +64,7 @@ export type ToEngine =
   | { type: "sample"; id: string; channels: DrumHits | null }
   | { type: "previewSample"; id: string }
   // A short note on an instrument (placing a note on a track's roll), apart from the keyboard.
-  | { type: "preview"; instrument: string; note: number; sec: number; fades?: NoteFades | null; stop?: boolean | null }
+  | { type: "preview"; instrument: string; note: number; sec: number; fades?: NoteFades | null; stop?: boolean | null; amp?: AmpOver | null }
   // A short note on the plain backing, in a 音色 (a 簡易シンセ track: placing a note, choosing its 音色).
   | { type: "previewSynth"; preset: string; note: number; sec: number }
   // A song: its tracks (replacing any), then play from `fromSec` at context frame `atFrame`.

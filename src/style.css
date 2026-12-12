@@ -1317,6 +1317,10 @@ body.keys-pinned {
 .kit-ms {
   width: 5em;
 }
+/* A plain drum's 種類. */
+.kit-type {
+  max-width: 15em;
+}
 /* A key's 音作り: its knobs, folded under the row. */
 .kit-shape {
   flex-basis: 100%;

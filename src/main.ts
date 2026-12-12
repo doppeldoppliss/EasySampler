@@ -65,9 +65,11 @@ import { renderOff } from "./daw/renderClient";
 import { installAutoMix } from "./daw/autoMixRun";
 import { writeMidi } from "./daw/midiWrite";
 import { COMMON_KEYS, detectOnset, guessKey, hitFx, isShaped, KEY_FAMILIES, newSlot, SHAPE_RANGE, shapeFor, slotFor, soundKey, type Kit, type KitSlot, type ShapeKnob } from "./daw/kit";
-import { bakeHits, hitSignature, usualHit } from "./daw/kitBake";
+import { bakeHit, bakeHits, hitSignature, usualHit } from "./daw/kitBake";
+import { hitLevelDb } from "./daw/kitBalance";
 import type { HitSet } from "./song/sounds";
 import { drumKindOf, TONE_KNOBS, TONE_RANGE, toneOf } from "./song/drumSynth";
+import { chooseType, typeOf, typesFor } from "./daw/kitTypes";
 import { drumName } from "./song/parts";
 import { MidiInput } from "./audio/midiInput";
 import { autoToSec, BACKING, beatsToSec, clipsToSeq, longVibratoOf, noteBendsOf, roomOf, seqExprOf, tempoMapSec, toSeqNotes, trimClips, withHarmony, type Tempo } from "./daw/model";
@@ -2593,6 +2595,38 @@ function kitShapeFold(key: number, own: KitSlot | undefined, plain: boolean): HT
   return fold;
 }
 
+/**
+ * A plain drum's 種類 (design.md 69): the ready sounds of its kind. Choosing one sets the knobs of its 音作り that make
+ * its character; the list shows the type those knobs hold, or 「(手で調整)」 when they were moved to no type's values.
+ */
+function kitTypeSelect(key: number, own: KitSlot | undefined): HTMLElement {
+  const shown = own ?? shapeFor(rollPanel.kit, key);
+  const types = typesFor(key);
+  const now = typeOf(key, shown);
+  const select = el("select", { className: "kit-type", ariaLabel: `${drumName(key)}の種類`, title: "音の系統を選びます。選ぶと「音作り」のつまみ(高さ・長さ・アタック・明るさ・歪みと、この楽器の音色)がまとめて変わり、そこから手で直せます。音量は、聞こえる大きさが変わらないように合わせます。パン・FX は変わりません" }, [
+    ...(now ? [] : [el("option", { value: "", textContent: "(手で調整)" })]),
+    ...types.map((t) => el("option", { value: t.id, textContent: t.label })),
+  ]);
+  select.value = now?.id ?? "";
+  select.dataset.kitField = `${key}:type`;
+  select.addEventListener("change", () => {
+    const type = types.find((t) => t.id === select.value);
+    // (The plain drum chosen for a key that is the plain drum: nothing to set.)
+    if (!type || (!shown && type === types[0])) return;
+    rollPanel.updateKit((k) => {
+      let target = slotFor(k, key);
+      if (!target) {
+        target = shown ? { ...structuredClone(shown), key, sample: null, name: drumName(key) } : newSlot(key, null, drumName(key));
+        k.slots.push(target);
+      }
+      // (As loud as it was: the hit before and after, measured as the kit balance measures one.)
+      chooseType(target, type, (s) => hitLevelDb(bakeHit(key, s, null, client.sampleRate, resample, rollPanel.bpm), client.sampleRate));
+    });
+    client.kitHit(key);
+  });
+  return el("label", { className: "inline fine" }, ["種類 ", select]);
+}
+
 /** The effects panel's place in the page when it is not under a drum's row. */
 const fxHome = document.createComment("effects");
 
@@ -2698,6 +2732,8 @@ function renderKitPanel(): void {
       remove.title = isShaped(slot) ? "この鍵の音作りを消して、元の簡易ドラムに戻します" : "この行を外します";
       parts.push(remove);
     }
+    // 種類: a plain drum's ready sounds.
+    if (soundKey(kit, key) === null) parts.push(kitTypeSelect(key, slot));
     // 音作り: for a key that plays its own recording or the plain drum (one on its partner's recording follows that).
     if (audio || soundKey(kit, key) === null) parts.push(kitShapeFold(key, slot, !audio));
     // (The effects panel, while it shows this drum's own, sits under its row.)
@@ -2734,7 +2770,7 @@ const kitPanel = el("section", { className: "panel kit-panel" }, [
   el("div", { className: "row" }, [el("span", { className: "control-label", textContent: "ドラムキット" }), button("ドラムの音を追加(複数可)", "small primary", () => kitFileInput.click()), kitFileInput, kitOneInput]),
   el("p", {
     className: "fine help",
-    textContent: "鍵(GM ドラムの配置)ごとに 1 つの音を、録音どおりに 1 回鳴らします。ファイル名(kick・snare・hihat・clap・crash など)から鍵を自動で決めます。行にファイルをドロップするとその鍵に入ります。素材の画面で波形を選んで「ドラムキットへ」でも送れます。音のない鍵は簡易ドラムで鳴ります。どの鍵も「音作り」で、高さ・長さ・アタック・明るさ・歪み・パン・逆再生を楽器ごとに変えられます(簡易ドラムは音色のつまみと音量も)。「強さで音色」は音符の強さで音色も変え、「揺らぎ」は連打を毎回少し違う音にします。「音作り」の中の「FX」で、EQ・コンプ・ディレイ・リバーブなどもその楽器だけにかけられます。ドラムトラックの FX は、その後ろに全体へかかります。この画面では鍵盤がキットを鳴らします。",
+    textContent: "鍵(GM ドラムの配置)ごとに 1 つの音を、録音どおりに 1 回鳴らします。ファイル名(kick・snare・hihat・clap・crash など)から鍵を自動で決めます。行にファイルをドロップするとその鍵に入ります。素材の画面で波形を選んで「ドラムキットへ」でも送れます。音のない鍵は簡易ドラムで鳴り、「種類」で音の系統(タイト、ファット、808 風など)を選べます。選ぶと「音作り」のつまみがまとめて変わり、そこから手で直せます。どの鍵も「音作り」で、高さ・長さ・アタック・明るさ・歪み・パン・逆再生を楽器ごとに変えられます(簡易ドラムは音色のつまみと音量も)。「強さで音色」は音符の強さで音色も変え、「揺らぎ」は連打を毎回少し違う音にします。「音作り」の中の「FX」で、EQ・コンプ・ディレイ・リバーブなどもその楽器だけにかけられます。ドラムトラックの FX は、その後ろに全体へかかります。この画面では鍵盤がキットを鳴らします。",
   }),
   kitList,
   el("div", { className: "row" }, [

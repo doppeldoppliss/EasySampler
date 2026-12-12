@@ -3,6 +3,8 @@
 // sample for sample as that synth plays it — with a few knobs per kind (how far the kick's pitch falls, its click,
 // the snare's share of noise, the metal in a hat) and a pitch and a length for all, and with sounds of their own
 // for the clap, the rim and the cowbell (which the backing synth plays as a snare or a click).
+// A snare is two sounds, the shell and the wires under it (design.md 69): the shell's overtones and how long they
+// ring, the wires' length and band, and the shell's pitch falling into the note have a knob each.
 // Not in the audio thread: a hit is rendered once when its settings change and played as a sample.
 
 const DRUM_LEVEL = 0.35;
@@ -39,6 +41,14 @@ export interface DrumTone {
   snap?: number;
   /** Hats, cymbals: metal (six square waves, as an 808's) in place of noise. */
   metal?: number;
+  /** Snare: the shell's overtones (a drumhead's next two modes), ringing on after the note — a rimshot, a head not damped. */
+  ring?: number;
+  /** Snare: how long the wires (the noise) last against the shell (1 = as long, as it was). */
+  wire?: number;
+  /** Snare: the wires' lows taken off (0 = none, as it was), to a thin, crisp hiss. */
+  crisp?: number;
+  /** Snare: how far above its note the shell starts (it falls in over a few ms; 0 = it does not, as it was). */
+  drop?: number;
 }
 export type ToneKnob = keyof DrumTone;
 
@@ -46,7 +56,7 @@ export type ToneKnob = keyof DrumTone;
 export const TONE_KNOBS: Record<DrumKind, readonly ToneKnob[]> = {
   kick: ["sweep", "click"],
   tom: ["sweep"],
-  snare: ["snap"],
+  snare: ["snap", "ring", "wire", "crisp", "drop"],
   hat: ["metal"],
   openHat: ["metal"],
   cymbal: ["metal"],
@@ -60,8 +70,20 @@ export const TONE_RANGE: Record<ToneKnob, { min: number; max: number; label: str
   click: { min: 0, max: 1, label: "クリック", title: "アタックに雑音のクリックを足す" },
   snap: { min: 0, max: 1, label: "雑音の割合", title: "胴鳴り(低い音)と雑音(スナッピー)の割合。70% が元の音" },
   metal: { min: 0, max: 1, label: "金属感", title: "雑音の代わりに、金属的な倍音(矩形波 6 本)を混ぜる" },
+  ring: { min: 0, max: 1, label: "胴の余韻", title: "胴の倍音を足して、余韻を長く残します(リムショットや、ミュートしていない皮の「カーン」)。0% が元の音" },
+  wire: { min: 0.3, max: 3, label: "スナッピーの長さ", title: "雑音(スナッピー)が、胴鳴りに対してどれだけ長く残るか。100% が同じ長さ(元の音)" },
+  crisp: { min: 0, max: 1, label: "スナッピーの細さ", title: "雑音の低いほうを削って、シャリッと細くします。0% が元の音" },
+  drop: { min: 0, max: 1, label: "音程の落ち方", title: "叩いた瞬間だけ胴の音程を高くして、すぐ落とします(「パン」という当たり)。0% が元の音" },
 };
-const TONE_DEFAULT: Required<DrumTone> = { sweep: 1, click: 0, snap: 0.7, metal: 0 };
+const TONE_DEFAULT: Required<DrumTone> = { sweep: 1, click: 0, snap: 0.7, metal: 0, ring: 0, wire: 1, crisp: 0, drop: 0 };
+
+/** A drumhead's second and third modes against its first (an ideal membrane's), and how loud a snare's 胴の余韻 makes each. */
+const RING_MODES: readonly { ratio: number; level: number }[] = [
+  { ratio: 1.593, level: 0.55 },
+  { ratio: 2.136, level: 0.35 },
+];
+/** A snare's 音程の落ち方: the shell's pitch comes down to its note with this time constant (seconds). */
+const DROP_SEC = 0.012;
 
 export function toneOf(tone: DrumTone | undefined, knob: ToneKnob): number {
   const v = tone?.[knob];
@@ -176,7 +198,9 @@ export function renderDrum(key: number, sampleRate: number, options: DrumOptions
   const top = new Filter("low", Math.max(500, Math.min(NOISE_TOP_HZ * ratio, 0.42 * sr)), Math.SQRT1_2, sr);
   const noise = () => top.tick(white());
 
-  const length = Math.max(1, Math.floor((kind === "clap" ? CLAP_TAIL_AT + t60 : t60) * sr));
+  // (A snare lasts as long as the longer of its two sounds: the wires, or the shell with its overtones ringing.)
+  const longest = kind === "snare" ? Math.max(1, tone("wire"), 1 + tone("ring")) : 1;
+  const length = Math.max(1, Math.floor((kind === "clap" ? CLAP_TAIL_AT + t60 : t60 * longest) * sr));
   const out = new Float32Array(length);
   let env = 1;
 
@@ -210,12 +234,47 @@ export function renderDrum(key: number, sampleRate: number, options: DrumOptions
     }
     case "snare": {
       const snap = tone("snap");
+      const ring = tone("ring");
+      const wire = tone("wire");
+      const crisp = tone("crisp");
+      const drop = tone("drop");
       let phase = 0;
+      if (ring === 0 && wire === 1 && crisp === 0 && drop === 0) {
+        // The snare as it was: one tone and the noise, dying away together.
+        for (let i = 0; i < length; i++) {
+          env *= decay;
+          const s = snap * noise() + (1 - snap) * Math.sin(TAU * phase);
+          phase += (190 * ratio) / sr;
+          out[i] = s * env * level;
+        }
+        break;
+      }
+      // The shell and the wires apart: each its own length; the shell's overtones ring on past its first tone.
+      const wireDecay = Math.exp(Math.log(0.001) / (t60 * wire * sr));
+      const ringDecay = Math.exp(Math.log(0.001) / (t60 * (1 + ring) * sr));
+      const thin = crisp > 0 ? [0, 1].map(() => new Filter("high", 300 * 20 ** crisp, Math.SQRT1_2, sr)) : [];
+      const fall = Math.exp(-1 / (DROP_SEC * sr));
+      const modes = RING_MODES.map(() => 0);
+      let wireEnv = 1;
+      let ringEnv = 1;
+      let above = drop;
       for (let i = 0; i < length; i++) {
         env *= decay;
-        const s = snap * noise() + (1 - snap) * Math.sin(TAU * phase);
-        phase += (190 * ratio) / sr;
-        out[i] = s * env * level;
+        wireEnv *= wireDecay;
+        ringEnv *= ringDecay;
+        let n = noise();
+        for (const f of thin) n = f.tick(n);
+        const step = (190 * ratio * (1 + above)) / sr;
+        above *= fall;
+        let shell = Math.sin(TAU * phase) * env;
+        phase += step;
+        if (ring > 0) {
+          for (let k = 0; k < modes.length; k++) {
+            shell += ring * RING_MODES[k].level * Math.sin(TAU * modes[k]) * ringEnv;
+            modes[k] += step * RING_MODES[k].ratio;
+          }
+        }
+        out[i] = (snap * n * wireEnv + (1 - snap) * shell) * level;
       }
       break;
     }

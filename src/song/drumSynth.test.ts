@@ -114,6 +114,48 @@ describe("renderDrum (the plain drums, made ahead)", () => {
     expect(Math.abs(same) / (rms(noise) * rms(metal) * noise.length)).toBeLessThan(0.2);
   });
 
+  it("a snare's shell and wires apart (design.md 69): its overtones, the wires' length and band, its pitch's fall", () => {
+    const plain = renderDrum(38, SR);
+    // The knobs at their rest values: the snare as it was, sample for sample.
+    expect(renderDrum(38, SR, { tone: { ring: 0, wire: 1, crisp: 0, drop: 0 } })).toEqual(plain);
+    // 胴の余韻: the drumhead's next mode (190 × 1.593 = 303 Hz) is there, and the hit rings on past the plain one's end.
+    const tone = (x: Float32Array, hz: number, from: number, to: number) => {
+      let re = 0;
+      let im = 0;
+      for (let i = from; i < to; i++) {
+        re += x[i] * Math.cos((2 * Math.PI * hz * i) / SR);
+        im += x[i] * Math.sin((2 * Math.PI * hz * i) / SR);
+      }
+      return Math.hypot(re, im) / (to - from);
+    };
+    const shell = renderDrum(38, SR, { tone: { snap: 0, ring: 1 } });
+    const dry = renderDrum(38, SR, { tone: { snap: 0 } });
+    expect(tone(shell, 303, 0, dry.length)).toBeGreaterThan(8 * tone(dry, 303, 0, dry.length));
+    expect(shell.length).toBe(2 * dry.length);
+    expect(rms(shell, dry.length, dry.length + 2400)).toBeGreaterThan(0.002);
+    // スナッピーの長さ: the noise outlasts the shell (the tail is noise: no tone at 190 Hz in it), or ends before it.
+    const long = renderDrum(38, SR, { tone: { wire: 2 } });
+    expect(long.length).toBe(2 * plain.length);
+    const half = Math.floor(plain.length / 2);
+    expect(rms(long, half, plain.length)).toBeGreaterThan(2 * rms(plain, half, plain.length));
+    const short = renderDrum(38, SR, { tone: { wire: 0.3 } });
+    expect(short.length).toBe(plain.length);
+    // (Its second half is the shell alone: smooth, where the plain snare's is noise.)
+    const rough = (x: Float32Array) => {
+      let s = 0;
+      for (let i = half + 1; i < plain.length - 200; i++) s += (x[i] - x[i - 1]) ** 2;
+      return s;
+    };
+    expect(rough(short)).toBeLessThan(0.05 * rough(plain));
+    // スナッピーの細さ: the noise's lows are gone (all noise, to hear it alone).
+    const lows = (x: Float32Array) => [300, 500, 800, 1200].reduce((s, hz) => s + tone(x, hz, 0, x.length), 0);
+    expect(lows(renderDrum(38, SR, { tone: { snap: 1, crisp: 1 } }))).toBeLessThan(0.1 * lows(renderDrum(38, SR, { tone: { snap: 1 } })));
+    // 音程の落ち方: the shell starts above its note and is at it soon after.
+    const fall = renderDrum(38, SR, { tone: { snap: 0, drop: 1 } });
+    expect(strongest(fall, 150, 500, 0, 480)).toBeGreaterThan(240);
+    expect(strongest(fall, 150, 500, 2400, 4800)).toBeCloseTo(190, -1);
+  });
+
   it("a stored tone is repaired; a knob left out is the default", () => {
     expect(sanitizeTone({ sweep: 9, click: 0, snap: "x", metal: 0.5, other: 1 })).toEqual({ sweep: 2, metal: 0.5 });
     expect(toneOf(undefined, "snap")).toBe(0.7);

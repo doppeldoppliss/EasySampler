@@ -161,6 +161,40 @@ export const FADE_BEATS: readonly number[] = [0.0625, 0.125, 0.25, 0.5, 1, 2, 4]
 /** The longest fade in beats a setting may hold. */
 export const FADE_BEATS_MAX = 16;
 
+/** A fade's length in beats in words (the menus'). */
+export function fadeBeatsText(beats: number): string {
+  return ({ "0.0625": "1/64 音符", "0.125": "1/32 音符", "0.25": "1/16 音符", "0.5": "1/8 音符", "1": "1 拍", "2": "2 拍", "4": "4 拍" } as Record<string, string>)[String(beats)] ?? `${beats} 拍`;
+}
+
+/** A fade's length where a track sets it (design.md 75): its seconds, or its beats when `beats` > 0. */
+export interface FadeLength {
+  sec: number;
+  beats: number;
+}
+/**
+ * A track's own fades, used in place of its cuts' (design.md 75): `in` where a note starts (the cut's 入りのフェード),
+ * `out` after the note ends (the cut's 離したあとの消え方 — as long as this says, 終わりのフェード or not). null: the cut's own.
+ * On an audio track: a clip's start, and after its end.
+ */
+export interface NoteFades {
+  in: FadeLength | null;
+  out: FadeLength | null;
+}
+/** The longest fade a track may set (seconds). */
+export const TRACK_FADE_MAX_SEC = 10;
+
+export function sanitizeNoteFades(raw: unknown): NoteFades {
+  const f = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const one = (v: unknown): FadeLength | null => {
+    if (!v || typeof v !== "object") return null;
+    const o = v as Record<string, unknown>;
+    const sec = typeof o.sec === "number" && Number.isFinite(o.sec) ? Math.min(TRACK_FADE_MAX_SEC, Math.max(0, o.sec)) : 0;
+    const beats = typeof o.beats === "number" && Number.isFinite(o.beats) ? Math.min(FADE_BEATS_MAX, Math.max(0, o.beats)) : 0;
+    return { sec, beats };
+  };
+  return { in: one(f.in), out: one(f.out) };
+}
+
 /** A fade's length (seconds): its beats at `bpm` when it is set in beats, else its seconds. */
 export function fadeSec(sec: number, beats: number | undefined, bpm: number): number {
   return beats !== undefined && beats > 0 && bpm > 0 ? (beats * 60) / bpm : sec;

@@ -189,6 +189,31 @@ describe("renderSong", () => {
     }
   });
 
+  it("a track's own fades (design.md 75) are used in place of its cut's — one cut, a 音階セット, and an audio track's clips", async () => {
+    const withAmp = (amp: Partial<typeof instrument.params.amp>) => ({ ...instrument, params: { ...instrument.params, amp: { ...instrument.params.amp, ...amp } } });
+    const notes = [{ start: 0, end: 0.4, note: 62, velocity: 1, drum: false }];
+    const fades = { in: { sec: 0, beats: 0.25 }, out: { sec: 0.2, beats: 0 } };
+    const one = (inst: typeof instrument, f?: typeof fades) => renderSong({ sampleRate: SR, bpm: 120, masterFx: null, raw: true, tracks: [{ id: "a", instrument: inst, notes, fades: f, ...plain }] });
+    const set = (inst: typeof instrument, f?: typeof fades) => renderSong({ sampleRate: SR, bpm: 120, masterFx: null, raw: true, tracks: [{ id: "a", instrument: null, chop: { parts: [inst], plays: new Array(12).fill(0) }, notes, fades: f, ...plain }] });
+    for (const render of [one, set]) {
+      // The same cut, on a track with fades of its own = a cut made with those fades.
+      expect([...(await render(instrument, fades)).channels[0]]).toEqual([...(await render(withAmp({ attack: 0.125, release: 0.2 }))).channels[0]]);
+      expect([...(await render(withAmp({ attack: 0.5, release: 1 }), fades)).channels[0]]).toEqual([...(await render(withAmp({ attack: 0.125, release: 0.2 }))).channels[0]]);
+    }
+    // A clip: a steady tone of 1 s, played for half a second.
+    const tone = new Float32Array(SR).fill(0.5);
+    const clip = (f?: typeof fades) => renderSong({ sampleRate: SR, bpm: 120, masterFx: null, raw: true, tracks: [{ id: "c", instrument: null, clips: [{ channels: [tone], offsetSec: 0 }], notes: [{ start: 0, end: 0.5, note: 0, velocity: 1, drum: false }], fades: f, ...plain }] });
+    const bare = (await clip()).channels[0];
+    const faded = (await clip(fades)).channels[0];
+    const at = (x: Float32Array, sec: number) => x[Math.round(sec * SR)] ?? 0;
+    expect(at(bare, 0.05)).toBeCloseTo(0.5, 5); // the short fade against clicks is over
+    expect(at(faded, 0.0625)).toBeCloseTo(0.25, 2); // half way up a sixteenth (0.125 s at 120)
+    expect(at(faded, 0.2)).toBeCloseTo(0.5, 5);
+    expect(at(bare, 0.52)).toBe(0);
+    expect(at(faded, 0.6)).toBeCloseTo(0.25, 2); // half way down the 0.2 s after its end
+    expect(at(faded, 0.72)).toBe(0);
+  });
+
   it("音階セット: each name its own cut, in every octave; a name that plays nothing is silent", async () => {
     // A second cut: the same voice at a quarter of the level (told apart by how loud it is).
     const quiet = material.map((v) => v * 0.25);

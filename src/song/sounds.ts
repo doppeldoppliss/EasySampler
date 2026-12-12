@@ -6,6 +6,7 @@ import { Engine, type LongVibrato, type NoteBends, type NoteExpr, type PreparedS
 import { BackingSynth } from "./backing";
 import { CHOP_NAMES, nameOf } from "./chop";
 import type { TrackSound } from "./player";
+import { fadeSec, type NoteFades } from "../instrument/types";
 
 /** Drum keys that cut each other off (open / closed / pedal hi-hat). */
 const CHOKE: ReadonlyMap<number, number> = new Map([
@@ -34,13 +35,29 @@ export class ClipSound implements TrackSound {
   private readonly sampleRate: number;
   /** The recordings by material id (at this sample rate), or null when not loaded. */
   private readonly lookup: (material: string) => Float32Array[] | null;
-  private voices: { clip: number; channels: Float32Array[]; pos: number; gain: number; age: number; stopping: number }[] = [];
+  /** (age: samples since the clip's own start; run: since this voice began; stopping of stopFrom: the fade where it is stopped.) */
+  private voices: { clip: number; channels: Float32Array[]; pos: number; gain: number; age: number; run: number; stopping: number; stopFrom: number }[] = [];
   private readonly fade: number;
+  /** The track's own fades (design.md 75): a clip's start and after its end; null = the short ones against clicks. */
+  private fades: NoteFades | null = null;
+  private bpm = 120;
 
   constructor(sampleRate: number, lookup: (material: string) => Float32Array[] | null) {
     this.sampleRate = sampleRate;
     this.lookup = lookup;
     this.fade = Math.max(1, Math.round(CLIP_FADE_SEC * sampleRate));
+  }
+
+  setFades(fades: NoteFades | null): void {
+    this.fades = fades;
+  }
+  setTempo(bpm: number): void {
+    if (bpm > 0) this.bpm = bpm;
+  }
+  /** A fade of the track's in samples — never shorter than the one against clicks. */
+  private fadeOf(side: "in" | "out"): number {
+    const f = this.fades?.[side];
+    return f ? Math.max(this.fade, Math.round(fadeSec(f.sec, f.beats, this.bpm) * this.sampleRate)) : this.fade;
   }
 
   noteOn(note: number, velocity: number): void {
@@ -55,24 +72,31 @@ export class ClipSound implements TrackSound {
     this.stop(note);
     const pos = Math.round((clip.offsetSec + intoSec) * this.sampleRate);
     if (pos >= channels[0].length) return;
-    this.voices.push({ clip: note, channels, pos, gain: velocity, age: 0, stopping: -1 });
+    this.voices.push({ clip: note, channels, pos, gain: velocity, age: Math.max(0, Math.round(intoSec * this.sampleRate)), run: 0, stopping: -1, stopFrom: 1 });
   }
 
+  /** The clip's end: it fades over the track's 終わり (the short fade without one). */
   private stop(note: number): void {
-    for (const v of this.voices) if (v.clip === note && v.stopping < 0) v.stopping = this.fade;
+    const fade = this.fadeOf("out");
+    for (const v of this.voices) if (v.clip === note && v.stopping < 0) v.stopping = v.stopFrom = fade;
   }
 
   noteOff(note: number): void {
     this.stop(note);
   }
 
+  /** (A stop, a loop's wrap: at once, whatever the track's fade.) */
   allOff(): void {
-    for (const v of this.voices) if (v.stopping < 0) v.stopping = this.fade;
+    for (const v of this.voices) if (v.stopping < 0 || v.stopping > this.fade) {
+      v.stopFrom = v.stopping < 0 ? this.fade : (v.stopFrom * this.fade) / v.stopping;
+      v.stopping = this.fade;
+    }
   }
 
   render(left: Float32Array, right: Float32Array, frames: number): void {
     left.fill(0, 0, frames);
     right.fill(0, 0, frames);
+    const fadeIn = this.fadeOf("in");
     for (const v of this.voices) {
       const l = v.channels[0];
       const r = v.channels[1] ?? l;
@@ -83,15 +107,17 @@ export class ClipSound implements TrackSound {
           break;
         }
         // Short fades where it starts (also part-way) and where it is stopped or the recording ends: no clicks.
-        let g = v.gain * Math.min(1, (v.age + 1) / this.fade, (n - v.pos) / this.fade);
+        // (The track's 入り counts from the clip's own start: playback that starts inside it is not faded in again.)
+        let g = v.gain * Math.min(1, (v.run + 1) / this.fade, (v.age + 1) / fadeIn, (n - v.pos) / this.fade);
         if (v.stopping > 0) {
-          g *= v.stopping / this.fade;
+          g *= v.stopping / v.stopFrom;
           v.stopping--;
         }
         left[i] += l[v.pos] * g;
         right[i] += r[v.pos] * g;
         v.pos++;
         v.age++;
+        v.run++;
       }
     }
     this.voices = this.voices.filter((v) => v.stopping !== 0);
@@ -115,6 +141,10 @@ export class EngineSound implements TrackSound {
   /** The tempo: a fade set in beats follows it. */
   setTempo(bpm: number): void {
     this.engine.setTempo(bpm);
+  }
+  /** The track's own fades, in place of the cut's (design.md 75). */
+  setFades(fades: NoteFades | null): void {
+    this.engine.setFades(fades);
   }
   setLongVibrato(v: LongVibrato | null): void {
     this.engine.setLongVibrato(v);
@@ -157,13 +187,17 @@ export class ChopSound implements TrackSound {
   /** The part each sounding note went to (its note-off goes there, whatever the names play by then). */
   private readonly held = new Map<number, EngineSound>();
   private bpm = 120;
+  private fades: NoteFades | null = null;
   private bufL = new Float32Array(128);
   private bufR = new Float32Array(128);
 
   /** The parts and what each name plays; a part that is gone lets go of its notes. */
   set(parts: EngineSound[], plays: readonly number[]): void {
     for (const p of this.parts) if (!parts.includes(p)) p.allOff();
-    for (const p of parts) p.setTempo(this.bpm);
+    for (const p of parts) {
+      p.setTempo(this.bpm);
+      p.setFades(this.fades);
+    }
     for (const [note, p] of this.held) if (!parts.includes(p)) this.held.delete(note);
     this.parts = parts;
     this.plays = Array.from({ length: CHOP_NAMES }, (_, i) => plays[i] ?? -1);
@@ -216,6 +250,11 @@ export class ChopSound implements TrackSound {
   setTempo(bpm: number): void {
     this.bpm = bpm;
     for (const p of this.parts) p.setTempo(bpm);
+  }
+  /** The track's own fades: every cut of the set gets them. */
+  setFades(fades: NoteFades | null): void {
+    this.fades = fades;
+    for (const p of this.parts) p.setFades(fades);
   }
   /** Voices sounding, over all its cuts. */
   get sounding(): number {

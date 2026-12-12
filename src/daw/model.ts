@@ -4,7 +4,7 @@
 
 import { sanitizeFx } from "../export/settings";
 import { emptyKit, sanitizeKit, type Kit } from "./kit";
-import { DEFAULT_FX, type FxSettings } from "../instrument/types";
+import { DEFAULT_FX, sanitizeNoteFades, type FxSettings, type NoteFades } from "../instrument/types";
 import { DEFAULT_SYNTH, isSynthPreset, type SynthPreset } from "../song/backing";
 import { CHOP_NAMES } from "../song/chop";
 import type { Role } from "./roles";
@@ -54,6 +54,11 @@ export interface Track {
   solo: boolean;
   /** Portamento (seconds; 0 = off): notes that touch or overlap slide from one to the next, one at a time. */
   glide: number;
+  /**
+   * フェード (design.md 75): the track's own, in place of its cuts' — where a note starts and after it ends
+   * (an audio track: its clips'). A side left null is the cut's own (an audio track: the short one against clicks).
+   */
+  fades: NoteFades;
   /** On the 簡易シンセ (instrument BACKING): its 音色 (SYNTH_PRESETS). */
   synth: SynthPreset;
   /** Its part in the song set by hand (ミックス view), or null: worked out from the notes (roles.ts). */
@@ -251,6 +256,13 @@ export function sanitizeChop(raw: unknown): ChopSet {
   return { slots: Array.from({ length: CHOP_NAMES }, (_, i) => (typeof slots[i] === "string" && (slots[i] as string).includes("/") ? (slots[i] as string) : null)), fill: c.fill !== false };
 }
 
+/** Whether a track has fades of its own to set (design.md 75): one that plays cuts — one or a 音階セット — or clips. */
+export const hasFades = (t: Pick<Track, "kind" | "instrument">): boolean => t.kind === "audio" || (t.kind === "melodic" && t.instrument !== BACKING);
+/** The track's own fades as its sound takes them: null when it sets none (or has none to set). */
+export function fadesOf(t: Pick<Track, "kind" | "instrument" | "fades">): NoteFades | null {
+  return hasFades(t) && (t.fades.in || t.fades.out) ? { in: t.fades.in, out: t.fades.out } : null;
+}
+
 /** Whether a track plays one cut of a material (not the plain synth, not a set, not nothing). */
 export const playsCut = (t: Pick<Track, "kind" | "instrument">): boolean => t.kind === "melodic" && !!t.instrument && t.instrument !== BACKING && t.instrument !== CHOP;
 
@@ -432,7 +444,7 @@ export function longVibratoOf(t: Pick<Track, "vibrato">, bpm: number): { minSec:
 }
 
 export function newTrack(name: string, instrument: string | null = null): Track {
-  return { id: newTrackId(), name, kind: "melodic", instrument, chop: emptyChop(), notes: [], fx: structuredClone(DEFAULT_FX), gain: 1, pan: 0, mute: false, solo: false, glide: 0, synth: DEFAULT_SYNTH, role: null, main: false, emphasis: false, vibrato: { ...DEFAULT_TRACK_VIBRATO }, bends: { ...DEFAULT_TRACK_BENDS }, harmony: structuredClone(DEFAULT_HARMONY), noteLength: 1, noteVelocity: DEFAULT_VELOCITY, volumeAuto: [], panAuto: [] };
+  return { id: newTrackId(), name, kind: "melodic", instrument, chop: emptyChop(), notes: [], fx: structuredClone(DEFAULT_FX), gain: 1, pan: 0, mute: false, solo: false, glide: 0, fades: { in: null, out: null }, synth: DEFAULT_SYNTH, role: null, main: false, emphasis: false, vibrato: { ...DEFAULT_TRACK_VIBRATO }, bends: { ...DEFAULT_TRACK_BENDS }, harmony: structuredClone(DEFAULT_HARMONY), noteLength: 1, noteVelocity: DEFAULT_VELOCITY, volumeAuto: [], panAuto: [] };
 }
 
 /** An audio track: clips of materials on the timeline (a new clip plays `material`). */
@@ -859,6 +871,7 @@ export function sanitizeProject(raw: unknown): Project {
           mute: tr.mute === true,
           solo: tr.solo === true,
           glide: num(tr.glide, 0, 0, 2),
+          fades: sanitizeNoteFades(tr.fades),
           synth: isSynthPreset(tr.synth) ? tr.synth : DEFAULT_SYNTH,
           role: typeof tr.role === "string" && ROLES.includes(tr.role as Role) ? (tr.role as Role) : null,
           main: tr.main === true,

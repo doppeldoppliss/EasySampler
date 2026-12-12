@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BACKING, CHOP, cutsOf, playsCut, emptyProject, estimateKey, fromSongNotes, harmonizePitch, withHarmony, sanitizeProject, setTimeSig, shifted, snap, snapDown, songEnd, toSeqNotes, type Note } from "./model";
+import { BACKING, CHOP, cutsOf, fadesOf, hasFades, newAudioTrack, newDrumTrack, newTrack, playsCut, emptyProject, estimateKey, fromSongNotes, harmonizePitch, withHarmony, sanitizeProject, setTimeSig, shifted, snap, snapDown, songEnd, toSeqNotes, type Note } from "./model";
 
 const note = (start: number, length: number, pitch: number): Note => ({ id: 0, start, length, pitch, velocity: 0.8 });
 
@@ -147,5 +147,28 @@ describe("音階セット (design.md 71)", () => {
     });
     expect(p.tracks.map(cutsOf)).toEqual([["m1/c2", "m2/c1"], ["m1/c1"], [], [], []]);
     expect(p.tracks.map(playsCut)).toEqual([false, true, false, false, false]);
+  });
+});
+
+describe("トラックのフェード (design.md 75)", () => {
+  it("a track has none of its own until it is given one; a saved one is read back, within its limits", () => {
+    expect(newTrack("a").fades).toEqual({ in: null, out: null });
+    expect(sanitizeProject({ tracks: [{}] }).tracks[0].fades).toEqual({ in: null, out: null });
+    expect(sanitizeProject({ tracks: [{ fades: { in: { sec: 0.02, beats: 0.25 }, out: null } }] }).tracks[0].fades).toEqual({ in: { sec: 0.02, beats: 0.25 }, out: null });
+    expect(sanitizeProject({ tracks: [{ fades: { in: "x", out: { sec: 99, beats: -1 } } }] }).tracks[0].fades).toEqual({ in: null, out: { sec: 10, beats: 0 } });
+    expect(sanitizeProject({ tracks: [{ fades: { out: { beats: 99 } } }] }).tracks[0].fades).toEqual({ in: null, out: { sec: 0, beats: 16 } });
+  });
+
+  it("the tracks that have fades to set: cuts (one or a 音階セット) and clips — not the plain synth, not drums", () => {
+    const f = { in: { sec: 0.01, beats: 0 }, out: null };
+    expect(hasFades(newTrack("a", "m/c"))).toBe(true);
+    expect(hasFades({ ...newTrack("a"), instrument: CHOP })).toBe(true);
+    expect(hasFades(newAudioTrack("a", "m"))).toBe(true);
+    expect(hasFades({ ...newTrack("a"), instrument: BACKING })).toBe(false);
+    expect(hasFades(newDrumTrack("d"))).toBe(false);
+    expect(fadesOf({ ...newTrack("a", "m/c"), fades: f })).toEqual(f);
+    expect(fadesOf(newTrack("a", "m/c"))).toBeNull();
+    expect(fadesOf({ ...newDrumTrack("d"), fades: f })).toBeNull();
+    expect(fadesOf({ ...newTrack("a"), instrument: BACKING, fades: f })).toBeNull();
   });
 });

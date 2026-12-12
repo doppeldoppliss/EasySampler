@@ -266,6 +266,23 @@ describe("フェード (fade in / fade out)", () => {
     expect(same(at(60, beats), at(77, { attack: 0.25, release: 0.5 }))).toBe(0);
     // 終わりのフェード too (and the release is never shorter than it).
     expect(same(at(120, { fadeOut: 0, fadeOutBeats: 0.5 }), at(120, { fadeOut: 0.25 }))).toBe(0);
+    // The track's own fades (design.md 75) are used in place of the cut's — each side alone, too.
+    const over = (bpm: number, amp: Partial<InstrumentParams["amp"]>, fades: Parameters<Engine["setFades"]>[0]) => {
+      const { engine } = setup(material, { amp: { ...DEFAULT_PARAMS.amp, ...amp } });
+      engine.setTempo(bpm);
+      engine.setFades(fades);
+      return play(engine, 62, 0.5, 0.6);
+    };
+    const cut = { attack: 0.3, release: 0.4 };
+    expect(same(over(120, cut, { in: { sec: 0.05, beats: 0 }, out: { sec: 0.1, beats: 0 } }), at(120, { attack: 0.05, release: 0.1 }))).toBe(0);
+    expect(same(over(120, cut, { in: { sec: 9, beats: 0.25 }, out: null }), at(120, { attack: 0.125, release: 0.4 }))).toBe(0);
+    expect(same(over(60, cut, { in: null, out: { sec: 9, beats: 0.25 } }), at(60, { attack: 0.3, release: 0.25 }))).toBe(0);
+    expect(same(over(120, cut, { in: null, out: null }), at(120, cut))).toBe(0);
+    expect(same(over(120, cut, null), at(120, cut))).toBe(0);
+    // (The track's 終わり is as long as it says, even under the cut's 終わりのフェード, which alone would make it 0.3 s.)
+    expect(same(over(120, { fadeOut: 0.3 }, { in: null, out: { sec: 0.05, beats: 0 } }), at(120, { release: 0.05 }))).toBe(0);
+    const quick = envelope(over(120, { fadeOut: 0.3 }, { in: null, out: { sec: 0.05, beats: 0 } }), 0.03);
+    expect(quick(0.6)).toBeLessThan(1e-3);
     // The release at 60 is still sounding where the one at 120 is over.
     const e120 = envelope(at(120, beats), 0.03);
     const e60 = envelope(at(60, beats), 0.03);

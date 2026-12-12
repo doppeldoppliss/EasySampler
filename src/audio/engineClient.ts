@@ -10,7 +10,7 @@ import type { PitchTrack, PyinOptions } from "../analysis/pyin";
 import type { PreparedSource } from "../engine/engine";
 import type { ChopSpec, FromEngine, ToEngine, TrackSpec } from "../engine/messages";
 import type { MaterialAnalysis } from "../engine/prepare";
-import type { FxSettings, InstrumentParams, Markers } from "../instrument/types";
+import type { FxSettings, InstrumentParams, Markers, NoteFades } from "../instrument/types";
 import type { SeqNote } from "../song/parts";
 import type { AutoPoint, MixSettings } from "../song/player";
 import type { DrumHits } from "../song/sounds";
@@ -212,10 +212,11 @@ export class EngineClient {
   }
 
   /** A short note on an instrument (placing a note on a track), apart from the keyboard. */
-  previewNote(instrument: string, note: number, sec = 0.25): void {
+  /** (fades: the fades of the track it is placed on, when that has its own.) */
+  previewNote(instrument: string, note: number, sec = 0.25, fades: NoteFades | null = null): void {
     this.claimPlayback();
     this.unlock();
-    this.post({ type: "preview", instrument, note, sec });
+    this.post({ type: "preview", instrument, note, sec, fades });
   }
 
   /** A short note on the plain backing in a 音色 (a 簡易シンセ track). */
@@ -231,10 +232,11 @@ export class EngineClient {
   /** What the keyboard plays, and through which effects. */
   /** What the keyboard plays, through which effects, and whether through the master too (the 曲 view). */
   /** (chop: a 音階セット track's names — each key then plays its name's instrument.) */
-  setLive(instrument: string | null, fx: FxSettings | null, master = false, chop: ChopSpec | null = null): void {
+  /** (fades: the track's own fades, which the keyboard then has too.) */
+  setLive(instrument: string | null, fx: FxSettings | null, master = false, chop: ChopSpec | null = null, fades: NoteFades | null = null): void {
     if (instrument) this.liveInstrument = instrument;
     this.pending = this.pending.filter((m) => m.type !== "live");
-    this.post({ type: "live", instrument, fx, master, chop });
+    this.post({ type: "live", instrument, fx, master, chop, fades });
   }
 
   /**

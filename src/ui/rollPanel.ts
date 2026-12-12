@@ -13,6 +13,8 @@ import {
   BACKING,
   CHOP,
   cutsOf,
+  fadesOf,
+  hasFades,
   playsCut,
   roomOf,
   MAX_TRACK_GAIN,
@@ -73,7 +75,7 @@ import {
   BENDS_RANGES,
 } from "../daw/model";
 import type { MixSettings } from "../song/player";
-import { DEFAULT_FX, type FxSettings } from "../instrument/types";
+import { DEFAULT_FX, FADE_BEATS, TRACK_FADE_MAX_SEC, fadeBeatsText, fadeSec, type FxSettings, type NoteFades } from "../instrument/types";
 import { MidiParseError, parseMidi } from "../song/midi";
 import { songParts } from "../song/parts";
 import { drumRows, keyLabel, soundKey, type Kit } from "../daw/kit";
@@ -189,6 +191,19 @@ export function applyExpression(text: string, current: number): number | null {
   }
 }
 
+/** フェード (design.md 75): one side's controls — how its length is set (the cut's own, seconds, a note value), the milliseconds, what beats come to. */
+function fadeControl(name: string): { select: HTMLSelectElement; ms: HTMLInputElement; unit: HTMLElement; says: HTMLElement } {
+  const select = el("select", { ariaLabel: `フェード: ${name}`, className: "track-fade" }, [
+    el("option", { value: "cut", textContent: "音源のまま" }),
+    el("option", { value: "sec", textContent: "秒で" }),
+    ...FADE_BEATS.map((b) => el("option", { value: String(b), textContent: fadeBeatsText(b) })),
+  ]);
+  const ms = el("input", { type: "number", min: "0", max: String(TRACK_FADE_MAX_SEC * 1000), step: "1", inputMode: "decimal", ariaLabel: `フェード: ${name}(ミリ秒)`, className: "track-fade-ms" });
+  return { select, ms, unit: el("span", { className: "fine", textContent: "ms" }), says: el("span", { className: "fine num" }) };
+}
+/** What a side starts at when it is first set in seconds. */
+const TRACK_FADE_START = { in: 0.01, out: 0.05 } as const;
+
 /** Portamento times offered (seconds; 0 = off). */
 const GLIDES: [number, string][] = [
   [0, "オフ"],
@@ -206,6 +221,8 @@ export interface InstrumentOption {
   note: number;
   /** The pitch it was recorded at (a MIDI note with cents), where known: what a 音階セット places it by. */
   root?: number;
+  /** It plays on to the end of its recording whatever the note's length (a one-shot without 離したら止める). */
+  rings?: boolean;
 }
 
 /**
@@ -443,6 +460,19 @@ export class RollPanel {
   // A drum part on a melodic track (design.md 59): said, with the way to make it a drum track.
   private readonly drumGuessText = el("span", { className: "fine warn" });
   private readonly drumGuessRow = el("div", { className: "row" }, [this.drumGuessText, button("ドラムトラックにする", "small", () => this.convertToDrum(this.selected), "このトラックをドラムトラックに変えます。音符の高さはドラムの鍵(GM)として読み、キットに音のない鍵は簡易ドラムで鳴ります。「元に戻す」で戻せます")]);
+  // フェード (design.md 75): the track's own, in place of its cuts' (an audio track: its clips').
+  private readonly fadeControls = { in: fadeControl("入り"), out: fadeControl("終わり") };
+  private readonly fadesNote = el("span", { className: "fine" });
+  private readonly fadesWarn = el("span", { className: "fine warn" });
+  private readonly fadesRow = el("div", { className: "track-options track-fades" }, [
+    el("div", { className: "row" }, [
+      el("strong", { className: "fine", textContent: "フェード" }),
+      el("span", { className: "inline" }, ["入り ", this.fadeControls.in.select, this.fadeControls.in.ms, this.fadeControls.in.unit, this.fadeControls.in.says]),
+      el("span", { className: "inline" }, ["終わり ", this.fadeControls.out.select, this.fadeControls.out.ms, this.fadeControls.out.unit, this.fadeControls.out.says]),
+      this.fadesNote,
+      this.fadesWarn,
+    ]),
+  ]);
   private readonly glideRow = el("div", { className: "track-options" }, [
     this.drumGuessRow,
     el("div", { className: "row" }, [
@@ -781,6 +811,30 @@ export class RollPanel {
       el("div", { className: "row" }, [el("strong", { className: "fine", textContent: "フレーズの区切り" }), bend("restBefore", "前に休み", "拍以上で始まり"), bend("restAfter", "後ろに休み", "拍以上で終わり")]),
       el("p", { className: "fine", textContent: "深さ 0 はかけません。まっすぐな部分・深くなる部分は 1 秒前後の音符でのおよその割合です(短い音符・長い音符では、自然に聞こえるよう少し縮み・伸びます)。しゃくりは、フレーズの始まりと 1 秒以上伸ばす音符にかかります。" }),
     );
+    for (const side of ["in", "out"] as const) {
+      const c = this.fadeControls[side];
+      const set = (next: NoteFades["in"]) => {
+        const t = this.track;
+        t.fades = { ...t.fades, [side]: next };
+        this.showFades();
+        this.reload();
+        this.onLiveChange();
+        this.scheduleSave();
+        this.commit();
+      };
+      c.select.addEventListener("change", () => {
+        const was = this.track.fades[side];
+        const how = c.select.value;
+        if (how === "cut") set(null);
+        // (To seconds from beats: what the beats came to, so the sound stays.)
+        else if (how === "sec") set({ sec: was ? Math.round(fadeSec(was.sec, was.beats, this.project.bpm) * 1000) / 1000 : TRACK_FADE_START[side], beats: 0 });
+        else set({ sec: was?.sec ?? TRACK_FADE_START[side], beats: Number(how) });
+      });
+      c.ms.addEventListener("change", () => {
+        const ms = Number(c.ms.value);
+        set({ sec: Number.isFinite(ms) ? Math.min(TRACK_FADE_MAX_SEC, Math.max(0, ms / 1000)) : TRACK_FADE_START[side], beats: 0 });
+      });
+    }
     this.glideSelect.addEventListener("change", () => {
       const t = this.track;
       t.glide = Number(this.glideSelect.value) || 0;
@@ -833,6 +887,7 @@ export class RollPanel {
       el("div", { className: "row" }, [button("＋ トラックを追加", "small", () => this.addTrack("melodic")), button("＋ ドラムトラックを追加", "small", () => this.addTrack("drum")), button("＋ 音声トラックを追加", "small", () => this.addTrack("audio"), "素材の録音を、高さも速さも変えずにそのまま並べるトラック(声ネタ・効果音・ループ素材)"), button("＋ 原曲・伴奏を置く", "small", () => this.longInput.click(), "長い音声(原曲・オフボーカルなど)を、曲の頭から鳴る音声トラックとして置きます(音程の解析はしません)"), this.longInput]),
       this.longList,
       this.padList,
+      this.fadesRow,
       this.glideRow,
       el("div", { className: "row roll-defaults" }, [
         el("span", { className: "fine", textContent: "置く音符:" }),
@@ -1018,6 +1073,32 @@ export class RollPanel {
   }
 
   /** The selected track's ハモリ on screen. */
+  /** フェード: the selected track's own fades (shown for a track of cuts or clips). */
+  private showFades(): void {
+    const t = this.track;
+    this.fadesRow.hidden = !hasFades(t);
+    if (!hasFades(t)) return;
+    const audio = t.kind === "audio";
+    for (const side of ["in", "out"] as const) {
+      const c = this.fadeControls[side];
+      const f = t.fades[side];
+      c.select.options[0].textContent = audio ? "かけない" : "音源のまま";
+      // (A length in beats the menu does not have — from a file — gets an entry of its own.)
+      if (f && f.beats > 0 && ![...c.select.options].some((o) => Number(o.value) === f.beats)) c.select.append(el("option", { value: String(f.beats), textContent: fadeBeatsText(f.beats) }));
+      c.select.value = !f ? "cut" : f.beats > 0 ? String(f.beats) : "sec";
+      c.ms.hidden = c.unit.hidden = !f || f.beats > 0;
+      if (f && document.activeElement !== c.ms) c.ms.value = String(Math.round(f.sec * 1000));
+      const sec = f && f.beats > 0 ? fadeSec(f.sec, f.beats, this.project.bpm) : 0;
+      c.says.textContent = f && f.beats > 0 ? `= ${sec < 1 ? `${Math.round(sec * 1000)} ms` : `${sec.toFixed(2)} 秒`}` : "";
+    }
+    this.fadesNote.textContent = audio
+      ? "クリップの頭と、クリップが終わったあとにかかります。拍で決めた長さは曲のテンポに従います。"
+      : "入り = 音符の頭、終わり = 音符が終わってから消えるまで。決めた側は、音源側の設定の代わりに使います(同じ音源をほかのトラックでは別の設定で使えます)。";
+    // A cut that plays on to the end of its recording whatever the note's length: nothing ends at the note's end.
+    const ringing = t.fades.out && !audio ? cutsOf(t).filter((id) => this.options.find((o) => o.id === id)?.rings).length : 0;
+    this.fadesWarn.textContent = ringing ? `${t.instrument === CHOP ? `割り当てた音源のうち ${ringing} 個は` : "この音源は"}音符が終わっても録音の終わりまで鳴るので、「終わり」はかかりません(素材の画面の「鍵を離したらそこで止める」をオンにするとかかります)。` : "";
+  }
+
   private showHarmony(): void {
     const h = this.track.harmony;
     this.harmonyOn.checked = h.on;
@@ -1031,12 +1112,12 @@ export class RollPanel {
 
   /** The song's tempo (the sampling side can take it for its export length). */
   /** The keyboard in the 曲 view: the selected track — its cut (or the kit, for a drum track) and its effects. */
-  liveTarget(): { instrument: string | null; drum: boolean; fx: FxSettings; chop: ChopSpec | null } {
+  liveTarget(): { instrument: string | null; drum: boolean; fx: FxSettings; chop: ChopSpec | null; fades: NoteFades | null } {
     const t = this.track;
     const own = playsCut(t) ? t.instrument : null;
     // (音階セット: each key plays its name's cut.)
     const chop = t.kind === "melodic" && t.instrument === CHOP ? { slots: [...t.chop.slots], fill: t.chop.fill } : null;
-    return { instrument: own, drum: t.kind === "drum", fx: t.fx, chop };
+    return { instrument: own, drum: t.kind === "drum", fx: t.fx, chop, fades: fadesOf(t) };
   }
 
   get bpm(): number {
@@ -1210,6 +1291,7 @@ export class RollPanel {
     }
     this.renderTracks();
     this.showRoot();
+    this.showFades();
     if (this.track.kind === "drum") this.roll.setRows(this.rowKeys.map((k) => keyLabel(this.project.kit, k)));
   }
 
@@ -1540,6 +1622,7 @@ export class RollPanel {
     this.roll.splitNote = audio ? (n, at) => (n.clip ? { clip: { ...n.clip, offset: n.clip.offset + beatsToSec(at, this.project) - beatsToSec(n.start, this.project) } } : {}) : null;
     this.roll.noteLabel = audio ? (n) => (n.clip ? (this.project.materials.find((x) => x.id === n.clip!.material)?.name ?? "(なくなった素材)") : "") : null;
     this.glideSelect.value = String(GLIDES.some(([v]) => v === t.glide) ? t.glide : 0);
+    this.showFades();
     this.showHarmony();
     this.showVibrato();
     this.showBends();
@@ -1745,6 +1828,7 @@ export class RollPanel {
     this.bpmInput.value = String(this.project.bpm);
     if (!this.playing) this.client.setTempo(this.project.bpm);
     this.onTempoChange();
+    this.showFades();
     this.from = beatsToSec(position, this.project);
     this.renderTempos();
     this.reload();
@@ -2722,6 +2806,8 @@ export class RollPanel {
           if (t.kind === "melodic" && t.instrument === CHOP) t.glide = 0;
           this.reload();
           this.showRoot();
+          // (The plain synth has no fades to set; a cut that rings on is said.)
+          if (t === this.track) this.showFades();
           this.scheduleSave();
           this.commit();
           this.onLiveChange();
@@ -2933,7 +3019,7 @@ export class RollPanel {
               : "録音した高さのまま"
             : `→ ${NOTE_NAMES[plays[name]]} の音源を${moved ? ` ${moved}` : ""}鳴らす`;
       const listen = button("▶", "small", () => {
-        if (playing !== null && root !== undefined && !this.playing) this.client.previewNote(playing, chopKey(name, root), 0.6);
+        if (playing !== null && root !== undefined && !this.playing) this.client.previewNote(playing, chopKey(name, root), 0.6, fadesOf(t));
       }, `${label} の音符で鳴る音を聞く`);
       listen.disabled = playing === null;
       const open = this.chopOpen === name;
@@ -3352,7 +3438,7 @@ export class RollPanel {
       .map((t) => {
         if (t.kind === "audio") {
           const seq = clipsToSeq(t.notes, this.project);
-          return { id: t.id, instrument: "audio", notes: seq.notes, clips: seq.clips, ...this.mixOf(t) };
+          return { id: t.id, instrument: "audio", notes: seq.notes, clips: seq.clips, fades: fadesOf(t), ...this.mixOf(t) };
         }
         // (音階セット: a cut per note name; no portamento.)
         const set = t.kind === "melodic" && t.instrument === CHOP;
@@ -3365,6 +3451,7 @@ export class RollPanel {
         drumKeys: t.kind === "drum" ? kit.keys : undefined,
         notes: toSeqNotes(t.kind === "melodic" ? withHarmony(t.notes, t.harmony, glide) : t.notes, this.project, glide > 0, t.kind === "melodic" ? seqExprOf(t) : undefined),
         glide,
+        fades: fadesOf(t),
         vibrato: t.kind === "melodic" ? longVibratoOf(t, this.project.bpm) : null,
         bends: t.kind === "melodic" ? noteBendsOf(t) : null,
         synth: t.instrument === BACKING ? t.synth : undefined,
@@ -3385,8 +3472,8 @@ export class RollPanel {
     if (this.track.instrument === BACKING) this.client.previewSynth(this.track.synth, pitch);
     else if (this.track.instrument === CHOP) {
       const cut = this.chopCutAt(this.track, pitch);
-      if (cut) this.client.previewNote(cut, pitch);
-    } else if (this.track.instrument) this.client.previewNote(this.track.instrument, pitch);
+      if (cut) this.client.previewNote(cut, pitch, undefined, fadesOf(this.track));
+    } else if (this.track.instrument) this.client.previewNote(this.track.instrument, pitch, undefined, fadesOf(this.track));
   }
 
   /** The loop range in song seconds, null while it is off. */

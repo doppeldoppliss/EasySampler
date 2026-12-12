@@ -76,6 +76,40 @@ describe("audio track clips", () => {
     // 2 s into the song = 2 s into the clip (after its short fade-in).
     expect(l[100]).toBeCloseTo(2100 / 10000, 3);
   });
+
+  it("the track's 入り counts from the clip's start: starting inside the clip, past it, is not faded in again (design.md 75)", () => {
+    const flat = new Float32Array(10000).fill(0.5);
+    const start = (fromSec: number) => {
+      const player = new SongPlayer(1000);
+      const sound = new ClipSound(1000, () => [flat]);
+      sound.clips = [{ material: "m", offsetSec: 0 }];
+      sound.setFades({ in: { sec: 1, beats: 0 }, out: null });
+      player.setTracks([{ id: "a", sound, notes: [{ start: 0, end: 5, note: 0, velocity: 1, drum: false }], fx: null, gain: 1, pan: 0, mute: false, solo: false }]);
+      player.play(0, fromSec);
+      const l = new Float32Array(128);
+      player.render(0, l, new Float32Array(128), 128);
+      return l[100];
+    };
+    expect(start(0)).toBeCloseTo(0.5 * (101 / 1000), 3); // a tenth of the way up its second
+    expect(start(0.5)).toBeCloseTo(0.5 * (601 / 1000), 3); // half way in: from there on up
+    expect(start(2)).toBeCloseTo(0.5, 5); // past the fade
+  });
+
+  it("a stop is at once, whatever the track's 終わり", () => {
+    const sound = new ClipSound(1000, () => [new Float32Array(10000).fill(0.5)]);
+    sound.clips = [{ material: "m", offsetSec: 0 }];
+    sound.setFades({ in: null, out: { sec: 2, beats: 0 } });
+    const l = new Float32Array(128);
+    sound.noteOn(0, 1);
+    sound.render(l, l, 128);
+    sound.noteOff(0);
+    sound.render(l, l, 128);
+    expect(l[100]).toBeGreaterThan(0.45); // the long fade has only begun
+    sound.allOff();
+    sound.render(l, l, 128);
+    expect(l[0]).toBeGreaterThan(0.4); // no step
+    expect(sound.idle()).toBe(true); // and over within the short fade
+  });
 });
 
 describe("a drum row with more than one hit (design.md 68)", () => {

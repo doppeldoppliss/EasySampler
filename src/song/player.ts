@@ -7,7 +7,7 @@
 // from where (song seconds).
 
 import { canonicalFx, FxChain } from "../fx/chain";
-import { DEFAULT_FX, type FxSettings } from "../instrument/types";
+import { DEFAULT_FX, type FxSettings, type NoteFades } from "../instrument/types";
 import type { SeqNote } from "./parts";
 import type { NoteExpr } from "../engine/engine";
 
@@ -24,6 +24,8 @@ export interface TrackSound {
   idle(): boolean;
   /** The tempo (for tempo-synced settings), when the song's tempo changes. */
   setTempo?(bpm: number): void;
+  /** The track's own fades (a sound that has fades to set). */
+  setFades?(fades: NoteFades | null): void;
   /** A sound that can start a note part-way (an audio clip): playback starting inside a note picks it up there. */
   resume?(note: number, intoSec: number, velocity: number): void;
 }

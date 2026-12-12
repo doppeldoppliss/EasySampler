@@ -182,6 +182,8 @@ class EngineProcessor extends AudioWorkletProcessor {
         sound.setNoteBends(t.bends ?? null);
       }
       if (sound instanceof ClipSound) sound.clips = t.clips ?? [];
+      // (The track's own fades: its cuts', or its clips'.)
+      if (sound instanceof ClipSound || sound instanceof EngineSound || sound instanceof ChopSound) sound.setFades(t.fades ?? null);
       if (sound instanceof BackingSound) sound.setPreset(t.synth);
       if (sound instanceof EngineSound && sound.instrument !== t.instrument) this.apply(sound, t.instrument);
       if (sound instanceof EngineSound) {
@@ -222,6 +224,9 @@ class EngineProcessor extends AudioWorkletProcessor {
         // (Effects all off: nothing to run for the keyboard.)
         this.liveFxOn = message.fx !== null && this.liveFx.active;
         this.liveMaster = message.master === true;
+        // (The keyboard sounds as the track does: its fades.)
+        this.live.setFades(message.fades ?? null);
+        this.liveChop.setFades(message.fades ?? null);
         // A 音階セット track: the keys go to its names' cuts (what was held on the other lets go).
         if (message.chop) {
           this.setChop(this.liveChop, message.chop);
@@ -278,6 +283,7 @@ class EngineProcessor extends AudioWorkletProcessor {
       case "preview":
         if (this.preview.instrument !== message.instrument) this.apply(this.preview, message.instrument);
         if (this.previewNote >= 0) this.preview.noteOff(this.previewNote);
+        this.preview.setFades(message.fades ?? null);
         this.preview.noteOn(message.note, 0.8);
         this.previewNote = message.note;
         this.previewLeft = Math.round(message.sec * sampleRate);

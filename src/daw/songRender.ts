@@ -5,7 +5,7 @@
 import { matchLoudness } from "../audio/loudness";
 import type { LongVibrato, NoteBends, PreparedSource } from "../engine/engine";
 import { FxChain } from "../fx/chain";
-import type { FxSettings, InstrumentParams, Markers } from "../instrument/types";
+import type { FxSettings, InstrumentParams, Markers, NoteFades } from "../instrument/types";
 import type { SeqNote } from "../song/parts";
 import { SongPlayer, type AutoPoint, type PlayerTrack, type Room, type TrackSound } from "../song/player";
 import { BackingSound, ChopSound, ClipSound, EngineSound, SampleSound, type DrumHits } from "../song/sounds";
@@ -36,6 +36,8 @@ export interface RenderTrack {
   notes: SeqNote[];
   /** Portamento (seconds; 0 or absent = off). */
   glide?: number;
+  /** The track's own fades, in place of its cuts' — its clips' on an audio track (null or absent = none of its own). */
+  fades?: NoteFades | null;
   /** 長い音にビブラート (null or absent = off). */
   vibrato?: LongVibrato | null;
   /** しゃくり・フォール (null or absent = off). */
@@ -165,6 +167,7 @@ export async function renderSong(input: SongRenderInput, progress?: (share: numb
       sound = s;
     }
     if (!sound) continue;
+    sound.setFades?.(t.fades ?? null);
     sounds.push(sound);
     tracks.push({ id: t.id, sound, notes: t.notes, kicks: !!t.samples, fx: t.fx, gain: t.gain, pan: t.pan, mute: t.mute, solo: t.solo, volumeAuto: t.volumeAuto, panAuto: t.panAuto });
   }

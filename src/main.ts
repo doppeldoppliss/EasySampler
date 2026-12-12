@@ -38,6 +38,7 @@ import {
   PATTERN_STEPS,
   ampAt,
   FADE_BEATS,
+  fadeBeatsText,
   fadeSec,
   nearestFadeBeats,
   isHeld,
@@ -65,6 +66,7 @@ import { clock, RangePicker } from "./ui/rangePicker";
 import { isMidiFile } from "./song/midi";
 import { chopPlays } from "./song/chop";
 import { cutLabels } from "./instrument/cutName";
+import { fadesOf } from "./daw/model";
 import { RollPanel, type ChopCandidate, type InstrumentOption } from "./ui/rollPanel";
 import { steadyScore, steadyStretches, type SteadyStretch } from "./analysis/steady";
 import { evenStems, type RenderTrack } from "./daw/songRender";
@@ -316,8 +318,6 @@ function range(label: string, min: number, max: number, step: number, get: () =>
 /** The fades of a cut that have a length: 入り, 離したあと, 終わり — and the key each one's length in beats is under. */
 type FadeKey = "attack" | "release" | "fadeOut";
 const FADE_BEATS_KEY = { attack: "attackBeats", release: "releaseBeats", fadeOut: "fadeOutBeats" } as const;
-const FADE_BEATS_TEXT: Record<string, string> = { "0.0625": "1/64 音符", "0.125": "1/32 音符", "0.25": "1/16 音符", "0.5": "1/8 音符", "1": "1 拍", "2": "2 拍", "4": "4 拍" };
-const fadeBeatsText = (beats: number) => FADE_BEATS_TEXT[String(beats)] ?? `${beats} 拍`;
 /** A fade's length in words: its beats when it is set in beats, else its time. */
 const fadeText = (amp: InstrumentParams["amp"], key: FadeKey) => ((amp[FADE_BEATS_KEY[key]] ?? 0) > 0 ? fadeBeatsText(amp[FADE_BEATS_KEY[key]]!) : ms(amp[key]));
 /** (Shown again when the song's tempo may have changed: what a length in beats comes to.) */
@@ -2334,7 +2334,7 @@ function routeKeyboard(): void {
   const spec = rollPanel.kitSpec();
   if (songSide()) {
     const target = rollPanel.liveTarget();
-    client.setLive(target.instrument ?? editing, target.fx, true, target.chop);
+    client.setLive(target.instrument ?? editing, target.fx, true, target.chop, target.fades);
     client.setLiveKit(target.drum, spec.samples, spec.keys);
     return;
   }
@@ -3875,6 +3875,8 @@ function songTracks(project: ReturnType<typeof rollPanel.snapshot>, only: string
   for (const t of project.tracks) {
     if (only !== null && t.id !== only && !keys.has(t.id)) continue;
     const mix = {
+      // (The track's own fades: its cuts', or its clips'.)
+      fades: fadesOf(t),
       fx: t.fx,
       gain: t.gain,
       pan: t.pan,
@@ -4092,7 +4094,13 @@ function refreshInstruments(): void {
   const all = [...library.values()].map(({ material: m, settings }) => ({ id: m.id, name: m.name, cuts: material && m.id === material.id ? cuts : (settings?.cuts ?? []) }));
   // (A cut the user named goes by that name; the others by their material's — design.md 74.)
   const labels = cutLabels(all);
-  all.forEach((m, k) => m.cuts.forEach((cut, i) => options.push({ id: instrumentId(m.id, cut.id), label: labels[k][i], note: Math.round(cut.params.root), root: cut.params.root })));
+  all.forEach((m, k) =>
+    m.cuts.forEach((cut, i) => {
+      // (The cut being edited: its settings as they are now, not as they were last put away.)
+      const p = material && m.id === material.id && i === current ? params : cut.params;
+      options.push({ id: instrumentId(m.id, cut.id), label: labels[k][i], note: Math.round(p.root), root: p.root, rings: (!p.sustainEnabled || p.sustainMode === "none") && !p.stopOnRelease });
+    }),
+  );
   rollPanel.setInstruments(options, material && cuts[current] ? instrumentId(material.id, cuts[current].id) : null);
 }
 

@@ -33,7 +33,7 @@
 // Nothing here allocates while rendering.
 
 import { normalizeRemoved, playedParts } from "../instrument/layout";
-import { fadeSec, type InstrumentParams, type Markers } from "../instrument/types";
+import { fadeSec, type InstrumentParams, type Markers, type NoteFades } from "../instrument/types";
 import { ForceState, vocoderBands } from "./force";
 
 export interface PreparedSource {
@@ -358,6 +358,8 @@ export class Engine {
   private glideSec = 0;
   /** The tempo the fades set in beats are counted in. */
   private bpm = 120;
+  /** The track's own fades, in place of the instrument's (null: the instrument's). */
+  private fades: NoteFades | null = null;
   /** 長い音にビブラート (a song track's setting; null = off): notes written at least `minSec` long get it. */
   private longVibrato: LongVibrato | null = null;
   /** しゃくり・フォール (a song track's setting; null = off). */
@@ -528,6 +530,14 @@ export class Engine {
   /** The tempo: a fade set in beats (入り・終わりのフェード, the release) is as long as it makes it, from the next block on. */
   setTempo(bpm: number): void {
     if (Number.isFinite(bpm) && bpm > 0) this.bpm = bpm;
+  }
+
+  /**
+   * The track's own fades (design.md 75): where a note starts and after it ends, in place of the instrument's
+   * attack and release. null (or a side of it null): the instrument's own.
+   */
+  setFades(fades: NoteFades | null): void {
+    this.fades = fades && (fades.in || fades.out) ? { in: fades.in, out: fades.out } : null;
   }
 
   /**
@@ -1319,10 +1329,12 @@ export class Engine {
     const amp = params.amp;
     // (A fade set in beats is as long as the tempo makes it now.)
     const fadeOutSec = fadeSec(amp.fadeOut, amp.fadeOutBeats, this.bpm);
-    const attackStep = 1 / Math.max(1, fadeSec(amp.attack, amp.attackBeats, this.bpm) * sr);
+    // (The track's own, where it has them — design.md 75.)
+    const over = this.fades;
+    const attackStep = 1 / Math.max(1, (over?.in ? fadeSec(over.in.sec, over.in.beats, this.bpm) : fadeSec(amp.attack, amp.attackBeats, this.bpm)) * sr);
     const decayCoef = Math.exp(-1 / Math.max(1, amp.decay * sr));
     // Letting go fades over the release, or the 終わりのフェード when that is longer.
-    const releaseStep = 1 / Math.max(1, Math.max(fadeSec(amp.release, amp.releaseBeats, this.bpm), fadeOutSec) * sr);
+    const releaseStep = 1 / Math.max(1, (over?.out ? fadeSec(over.out.sec, over.out.beats, this.bpm) : Math.max(fadeSec(amp.release, amp.releaseBeats, this.bpm), fadeOutSec)) * sr);
     // 終わりのフェード: over the last `fadeOut` seconds before the material runs out (when that is known).
     const fadeOutSamples = fadeOutSec * sr;
     const remaining = fadeOutSamples > 0 ? this.playoutRemaining(v) : Infinity;

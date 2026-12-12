@@ -1231,6 +1231,11 @@ body.keys-pinned {
   width: 4.5em;
 }
 
+/* フェード (a track's own): the milliseconds beside the menu. */
+.track-fade-ms {
+  width: 5em;
+}
+
 /* The two views: 素材 (the sound) and 曲 (the song). */
 .view-tabs {
   display: flex;

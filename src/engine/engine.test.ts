@@ -247,6 +247,31 @@ describe("フェード (fade in / fade out)", () => {
     expect(e(0.02)).toBeLessThan(e(0.4) * 0.3);
     expect(e(0.15)).toBeLessThan(e(0.4));
   });
+
+  it("a fade set in beats is as long as the tempo makes it (design.md 73): the same sound as that many seconds", () => {
+    const material = demoSyllable(SR);
+    const same = (a: Float32Array, b: Float32Array) => {
+      let worst = 0;
+      for (let i = 0; i < a.length; i++) worst = Math.max(worst, Math.abs(a[i] - b[i]));
+      return worst;
+    };
+    const at = (bpm: number, amp: Partial<InstrumentParams["amp"]>) => {
+      const { engine } = setup(material, { amp: { ...DEFAULT_PARAMS.amp, ...amp } });
+      engine.setTempo(bpm);
+      return play(engine, 62, 0.5, 0.6);
+    };
+    // A sixteenth in, an eighth out: 0.125 s and 0.25 s at 120; twice that at 60. (The seconds beside them are not used.)
+    const beats = { attack: 1, attackBeats: 0.25, release: 0.02, releaseBeats: 0.5 };
+    expect(same(at(120, beats), at(120, { attack: 0.125, release: 0.25 }))).toBe(0);
+    expect(same(at(60, beats), at(77, { attack: 0.25, release: 0.5 }))).toBe(0);
+    // 終わりのフェード too (and the release is never shorter than it).
+    expect(same(at(120, { fadeOut: 0, fadeOutBeats: 0.5 }), at(120, { fadeOut: 0.25 }))).toBe(0);
+    // The release at 60 is still sounding where the one at 120 is over.
+    const e120 = envelope(at(120, beats), 0.03);
+    const e60 = envelope(at(60, beats), 0.03);
+    expect(e120(0.8)).toBeLessThan(1e-3);
+    expect(e60(0.8)).toBeGreaterThan(0.005);
+  });
 });
 
 describe("unvoicedFollow (音程なしの部分も移調に合わせる)", () => {

@@ -83,6 +83,8 @@ class EngineProcessor extends AudioWorkletProcessor {
   private masterOn = false;
   private hold = 1;
   private bpm = 120;
+  /** The tempo as it is now (the song's, where it plays). */
+  private tempoNow = 120;
   private liveL = new Float32Array(128);
   private liveR = new Float32Array(128);
   private kitL = new Float32Array(128);
@@ -103,6 +105,11 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.song.onTempo = (bpm) => {
       this.master.setTempo(bpm);
       this.liveFx.setTempo(bpm);
+      // (And the keyboard's and the preview's sounds: a fade set in beats.)
+      this.tempoNow = bpm;
+      this.live.setTempo(bpm);
+      this.preview.setTempo(bpm);
+      this.liveChop.setTempo(bpm);
     };
     this.port.onmessage = (event: MessageEvent<ToEngine>) => this.handle(event.data);
   }
@@ -144,6 +151,7 @@ class EngineProcessor extends AudioWorkletProcessor {
       const had = sound.parts.find((p) => p.instrument === id);
       if (had) return had;
       const made = new EngineSound(sampleRate);
+      made.setTempo(this.tempoNow);
       this.apply(made, id);
       return made;
     });

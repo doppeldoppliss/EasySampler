@@ -112,6 +112,10 @@ export class EngineSound implements TrackSound {
   setGlide(sec: number): void {
     this.engine.setGlide(sec);
   }
+  /** The tempo: a fade set in beats follows it. */
+  setTempo(bpm: number): void {
+    this.engine.setTempo(bpm);
+  }
   setLongVibrato(v: LongVibrato | null): void {
     this.engine.setLongVibrato(v);
   }
@@ -152,12 +156,14 @@ export class ChopSound implements TrackSound {
   plays: number[] = new Array(CHOP_NAMES).fill(-1);
   /** The part each sounding note went to (its note-off goes there, whatever the names play by then). */
   private readonly held = new Map<number, EngineSound>();
+  private bpm = 120;
   private bufL = new Float32Array(128);
   private bufR = new Float32Array(128);
 
   /** The parts and what each name plays; a part that is gone lets go of its notes. */
   set(parts: EngineSound[], plays: readonly number[]): void {
     for (const p of this.parts) if (!parts.includes(p)) p.allOff();
+    for (const p of parts) p.setTempo(this.bpm);
     for (const [note, p] of this.held) if (!parts.includes(p)) this.held.delete(note);
     this.parts = parts;
     this.plays = Array.from({ length: CHOP_NAMES }, (_, i) => plays[i] ?? -1);
@@ -206,6 +212,10 @@ export class ChopSound implements TrackSound {
   }
   idle(): boolean {
     return this.parts.every((p) => p.idle());
+  }
+  setTempo(bpm: number): void {
+    this.bpm = bpm;
+    for (const p of this.parts) p.setTempo(bpm);
   }
   /** Voices sounding, over all its cuts. */
   get sounding(): number {

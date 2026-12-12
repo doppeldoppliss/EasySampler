@@ -172,6 +172,23 @@ describe("renderSong", () => {
     expect(diff).toBeLessThan(1e-6);
   });
 
+  it("a fade set in beats follows the song's tempo (design.md 73) — on a track of one cut and on a 音階セット", async () => {
+    const beats = { ...instrument, params: { ...instrument.params, amp: { ...instrument.params.amp, releaseBeats: 0.5 } } };
+    const inSec = (sec: number) => ({ ...instrument, params: { ...instrument.params, amp: { ...instrument.params.amp, release: sec } } });
+    const notes = [{ start: 0, end: 0.4, note: 62, velocity: 1, drum: false }];
+    const one = (inst: typeof instrument, bpm: number) => renderSong({ sampleRate: SR, bpm, masterFx: null, raw: true, tracks: [{ id: "a", instrument: inst, notes, ...plain }] });
+    const set = (inst: typeof instrument, bpm: number) => renderSong({ sampleRate: SR, bpm, masterFx: null, raw: true, tracks: [{ id: "a", instrument: null, chop: { parts: [inst], plays: new Array(12).fill(0) }, notes, ...plain }] });
+    for (const render of [one, set]) {
+      // An eighth: 0.25 s at 120, 0.5 s at 60.
+      expect([...(await render(beats, 120)).channels[0]]).toEqual([...(await render(inSec(0.25), 120)).channels[0]]);
+      expect([...(await render(beats, 60)).channels[0]]).toEqual([...(await render(inSec(0.5), 60)).channels[0]]);
+      const l = (await render(beats, 60)).channels[0];
+      expect(rms(l, Math.round(0.7 * SR), Math.round(0.75 * SR))).toBeGreaterThan(0.003);
+      // (At 120 the sound is over by then: the file is shorter.)
+      expect((await render(beats, 120)).channels[0].length).toBeLessThan(l.length - 0.2 * SR);
+    }
+  });
+
   it("音階セット: each name its own cut, in every octave; a name that plays nothing is silent", async () => {
     // A second cut: the same voice at a quarter of the level (told apart by how loud it is).
     const quiet = material.map((v) => v * 0.25);

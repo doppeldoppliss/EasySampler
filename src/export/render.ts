@@ -6,7 +6,7 @@
 import { Engine, type PreparedSource } from "../engine/engine";
 import { FxChain } from "../fx/chain";
 import { outputLayout } from "../instrument/layout";
-import type { ExportSettings, FxSettings, InstrumentParams, Markers } from "../instrument/types";
+import { ampAt, type ExportSettings, type FxSettings, type InstrumentParams, type Markers } from "../instrument/types";
 
 export interface Rendered {
   channels: Float32Array[];
@@ -41,6 +41,8 @@ const FX_TAIL_SEC = 0.15;
  */
 export function renderNote(source: PreparedSource, markers: Markers, params: InstrumentParams, note: number, holdSec: number, bpm = 120, effects: FxSettings | null = null): Rendered {
   const rate = source.sampleRate;
+  // (A fade set in beats: as long as `bpm` makes it.)
+  params = { ...params, amp: ampAt(params.amp, bpm) };
   const engine = new Engine(rate);
   engine.setSource(source);
   engine.setInstrument(markers, { ...params, maxVoices: 1 });

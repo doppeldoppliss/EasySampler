@@ -7,7 +7,7 @@
 import type { PitchCorrection } from "../analysis/corrections";
 import { normalizeRemoved } from "../instrument/layout";
 import { clampMarkers } from "../instrument/markers";
-import { DEFAULT_EXPORT, DEFAULT_FX, DEFAULT_PARAMS, PATTERN_STEPS, type ExportSettings, type FxBeats, type FxSettings, type InstrumentParams, type Markers, type SliceBeats, type StepBeats } from "../instrument/types";
+import { DEFAULT_EXPORT, DEFAULT_FX, DEFAULT_PARAMS, FADE_BEATS_MAX, PATTERN_STEPS, type ExportSettings, type FxBeats, type FxSettings, type InstrumentParams, type Markers, type SliceBeats, type StepBeats } from "../instrument/types";
 
 export interface CutSettings {
   /** Stable within its material: a track names the cut it plays by it. */
@@ -195,6 +195,10 @@ function readParams(raw: unknown): InstrumentParams {
       release: clamp(num(amp.release, d.amp.release), 0, 10),
       velocitySens: clamp(num(amp.velocitySens, d.amp.velocitySens), 0, 1),
       fadeOut: clamp(num(amp.fadeOut, d.amp.fadeOut), 0, 10),
+      // (A fade set in beats; left out when it is not.)
+      ...fadeBeats("attackBeats", amp.attackBeats),
+      ...fadeBeats("releaseBeats", amp.releaseBeats),
+      ...fadeBeats("fadeOutBeats", amp.fadeOutBeats),
     },
     maxVoices: d.maxVoices,
   };
@@ -326,6 +330,12 @@ function sanitizeExport(raw: unknown): ExportSettings {
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** A fade's length in beats as a setting's own key — nothing when it is not set in beats. */
+function fadeBeats<K extends string>(key: K, v: unknown): { [P in K]?: number } {
+  const beats = typeof v === "number" && Number.isFinite(v) ? Math.min(FADE_BEATS_MAX, v) : 0;
+  return (beats > 0 ? { [key]: beats } : {}) as { [P in K]?: number };
 }
 
 function num(v: unknown, fallback: number): number {

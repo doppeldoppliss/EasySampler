@@ -36,6 +36,10 @@ import {
   decayChoiceOf,
   DECAY_TO_SILENCE,
   PATTERN_STEPS,
+  ampAt,
+  FADE_BEATS,
+  fadeSec,
+  nearestFadeBeats,
   isHeld,
   withDecayChoice,
   type DecayChoice,
@@ -306,6 +310,58 @@ function range(label: string, min: number, max: number, step: number, get: () =>
   });
   controlsRefreshers.push(refresh);
   return el("label", { className: "control" }, [el("span", { className: "control-label", textContent: label }), input, value]);
+}
+
+/** The fades of a cut that have a length: 入り, 離したあと, 終わり — and the key each one's length in beats is under. */
+type FadeKey = "attack" | "release" | "fadeOut";
+const FADE_BEATS_KEY = { attack: "attackBeats", release: "releaseBeats", fadeOut: "fadeOutBeats" } as const;
+const FADE_BEATS_TEXT: Record<string, string> = { "0.0625": "1/64 音符", "0.125": "1/32 音符", "0.25": "1/16 音符", "0.5": "1/8 音符", "1": "1 拍", "2": "2 拍", "4": "4 拍" };
+const fadeBeatsText = (beats: number) => FADE_BEATS_TEXT[String(beats)] ?? `${beats} 拍`;
+/** A fade's length in words: its beats when it is set in beats, else its time. */
+const fadeText = (amp: InstrumentParams["amp"], key: FadeKey) => ((amp[FADE_BEATS_KEY[key]] ?? 0) > 0 ? fadeBeatsText(amp[FADE_BEATS_KEY[key]]!) : ms(amp[key]));
+/** (Shown again when the song's tempo may have changed: what a length in beats comes to.) */
+const fadeRefreshers: (() => void)[] = [];
+
+/**
+ * A fade's length (design.md 73): in seconds on the slider, or in beats from the menu — then it is counted in the
+ * song's tempo, and what it comes to is shown beside it.
+ */
+function fadeRow(label: string, min: number, max: number, step: number, key: FadeKey, floor = 0): HTMLElement {
+  const beatsKey = FADE_BEATS_KEY[key];
+  const unit = el("select", { ariaLabel: `${label}: 長さの決め方`, className: "fade-unit" }, [el("option", { value: "0", textContent: "秒で" }), ...FADE_BEATS.map((b) => el("option", { value: String(b), textContent: fadeBeatsText(b) }))]);
+  unit.dataset.fade = key;
+  const input = el("input", { type: "range", min: String(min), max: String(max), step: String(step), ariaLabel: label });
+  const value = el("output", { className: "num" });
+  const refresh = () => {
+    const beats = params.amp[beatsKey] ?? 0;
+    // (A length in beats the menu does not have — from a settings file — gets an entry of its own.)
+    if (beats > 0 && ![...unit.options].some((o) => Number(o.value) === beats)) unit.append(el("option", { value: String(beats), textContent: fadeBeatsText(beats) }));
+    unit.value = String(beats);
+    input.hidden = beats > 0;
+    input.value = String(params.amp[key]);
+    value.textContent = beats > 0 ? `= ${ms(fadeSec(params.amp[key], beats, exportSettings.bpm))}` : ms(params.amp[key]);
+    value.title = beats > 0 ? `曲の ${exportSettings.bpm} BPM で` : "";
+  };
+  input.addEventListener("input", () => {
+    update((p) => (p.amp[key] = Math.max(floor, Number(input.value))));
+    value.textContent = ms(Number(input.value));
+  });
+  unit.addEventListener("change", () => {
+    const beats = Number(unit.value);
+    update((p) => {
+      if (beats > 0) p.amp[beatsKey] = beats;
+      else {
+        // Back to seconds: at what the beats came to (as near as the slider goes), so the sound stays.
+        const sec = fadeSec(p.amp[key], p.amp[beatsKey], exportSettings.bpm);
+        p.amp[key] = Math.min(max, Math.max(min, floor, Math.round(sec / step) * step));
+        delete p.amp[beatsKey];
+      }
+    });
+    refreshControls();
+  });
+  controlsRefreshers.push(refresh);
+  fadeRefreshers.push(refresh);
+  return el("div", { className: "control fade-length" }, [el("span", { className: "control-label", textContent: label }), el("span", { className: "fade-how" }, [unit, input]), value]);
 }
 
 function select<T extends string>(label: string, options: [T, string][], get: () => T, set: (p: InstrumentParams, v: T) => void): HTMLElement {
@@ -1015,26 +1071,28 @@ decaySelect.querySelector("select")!.addEventListener("change", () => refreshCon
 const decayRow = range("聞こえなくなるまで", 0.1, 30, 0.1, () => params.amp.decay * DECAY_TO_SILENCE, (p, v) => (p.amp.decay = v / DECAY_TO_SILENCE), (v) => `${v.toFixed(1)} 秒`);
 const sustainLevelRow = range("消えたあとに残る音量", 0, 0.95, 0.01, () => params.amp.sustain, (p, v) => (p.amp.sustain = v), pct);
 const decayHelp = el("p", { className: "fine help", textContent: "鳴り始めから、音量がだんだん下がっていきます。秒数は聞こえなくなる(-60 dB)までの目安です。「消えたあとに残る音量」を上げると、そこで下げ止まって鳴り続けます。" });
-const releaseRow = range("離したあとの消え方(リリース)", 0.005, 2, 0.005, () => params.amp.release, (p, v) => (p.amp.release = v), ms);
+const releaseRow = fadeRow("離したあとの消え方(リリース)", 0.005, 2, 0.005, "release");
 const volumeSummary = el("summary");
 const volumeShape = el("details", { className: "sub fx" }, [
   volumeSummary,
-  el("p", { className: "fine help", textContent: "入り = 音の頭(アタック)。終わり = 素材が尽きる手前。開いている間は「仕上がり」レーンの塗りの端につまみが出て、引いても変えられます。" }),
-  range("入りのフェード", 0, 2, 0.005, () => params.amp.attack, (p, v) => (p.amp.attack = Math.max(0.001, v)), ms),
-  range("終わりのフェード", 0, 3, 0.01, () => params.amp.fadeOut, (p, v) => (p.amp.fadeOut = v), ms),
+  el("p", { className: "fine help", textContent: "入り = 音の頭(アタック)。終わり = 素材が尽きる手前。開いている間は「仕上がり」レーンの塗りの端につまみが出て、引いても変えられます。長さは「秒で」のほか、拍(1/16 音符・1 拍 など)でも決められます。拍で決めた長さは曲のテンポで数え、テンポを変えると一緒に変わります(「離したあとの消え方」も同じ)。" }),
+  fadeRow("入りのフェード", 0, 2, 0.005, "attack", 0.001),
+  fadeRow("終わりのフェード", 0, 3, 0.01, "fadeOut"),
   range("強弱の効き方(ベロシティ感度)", 0, 1, 0.01, () => params.amp.velocitySens, (p, v) => (p.amp.velocitySens = v), pct),
   el("p", { className: "fine help", textContent: "0% で強弱(打ち込みの「強弱」、鍵盤の強さ)に関係なく同じ音量、100% で強弱どおり。ドラムキットと音声トラックでは、強弱はそのまま音量になります。" }),
 ]);
 function refreshVolumeSummary(): void {
   const a = params.amp;
   const parts: string[] = [];
-  if (a.attack >= 0.02) parts.push(`入り ${ms(a.attack)}`);
-  if (a.fadeOut > 0) parts.push(`終わり ${ms(a.fadeOut)}`);
+  const at = ampAt(a, exportSettings.bpm);
+  if (at.attack >= 0.02) parts.push(`入り ${fadeText(a, "attack")}`);
+  if (at.fadeOut > 0) parts.push(`終わり ${fadeText(a, "fadeOut")}`);
   volumeSummary.textContent = `音量の形(${parts.length ? parts.join("・") : "入り・終わりのフェード・強弱"})`;
 }
 volumeShape.addEventListener("toggle", () => refreshFadeGrips());
 function refreshFadeGrips(): void {
-  editor.setFadeGrips(volumeShape.open || params.amp.attack >= 0.02 || params.amp.fadeOut > 0);
+  const at = ampAt(params.amp, exportSettings.bpm);
+  editor.setFadeGrips(volumeShape.open || at.attack >= 0.02 || at.fadeOut > 0);
 }
 // 伸ばす with little flattening: the held note wanders with the recording — said, with a way to 100%.
 const flattenWarn = el("p", { className: "warn fine" }, [
@@ -3174,6 +3232,10 @@ function refreshExport(): void {
   exportStatus.textContent = "";
   built = null;
 
+  // (A fade set in beats: as long as the song's tempo makes it.)
+  const ampNow = ampAt(params.amp, exportSettings.bpm);
+  for (const refresh of fadeRefreshers) refresh();
+  refreshVolumeSummary();
   if (markers) {
     const flatten = params.transposeOnly ? 0 : params.flatten;
     editor.setParts(playedParts(params));
@@ -3185,11 +3247,11 @@ function refreshExport(): void {
       outputLayout(markers, params, held),
       params.wobble.vibratoCents > 0 ? { depthCents: params.wobble.vibratoCents, rateHz: params.wobble.vibratoHz, delaySec: params.wobble.vibratoDelaySec } : null,
       {
-        attackSec: params.amp.attack,
-        decaySec: params.amp.decay,
-        sustain: params.amp.sustain,
+        attackSec: ampNow.attack,
+        decaySec: ampNow.decay,
+        sustain: ampNow.sustain,
         // A held note's file ends on the release (never shorter than the fade); a one-shot's fade runs out with the material.
-        fadeOutSec: isHeld(makeModeOf(params)) ? Math.max(params.amp.release, params.amp.fadeOut) : params.amp.fadeOut,
+        fadeOutSec: isHeld(makeModeOf(params)) ? Math.max(ampNow.release, ampNow.fadeOut) : ampNow.fadeOut,
       },
     );
   }
@@ -4514,9 +4576,23 @@ editor.onRootChange = (root, final) => {
 editor.onLevelChange = (level, final) => {
   if (!final) return;
   update((p) => {
-    p.amp.attack = level.attackSec;
+    const bpm = exportSettings.bpm;
+    const was = ampAt(p.amp, bpm);
+    // (A fade set in beats stays in beats: the nearest length the menu has.)
+    if (Math.abs(level.attackSec - was.attack) > 1e-6) {
+      if (p.amp.attackBeats) p.amp.attackBeats = nearestFadeBeats(level.attackSec, bpm);
+      else p.amp.attack = level.attackSec;
+    }
     // Below the release the fade-out does nothing (the release is at least as long): that is "off".
-    p.amp.fadeOut = level.fadeOutSec <= p.amp.release + 1e-6 ? 0 : level.fadeOutSec;
+    const shown = isHeld(makeModeOf(p)) ? Math.max(was.release, was.fadeOut) : was.fadeOut;
+    if (Math.abs(level.fadeOutSec - shown) > 1e-6) {
+      const off = level.fadeOutSec <= was.release + 1e-6;
+      if (p.amp.fadeOutBeats && !off) p.amp.fadeOutBeats = nearestFadeBeats(level.fadeOutSec, bpm);
+      else {
+        delete p.amp.fadeOutBeats;
+        p.amp.fadeOut = off ? 0 : level.fadeOutSec;
+      }
+    }
   });
   refreshControls();
 };

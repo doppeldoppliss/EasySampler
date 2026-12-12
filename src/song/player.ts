@@ -223,6 +223,7 @@ export class SongPlayer {
       lane.sound = t.sound;
       lane.setMix(t, this.room !== null);
       lane.fx.setTempo(this.bpm);
+      lane.sound.setTempo?.(this.bpm);
       const events: SongEvent[] = [];
       for (const n of t.notes) {
         const start = Math.round(n.start * sr);

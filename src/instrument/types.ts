@@ -149,9 +149,42 @@ export interface InstrumentParams {
    * Release: the fade after the note is let go when the tail is off (default 20 ms).
    * fadeOut (終わりのフェード): the last seconds before the material runs out fade to silence,
    * and a release is never shorter than it. The attack is the 入りのフェード.
+   * attackBeats / releaseBeats / fadeOutBeats (design.md 73): that length set in beats instead (¼ = a sixteenth
+   * note; absent or 0 = by its seconds), counted in the song's tempo as it is where the note sounds.
    */
-  amp: { attack: number; decay: number; sustain: number; release: number; velocitySens: number; fadeOut: number };
+  amp: { attack: number; decay: number; sustain: number; release: number; velocitySens: number; fadeOut: number; attackBeats?: number; releaseBeats?: number; fadeOutBeats?: number };
   maxVoices: number;
+}
+
+/** The fade lengths offered in beats: a sixty-fourth note … a bar of four. */
+export const FADE_BEATS: readonly number[] = [0.0625, 0.125, 0.25, 0.5, 1, 2, 4];
+/** The longest fade in beats a setting may hold. */
+export const FADE_BEATS_MAX = 16;
+
+/** A fade's length (seconds): its beats at `bpm` when it is set in beats, else its seconds. */
+export function fadeSec(sec: number, beats: number | undefined, bpm: number): number {
+  return beats !== undefined && beats > 0 && bpm > 0 ? (beats * 60) / bpm : sec;
+}
+
+/** The amp settings with every fade in seconds, as they are at `bpm` (nothing left in beats). */
+export function ampAt(amp: InstrumentParams["amp"], bpm: number): InstrumentParams["amp"] {
+  if (!amp.attackBeats && !amp.releaseBeats && !amp.fadeOutBeats) return amp;
+  return {
+    attack: fadeSec(amp.attack, amp.attackBeats, bpm),
+    decay: amp.decay,
+    sustain: amp.sustain,
+    release: fadeSec(amp.release, amp.releaseBeats, bpm),
+    velocitySens: amp.velocitySens,
+    fadeOut: fadeSec(amp.fadeOut, amp.fadeOutBeats, bpm),
+  };
+}
+
+/** The offered length in beats nearest a length in seconds at `bpm` (by ratio). */
+export function nearestFadeBeats(sec: number, bpm: number): number {
+  const beats = Math.max(1e-6, (sec * bpm) / 60);
+  let best = FADE_BEATS[0];
+  for (const b of FADE_BEATS) if (Math.abs(Math.log(b / beats)) < Math.abs(Math.log(best / beats))) best = b;
+  return best;
 }
 
 /** LFO speeds, in beats per cycle (counted in the export BPM, or the song's while 曲で試す plays). */
@@ -377,7 +410,14 @@ function presetBase(p: InstrumentParams): InstrumentParams {
     keepHeadContour: d.keepHeadContour,
     stretch: { ...d.stretch },
     wobble: { ...d.wobble },
-    amp: { ...d.amp, attack: p.amp.attack, fadeOut: p.amp.fadeOut, velocitySens: p.amp.velocitySens },
+    amp: {
+      ...d.amp,
+      attack: p.amp.attack,
+      fadeOut: p.amp.fadeOut,
+      velocitySens: p.amp.velocitySens,
+      ...(p.amp.attackBeats ? { attackBeats: p.amp.attackBeats } : {}),
+      ...(p.amp.fadeOutBeats ? { fadeOutBeats: p.amp.fadeOutBeats } : {}),
+    },
   };
 }
 

@@ -5,7 +5,7 @@
 
 import { encodeWavBytes, type WavInfo } from "../audio/wav";
 import type { PreparedSource } from "../engine/engine";
-import { exportLengthSec, type ExportSettings } from "../instrument/types";
+import { ampAt, exportLengthSec, type ExportSettings } from "../instrument/types";
 import { applyLoop, LOOP_MIN_HOLD_SEC } from "./loop";
 import { dspresetText, planZones, readmeText, sfzText, type Zone } from "./multisample";
 import { exportFileName, fileNoteName, renderNote, safeBaseName, type Rendered } from "./render";
@@ -70,7 +70,7 @@ export async function buildEntries(input: BuildInput, progress?: Progress): Prom
 
   if (settings.format === "loop") {
     const rendered = renderNote(source, cut.markers, cut.params, cut.note, Math.max(holdSec, LOOP_MIN_HOLD_SEC), settings.bpm);
-    const loop = applyLoop(rendered, cut.params);
+    const loop = applyLoop(rendered, { ...cut.params, amp: ampAt(cut.params.amp, settings.bpm) });
     const fileName = `${base}_${fileNoteName(cut.note)}_loop.wav`;
     const data = new Uint8Array(encodeWavBytes(rendered.channels, rendered.sampleRate, info, { unityNote: cut.note, loop: loop ?? undefined }));
     await progress?.(1, 1);
@@ -87,14 +87,14 @@ export async function buildEntries(input: BuildInput, progress?: Progress): Prom
   for (let i = 0; i < plan.length; i++) {
     const zone = plan[i];
     const rendered = renderNote(source, cut.markers, { ...cut.params, root: cut.params.root }, zone.note, Math.max(holdSec, LOOP_MIN_HOLD_SEC), settings.bpm);
-    const loop = applyLoop(rendered, cut.params);
+    const loop = applyLoop(rendered, { ...cut.params, amp: ampAt(cut.params.amp, settings.bpm) });
     const fileName = `${base}_${fileNoteName(zone.note)}.wav`;
     entries.push({ name: `${base}/${samplesDir}/${fileName}`, data: new Uint8Array(encodeWavBytes(rendered.channels, rendered.sampleRate, info, { unityNote: zone.note, loop: loop ?? undefined })) });
     zones.push({ ...zone, fileName, loop });
     if (zone.note === cut.note) preview = rendered;
     await progress?.(i + 1, plan.length);
   }
-  const meta = { name: base, samplesDir, releaseSec: cut.params.amp.release };
+  const meta = { name: base, samplesDir, releaseSec: ampAt(cut.params.amp, settings.bpm).release };
   const encoder = new TextEncoder();
   entries.push(
     { name: `${base}/${base}.sfz`, data: encoder.encode(sfzText(zones, meta)) },

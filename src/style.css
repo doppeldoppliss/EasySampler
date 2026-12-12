@@ -526,6 +526,20 @@ details.params > summary {
   margin: 0;
 }
 
+/* A fade's length: how it is set (秒で / a note value) and, in seconds, its slider. */
+.fade-how {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fade-how input[type="range"] {
+  flex: 1 1 90px;
+  min-width: 0;
+}
+
 .control.check {
   display: flex;
   gap: 8px;

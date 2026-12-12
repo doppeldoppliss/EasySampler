@@ -33,7 +33,7 @@
 // Nothing here allocates while rendering.
 
 import { normalizeRemoved, playedParts } from "../instrument/layout";
-import type { InstrumentParams, Markers } from "../instrument/types";
+import { fadeSec, type InstrumentParams, type Markers } from "../instrument/types";
 import { ForceState, vocoderBands } from "./force";
 
 export interface PreparedSource {
@@ -356,6 +356,8 @@ export class Engine {
   private hold = 1;
   /** Portamento (a song track's setting, seconds; 0 = off): a note that starts while another is held slides from it. */
   private glideSec = 0;
+  /** The tempo the fades set in beats are counted in. */
+  private bpm = 120;
   /** 長い音にビブラート (a song track's setting; null = off): notes written at least `minSec` long get it. */
   private longVibrato: LongVibrato | null = null;
   /** しゃくり・フォール (a song track's setting; null = off). */
@@ -521,6 +523,11 @@ export class Engine {
    */
   setGlide(sec: number): void {
     this.glideSec = Number.isFinite(sec) && sec > 0 ? Math.min(2, sec) : 0;
+  }
+
+  /** The tempo: a fade set in beats (入り・終わりのフェード, the release) is as long as it makes it, from the next block on. */
+  setTempo(bpm: number): void {
+    if (Number.isFinite(bpm) && bpm > 0) this.bpm = bpm;
   }
 
   /**
@@ -1310,12 +1317,14 @@ export class Engine {
     // Envelope, velocity, fades.
     const sr = this.sampleRate;
     const amp = params.amp;
-    const attackStep = 1 / Math.max(1, amp.attack * sr);
+    // (A fade set in beats is as long as the tempo makes it now.)
+    const fadeOutSec = fadeSec(amp.fadeOut, amp.fadeOutBeats, this.bpm);
+    const attackStep = 1 / Math.max(1, fadeSec(amp.attack, amp.attackBeats, this.bpm) * sr);
     const decayCoef = Math.exp(-1 / Math.max(1, amp.decay * sr));
     // Letting go fades over the release, or the 終わりのフェード when that is longer.
-    const releaseStep = 1 / Math.max(1, Math.max(amp.release, amp.fadeOut) * sr);
+    const releaseStep = 1 / Math.max(1, Math.max(fadeSec(amp.release, amp.releaseBeats, this.bpm), fadeOutSec) * sr);
     // 終わりのフェード: over the last `fadeOut` seconds before the material runs out (when that is known).
-    const fadeOutSamples = amp.fadeOut * sr;
+    const fadeOutSamples = fadeOutSec * sr;
     const remaining = fadeOutSamples > 0 ? this.playoutRemaining(v) : Infinity;
     const w = params.wobble;
     const tremolo = w.tremoloDepth;

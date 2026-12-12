@@ -2020,3 +2020,12 @@ button.mix-auto {
   min-width: 5.5em;
   font-weight: 600;
 }
+
+/* ドラムの音ライブラリ (design.md 79): the list sits in the kit panel; a sound's name is edited in place. */
+.drum-library {
+  margin-top: 8px;
+}
+.drum-library-name {
+  flex: 1 1 10em;
+  max-width: 22em;
+}

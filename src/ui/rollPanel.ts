@@ -208,6 +208,26 @@ export interface InstrumentOption {
   root?: number;
 }
 
+/**
+ * 高さの合う所 (design.md 72): a stretch of a material whose pitch stays on one key — a candidate for that key's
+ * note name in a 音階セット.
+ */
+export interface ChopCandidate {
+  material: string;
+  materialName: string;
+  /** Where the pitch is on the key, and where the sound leading into it starts (seconds in the material). */
+  start: number;
+  end: number;
+  from: number;
+  /** Its pitch (a MIDI note with cents) and how far it moves about (semitones). */
+  midi: number;
+  spread: number;
+  /** Lower is better (near its key, steady, long). */
+  score: number;
+}
+/** How many candidates a note name lists. */
+const CHOP_SHOWN = 8;
+
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
 /** How far a cut is moved, in words: 「37¢ 上げて」「2.4 半音 下げて」, or null when it is not. */
@@ -2841,6 +2861,14 @@ export class RollPanel {
 
   /** What the last 録音した高さで割り当てる did (shown until the track or the set changes by other means). */
   private chopSaid = "";
+  /** The note name whose candidates are listed (高さの合う所, design.md 72), or null. */
+  private chopOpen: number | null = null;
+  /** Every material's stretches that stay on one key (the page finds them from the materials' analyses). */
+  onChopCandidates: () => ChopCandidate[] = () => [];
+  /** Plays a candidate as it would sound on a key. */
+  onChopListen: (c: ChopCandidate, key: number) => void = () => {};
+  /** Makes a candidate a サンプリング済音源 of its material; returns the cut's id (null: it could not be made). */
+  onChopUse: (c: ChopCandidate) => string | null = () => null;
 
   /**
    * The 音階セット track's table: a cut for each note name, how far it is moved to get there, and how many of the
@@ -2852,6 +2880,10 @@ export class RollPanel {
     const plays = chopPlays(chop.slots.map((s) => s !== null), chop.fill);
     const counts = new Array(12).fill(0) as number[];
     for (const n of t.notes) counts[nameOf(n.pitch)]++;
+    // 高さの合う所 (design.md 72): the materials' stretches that stay on a key, by the name of that key, the best first.
+    const found: ChopCandidate[][] = Array.from({ length: 12 }, () => []);
+    for (const c of this.onChopCandidates()) found[nameOf(c.midi)].push(c);
+    for (const list of found) list.sort((a, b) => a.score - b.score);
     const said = this.chopSaid;
     this.chopSaid = "";
     const fill = el("input", { type: "checkbox", checked: chop.fill });
@@ -2904,23 +2936,57 @@ export class RollPanel {
         if (playing !== null && root !== undefined && !this.playing) this.client.previewNote(playing, chopKey(name, root), 0.6);
       }, `${label} の音符で鳴る音を聞く`);
       listen.disabled = playing === null;
-      return el("div", { className: `pad-row chop-row${own === null ? " chop-none" : ""}` }, [
+      const open = this.chopOpen === name;
+      const candidates = button(`候補 ${found[name].length}`, `small toggle chop-find${open ? " on" : ""}`, () => {
+        this.chopOpen = open ? null : name;
+        this.renderPads();
+      }, found[name].length ? `素材の中で、高さが ${label} に留まっている所(${found[name].length} か所)を並べます。聞いて選ぶと、その所が音源になってここに入ります` : `素材の中に、高さが ${label} に留まっている所は見つかりませんでした`);
+      candidates.disabled = !found[name].length;
+      const row = el("div", { className: `pad-row chop-row${own === null ? " chop-none" : ""}` }, [
         el("span", { className: "chop-name num", textContent: label }),
         select,
         listen,
+        candidates,
         el("span", { className: `fine chop-how${(playing === null && counts[name] > 0) || far ? " warn" : ""}`, textContent: how }),
         el("span", { className: "fine num chop-count", textContent: counts[name] ? `音符 ${counts[name]} 個` : "" }),
       ]);
+      if (!open || !found[name].length) return [row];
+      const shown = found[name].slice(0, CHOP_SHOWN);
+      const list = el("div", { className: "chop-found" }, [
+        el("p", {
+          className: "fine",
+          textContent: `素材の中で、高さが ${label} に留まっている所です(${label} に近く、揺れが小さく、長いものから${found[name].length > shown.length ? `。${found[name].length} か所のうち ${shown.length} か所` : ""})。▶ は ${label} の高さへ合わせた音。「これを使う」で、その所がサンプリング済音源になって ${label} に入ります(前の子音があれば含めます。範囲は素材の画面で直せます)。`,
+        }),
+        ...shown.map((c) => {
+          const use = button("これを使う", "small", () => {
+            const id = this.onChopUse(c);
+            if (!id) return;
+            chop.slots[name] = id;
+            this.chopOpen = null;
+            this.chopSaid = `「${c.materialName}」の ${c.from.toFixed(2)}〜${c.end.toFixed(2)} 秒を音源にして、${label} に入れました。音符の長さで止まる設定(離したら止める)にしてあります。`;
+            this.chopChanged();
+          }, `この所を音源にして ${label} に入れます${own !== null ? "(今の音源と入れ替わります。前の音源は消えません)" : ""}`);
+          return el("div", { className: "pad-row chop-candidate" }, [
+            button("▶", "small", () => {
+              if (!this.playing) this.onChopListen(c, chopKey(name, c.midi));
+            }, `${label} の高さへ合わせて聞く`),
+            el("span", { className: "chop-where", textContent: `${c.materialName} ${c.from.toFixed(2)}〜${c.end.toFixed(2)} 秒(${(c.end - c.from).toFixed(2)} 秒)` }),
+            el("span", { className: "fine num", textContent: `${pitchLabel(c.midi)}・揺れ ${Math.round(c.spread * 100)}¢` }),
+            use,
+          ]);
+        }),
+      ]);
+      return [row, list];
     });
     return [
       el("p", {
         className: "fine",
         textContent:
-          "音階セットは、音符の音名ごとに別の音源を鳴らします。C の音符は C に割り当てた音源、D の音符は D に割り当てた音源です(オクターブが違っても同じ音源を、その高さへ移して鳴らします)。録音した高さに近い音名へ置くほど、録音に手を加えない音になります。鳴り方(伸ばす・移調・1 回鳴らす)は、それぞれの音源の設定のままです。",
+          "音階セットは、音符の音名ごとに別の音源を鳴らします。C の音符は C に割り当てた音源、D の音符は D に割り当てた音源です(オクターブが違っても同じ音源を、その高さへ移して鳴らします)。録音した高さに近い音名へ置くほど、録音に手を加えない音になります。鳴り方(伸ばす・移調・1 回鳴らす)は、それぞれの音源の設定のままです。「候補」は、素材の中で高さがその音名に留まっている所を探したものです。",
       }),
       el("div", { className: "row" }, [assign, clear, el("label", { className: "inline fine" }, [fill, " 音源のない音名は、近い音名の音源を移して鳴らす"])]),
       ...(said ? [el("p", { className: "fine chop-said", textContent: said })] : []),
-      ...rows,
+      ...rows.flat(),
     ];
   }
 

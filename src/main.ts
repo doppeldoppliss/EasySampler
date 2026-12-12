@@ -60,7 +60,8 @@ import { MaterialEditor, type TimeSelection } from "./ui/materialEditor";
 import { clock, RangePicker } from "./ui/rangePicker";
 import { isMidiFile } from "./song/midi";
 import { chopPlays } from "./song/chop";
-import { RollPanel, type InstrumentOption } from "./ui/rollPanel";
+import { RollPanel, type ChopCandidate, type InstrumentOption } from "./ui/rollPanel";
+import { steadyScore, steadyStretches, type SteadyStretch } from "./analysis/steady";
 import { evenStems, type RenderTrack } from "./daw/songRender";
 import { renderOff } from "./daw/renderClient";
 import { installAutoMix } from "./daw/autoMixRun";
@@ -488,6 +489,59 @@ function addTonalCut(start: number, end: number, midi: number): void {
   applyCurrentCut();
   defineMaterialCuts();
   status.textContent = `${start.toFixed(2)}〜${end.toFixed(2)} 秒を音源「${cut.name}」にしました(高さ ${pitchLabel(midi)}、ピッチの変え方は波形合わせ)。鍵盤で確かめて、オクターブが違って聞こえるときは「判定 …」を 12 半音動かしてください。「元に戻す」で戻せます。`;
+}
+// 高さの合う所 (design.md 72): each material's stretches whose pitch stays on one key — what a 音階セット's note names
+// can be filled from. Found once per analysis (a corrected pitch is another analysis).
+const steadyFound = new WeakMap<PitchTrack, SteadyStretch[]>();
+function chopCandidates(): ChopCandidate[] {
+  const out: ChopCandidate[] = [];
+  for (const { material: m } of library.values()) {
+    const track = m.analysis.track;
+    let found = steadyFound.get(track);
+    if (!found) {
+      found = steadyStretches(track);
+      steadyFound.set(track, found);
+    }
+    for (const s of found) out.push({ material: m.id, materialName: m.name, start: s.start, end: s.end, from: s.from, midi: s.midi, spread: s.spread, score: steadyScore(s) });
+  }
+  return out;
+}
+/**
+ * A candidate as a cut: from the consonant before it to where the pitch leaves the key, the sustain inside the
+ * steady part; played once as it is (the short-material starting point: 移調, the voiceless following), its root
+ * the stretch's pitch, and stopped where the note ends (離したら止める) — a chop is as long as its note.
+ */
+function chopCutOf(m: Material, c: ChopCandidate, name: string): Cut {
+  const length = c.end - c.start;
+  const sustainStart = c.start + Math.min(0.02, length * 0.2);
+  const sustainEnd = c.end - Math.min(0.02, length * 0.15);
+  const marks = clampMarkers({ rangeStart: Math.max(0, c.from - 0.005), rangeEnd: Math.min(m.analysis.durationSec, c.end), attack: c.start, sustainStart, sustainEnd, tailStart: sustainEnd });
+  const p = structuredClone(DEFAULT_PARAMS);
+  Object.assign(p, PRESETS.find((x) => x.id === "short")!.apply(p), { root: c.midi, rootMode: "manual", stopOnRelease: true });
+  return { id: newCutId(), name, markers: marks, params: p, note: Math.max(24, Math.min(96, Math.round(c.midi))), noteMode: "auto", detectedRoot: c.midi };
+}
+/** The instrument a candidate is heard on before it is made a cut. */
+const CHOP_AUDITION = "~chop/audition";
+function listenChopCandidate(c: ChopCandidate, key: number): void {
+  const m = library.get(c.material)?.material;
+  if (!m) return;
+  const cut = chopCutOf(m, c, "");
+  client.defineInstrument(CHOP_AUDITION, m.id, cut.markers, cut.params);
+  client.previewNote(CHOP_AUDITION, key, c.end - c.from + 0.05);
+}
+/** 「これを使う」: the candidate becomes a cut of its material (shown in the editor, as any new cut is); its id for the 音階セット. */
+function useChopCandidate(c: ChopCandidate): string | null {
+  if (!library.has(c.material)) return null;
+  if (material?.id !== c.material) switchMaterial(c.material);
+  if (!material || material.id !== c.material || !markers) return null;
+  syncCut();
+  const cut = chopCutOf(material, c, `音源 ${cuts.length + 1}(${pitchLabel(Math.round(c.midi))})`);
+  cuts.splice(current + 1, 0, cut);
+  current++;
+  applyCurrentCut();
+  defineMaterialCuts();
+  status.textContent = `${c.from.toFixed(2)}〜${c.end.toFixed(2)} 秒を音源「${cut.name}」にしました(高さ ${pitchLabel(c.midi)}、音符の長さで止まります)。範囲や鳴り方はここで直せます。「元に戻す」で戻せます。`;
+  return instrumentId(material.id, cut.id);
 }
 const removeCutButton = button("この音源を削除", "small", () => removeCut());
 // Which tracks play this cut, and a new one that does (the song side, without hunting for it there).
@@ -2233,6 +2287,9 @@ function sendLiveKit(): void {
   routeKeyboard();
 }
 rollPanel.onLiveChange = routeKeyboard;
+rollPanel.onChopCandidates = chopCandidates;
+rollPanel.onChopListen = listenChopCandidate;
+rollPanel.onChopUse = useChopCandidate;
 
 /** The kit's recordings back from the store (at start). */
 async function loadKitAudio(): Promise<void> {

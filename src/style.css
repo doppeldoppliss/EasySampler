@@ -1110,6 +1110,21 @@ body.keys-pinned {
 .chop-row .chop-count {
   margin-left: auto;
 }
+/* 高さの合う所: a note name's candidates, under its row. */
+.chop-found {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 6px 2.2em;
+  padding: 6px 8px;
+  border-left: 3px solid var(--line);
+}
+.chop-found p {
+  margin: 0;
+}
+.chop-candidate .chop-where {
+  font-size: 0.92em;
+}
 
 /* The listening volume: it floats at the top right (of the page's column) and stays there while the page scrolls. */
 .volume {

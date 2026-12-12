@@ -7,7 +7,7 @@ import { DEFAULT_FX, type FxSettings } from "../instrument/types";
 import { fitBalance, nearestStyle, type BalanceChoice } from "../fx/balance";
 import type { AutoPoint } from "../song/player";
 import type { RollPanel } from "../ui/rollPanel";
-import { balanceGains, EMPHASIS_DB, cleanEq, lowCutFor, madeByAuto, maskingDip, PUNCH_DB, PUNCH_STEPS, punchAttack } from "./autoMix";
+import { balanceGains, EMPHASIS_DB, cleanEq, lowCutFor, madeByAuto, maskingDip, PUNCH_DB, PUNCH_STEPS, punchAttack, withoutEq } from "./autoMix";
 import { KICK_KEYS } from "../song/player";
 import { BACKING, MAX_TRACK_GAIN, roomOf, tempoMapSec, withHarmony, type Tempo } from "./model";
 import { renderOff, type RenderMeasure } from "./renderClient";
@@ -406,7 +406,9 @@ export function installAutoMix(deps: AutoMixDeps): void {
       const leads = roles.flatMap((r, i) => (r === "lead" && heard.has(i) ? [i] : []));
       const dipped = work.filter((i) => roles[i] !== "lead");
       // (All measured side by side first: the leads, and the tracks that may be dipped under them.)
-      const measured = dipped.length ? await measureTracks(project, [...leads, ...dipped], "周波数の分布を測っています") : new Map<number, RenderMeasure>();
+      // (Without the EQ this step set before — it sets it again from what it measures: the same from run to run.)
+      const flat = { ...project, tracks: withoutEq(project.tracks, work) };
+      const measured = dipped.length ? await measureTracks(flat, [...leads, ...dipped], "周波数の分布を測っています") : new Map<number, RenderMeasure>();
       const measure = async (i: number, _k: number, _n: number) => measured.get(i)?.bands ?? null;
       const total = dipped.length ? dipped.length + leads.length : 0;
       let step = 0;
@@ -607,7 +609,9 @@ export function installAutoMix(deps: AutoMixDeps): void {
       if (twice.length) points.push(`同じ名前のトラックがあります(${twice.map((n) => `「${n}」`).join("、")})。見分けやすいように名前を変えてください。`);
       for (const r of rows) if (r.peakDb !== null && r.peakDb > 0) points.push(`「${r.name}」だけで 0 dB を超えています(+${r.peakDb.toFixed(1)} dB)。トラックの音量か FX(コンプのメイクアップなど)を下げてください。`);
       rollPanel.showDiagnosis(rows, song, points);
-      rollPanel.info.textContent = `診断しました: 曲全体 ${song.lufs.toFixed(1)} LUFS・ピーク ${song.peakDb.toFixed(1)} dBTP、気になる点 ${points.length} 件(下の「診断の結果」)。`;
+      // (A track's own remarks sit in the table's last column: said here too, so 0 件 never hides one.)
+      const noted = rows.filter((r) => r.notes.length).length;
+      rollPanel.info.textContent = `診断しました: 曲全体 ${song.lufs.toFixed(1)} LUFS・ピーク ${song.peakDb.toFixed(1)} dBTP、気になる点 ${points.length} 件${noted ? `・トラックごとの注意 ${noted} 本` : ""}(下の「診断の結果」)。`;
     } finally {
       lock.busy = false;
     }

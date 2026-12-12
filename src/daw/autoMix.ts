@@ -159,6 +159,15 @@ export function maskingDip(lead: readonly number[], track: readonly number[]): {
 }
 
 /**
+ * The tracks as the clean-up EQ measures them: those whose EQ it is about to set (`indices`) with that EQ off. A
+ * dip it put in last time, left in while measuring, lowers its own band and sends the next dip to another — and
+ * the run after that back again (design.md 80: one track's dip went between 315 Hz and 1 kHz, run after run).
+ */
+export function withoutEq<T extends { fx: FxSettings }>(tracks: readonly T[], indices: readonly number[]): T[] {
+  return tracks.map((t, i) => (indices.includes(i) && t.fx.eq.on ? { ...t, fx: { ...t.fx, eq: { ...t.fx.eq, on: false } } } : t));
+}
+
+/**
  * The clean-up EQ: its low cut and the dip (when there is one), on an EQ otherwise flat — not on what the track's
  * switched-off EQ was left at (its shelves would come back on with it).
  */

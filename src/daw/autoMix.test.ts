@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { widthFor } from "./autoMixRun";
-import { balanceGains, EMPHASIS_DB, cleanEq, kickDuck, madeByAuto, together, lowCutFor, maskingDip, octaveFit, roomFor } from "./autoMix";
+import { balanceGains, EMPHASIS_DB, cleanEq, kickDuck, madeByAuto, together, lowCutFor, maskingDip, octaveFit, roomFor, withoutEq } from "./autoMix";
 import { BAND_HZ } from "../fx/balance";
 import { DEFAULT_FX } from "../instrument/types";
 import type { Note } from "./model";
@@ -237,6 +237,33 @@ describe("自動ミックス", () => {
     );
     // −5 under the lead, +3: −16 from −20.
     expect(20 * Math.log10(gains[1]!)).toBeCloseTo(4, 5);
+  });
+});
+
+describe("the clean-up EQ measures without the EQ it set before (design.md 80)", () => {
+  it("the tracks it is about to set are measured flat; the others, and the tracks given, are left as they are", () => {
+    const fx = (eq: Partial<typeof DEFAULT_FX.eq>) => ({ ...structuredClone(DEFAULT_FX), eq: { ...DEFAULT_FX.eq, ...eq } });
+    const tracks = [{ name: "auto", fx: fx({ on: true, auto: true, midHz: 315, midDb: -3 }) }, { name: "hand", fx: fx({ on: true, lowDb: 4 }) }, { name: "off", fx: fx({}) }];
+    const flat = withoutEq(tracks, [0, 2]);
+    expect(flat[0].fx.eq.on).toBe(false);
+    expect(flat[0].fx.eq.midHz).toBe(315); // only switched off: nothing else of the track changes
+    expect(flat[0].name).toBe("auto");
+    expect(flat[1]).toBe(tracks[1]); // an EQ set by hand is part of the track's sound
+    expect(flat[2]).toBe(tracks[2]);
+    expect(tracks[0].fx.eq.on).toBe(true);
+  });
+
+  it("a dip left in while measuring would move the next one: the oscillation this stops", () => {
+    // The lead strong at 315 Hz and 1 kHz; the track a little stronger at 315 than at 1 kHz.
+    const lead = BAND_HZ.map((hz) => (Math.abs(Math.log2(hz / 315)) < 0.2 || Math.abs(Math.log2(hz / 1000)) < 0.2 ? 6 : 0));
+    const track = BAND_HZ.map((hz) => (Math.abs(Math.log2(hz / 315)) < 0.2 ? 5 : Math.abs(Math.log2(hz / 1000)) < 0.2 ? 4 : 0));
+    const first = maskingDip(lead, track)!;
+    expect(first.hz).toBe(315);
+    // Measured with that dip in (3 dB down at 315 Hz), the next one goes to 1 kHz — and with that one in, back.
+    const dipped = track.map((x, j) => (Math.abs(Math.log2(BAND_HZ[j] / first.hz)) < 0.2 ? x - 3 : x));
+    expect(maskingDip(lead, dipped)!.hz).toBe(1000);
+    // Measured flat, every run picks the same band.
+    expect(maskingDip(lead, track)!.hz).toBe(315);
   });
 });
 

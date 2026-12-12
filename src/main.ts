@@ -64,6 +64,7 @@ import { MaterialEditor, type TimeSelection } from "./ui/materialEditor";
 import { clock, RangePicker } from "./ui/rangePicker";
 import { isMidiFile } from "./song/midi";
 import { chopPlays } from "./song/chop";
+import { cutLabels } from "./instrument/cutName";
 import { RollPanel, type ChopCandidate, type InstrumentOption } from "./ui/rollPanel";
 import { steadyScore, steadyStretches, type SteadyStretch } from "./analysis/steady";
 import { evenStems, type RenderTrack } from "./daw/songRender";
@@ -4088,11 +4089,10 @@ client.onMeters = (meters) => rollPanel.showMeters(meters);
 /** The cuts of every material, for the tracks' lists. */
 function refreshInstruments(): void {
   const options: InstrumentOption[] = [];
-  const multi = library.size > 1;
-  for (const { material: m, settings } of library.values()) {
-    const list = material && m.id === material.id ? cuts : (settings?.cuts ?? []);
-    for (const cut of list) options.push({ id: instrumentId(m.id, cut.id), label: multi || list.length > 1 ? `${m.name} / ${cut.name}` : m.name, note: Math.round(cut.params.root), root: cut.params.root });
-  }
+  const all = [...library.values()].map(({ material: m, settings }) => ({ id: m.id, name: m.name, cuts: material && m.id === material.id ? cuts : (settings?.cuts ?? []) }));
+  // (A cut the user named goes by that name; the others by their material's — design.md 74.)
+  const labels = cutLabels(all);
+  all.forEach((m, k) => m.cuts.forEach((cut, i) => options.push({ id: instrumentId(m.id, cut.id), label: labels[k][i], note: Math.round(cut.params.root), root: cut.params.root })));
   rollPanel.setInstruments(options, material && cuts[current] ? instrumentId(material.id, cuts[current].id) : null);
 }
 

@@ -10,10 +10,18 @@ import type { AutoPoint, MixSettings, Room } from "../song/player";
 import type { DrumHits } from "../song/sounds";
 import type { LongVibrato, NoteBends, PreparedSource } from "./engine";
 
+/** 音階セット: the instrument each note name plays. */
+export interface ChopSpec {
+  slots: (string | null)[];
+  fill: boolean;
+}
+
 export interface TrackSpec extends MixSettings {
   id: string;
-  /** The instrument the notes play on, "backing" for the plain backing synth, "drum" for rendered one-shots, or "audio" for clips. */
-  instrument: string | "backing" | "drum" | "audio";
+  /** The instrument the notes play on, "backing" for the plain backing synth, "drum" for rendered one-shots, "audio" for clips, or "chop" for a cut per note name (`chop`). */
+  instrument: string | "backing" | "drum" | "audio" | "chop";
+  /** 音階セット (design.md 71): the instrument of each note name (C = 0 … B = 11; null: none of its own), and whether a name without one plays the nearest. */
+  chop?: ChopSpec;
   /** An audio track: note i plays clip i (a material's recording from an offset). */
   clips?: { material: string; offsetSec: number }[];
   notes: SeqNote[];
@@ -41,7 +49,8 @@ export type ToEngine =
   | { type: "tempo"; bpm: number }
   // The keyboard: which instrument it plays, through which effects.
   // master: the keyboard goes through the master effects too (the 曲 view: heard as in the song); otherwise it bypasses them.
-  | { type: "live"; instrument: string | null; fx: FxSettings | null; master?: boolean }
+  // chop: the keyboard on a 音階セット track — each key plays its name's instrument.
+  | { type: "live"; instrument: string | null; fx: FxSettings | null; master?: boolean; chop?: ChopSpec | null }
   | { type: "noteOn"; note: number; velocity: number }
   | { type: "noteOff"; note: number }
   | { type: "allOff" }

@@ -1094,6 +1094,23 @@ body.keys-pinned {
   max-width: 18em;
 }
 
+/* 音階セット: a cut for each note name. */
+.chop-row .chop-name {
+  width: 2.2em;
+  font-weight: 600;
+}
+.chop-row select.chop-cut {
+  width: 18em;
+  max-width: 60vw;
+}
+.chop-row.chop-none .chop-name {
+  color: var(--muted);
+  font-weight: 400;
+}
+.chop-row .chop-count {
+  margin-left: auto;
+}
+
 /* The listening volume: it floats at the top right (of the page's column) and stays there while the page scrolls. */
 .volume {
   gap: 6px;

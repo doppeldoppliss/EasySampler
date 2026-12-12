@@ -158,6 +158,60 @@ describe("renderSong", () => {
     expect(rms(l, Math.round(1.0 * SR), Math.round(1.1 * SR))).toBeGreaterThan(0.005);
   });
 
+  it("音階セット (design.md 71): a note plays the cut of its name — the same as a track of that cut where every name plays it", async () => {
+    const notes = [
+      { start: 0, end: 0.4, note: 60, velocity: 1, drum: false },
+      { start: 0.5, end: 0.9, note: 62, velocity: 0.8, drum: false },
+      { start: 1, end: 1.4, note: 74, velocity: 1, drum: false },
+    ];
+    const one = await renderSong({ sampleRate: SR, bpm: 120, masterFx: null, raw: true, tracks: [{ id: "a", instrument, notes, ...plain }] });
+    const set = await renderSong({ sampleRate: SR, bpm: 120, masterFx: null, raw: true, tracks: [{ id: "a", instrument: null, chop: { parts: [instrument], plays: new Array(12).fill(0) }, notes, ...plain }] });
+    expect(set.channels[0].length).toBe(one.channels[0].length);
+    let diff = 0;
+    for (let i = 0; i < one.channels[0].length; i++) diff = Math.max(diff, Math.abs(one.channels[0][i] - set.channels[0][i]));
+    expect(diff).toBeLessThan(1e-6);
+  });
+
+  it("音階セット: each name its own cut, in every octave; a name that plays nothing is silent", async () => {
+    // A second cut: the same voice at a quarter of the level (told apart by how loud it is).
+    const quiet = material.map((v) => v * 0.25);
+    const quietAnalysis = analyzeMaterial([quiet], SR);
+    const second = { source: prepareSource([quiet], quietAnalysis, SR), markers: quietAnalysis.markers, params: { ...DEFAULT_PARAMS, root: quietAnalysis.root!.midi }, hold: 1 };
+    const plays = new Array(12).fill(-1);
+    plays[2] = 0; // D: the cut as it is
+    plays[4] = 1; // E: the quiet one
+    const song = await renderSong({
+      sampleRate: SR,
+      bpm: 120,
+      masterFx: null,
+      raw: true,
+      tracks: [
+        {
+          id: "a",
+          instrument: null,
+          chop: { parts: [instrument, second], plays },
+          notes: [
+            { start: 0, end: 0.4, note: 62, velocity: 1, drum: false },
+            { start: 1, end: 1.4, note: 64, velocity: 1, drum: false },
+            { start: 2, end: 2.4, note: 60, velocity: 1, drum: false }, // C: nothing
+            { start: 3, end: 3.4, note: 76, velocity: 1, drum: false }, // E, an octave up: the quiet one again
+            { start: 4, end: 4.4, note: 50, velocity: 1, drum: false }, // D, an octave down
+          ],
+          ...plain,
+        },
+      ],
+    });
+    const [l] = song.channels;
+    const at = (sec: number) => rms(l, Math.round((sec + 0.15) * SR), Math.round((sec + 0.35) * SR));
+    expect(at(0)).toBeGreaterThan(0.01);
+    expect(at(0) / at(1)).toBeGreaterThan(3);
+    expect(at(0) / at(1)).toBeLessThan(5.5);
+    expect(at(2)).toBeLessThan(1e-6);
+    expect(at(3)).toBeGreaterThan(0.001);
+    expect(at(0) / at(3)).toBeGreaterThan(2.5);
+    expect(at(4) / at(3)).toBeGreaterThan(2.5);
+  });
+
   it("puts the master effects on the mix (a limiter keeps it under its ceiling)", async () => {
     const loud = new Float32Array(SR / 5).fill(0.9);
     const masterFx = structuredClone(DEFAULT_FX);

@@ -59,6 +59,7 @@ import { OnScreenKeyboard, PcKeyboard } from "./ui/keyboard";
 import { MaterialEditor, type TimeSelection } from "./ui/materialEditor";
 import { clock, RangePicker } from "./ui/rangePicker";
 import { isMidiFile } from "./song/midi";
+import { chopPlays } from "./song/chop";
 import { RollPanel, type InstrumentOption } from "./ui/rollPanel";
 import { evenStems, type RenderTrack } from "./daw/songRender";
 import { renderOff } from "./daw/renderClient";
@@ -72,7 +73,7 @@ import { drumKindOf, TONE_KNOBS, TONE_RANGE, toneOf } from "./song/drumSynth";
 import { chooseType, typeOf, typesFor } from "./daw/kitTypes";
 import { drumName } from "./song/parts";
 import { MidiInput } from "./audio/midiInput";
-import { autoToSec, BACKING, beatsToSec, clipsToSeq, longVibratoOf, noteBendsOf, roomOf, seqExprOf, tempoMapSec, toSeqNotes, trimClips, withHarmony, type Tempo } from "./daw/model";
+import { autoToSec, BACKING, CHOP, cutsOf, beatsToSec, clipsToSeq, longVibratoOf, noteBendsOf, roomOf, seqExprOf, tempoMapSec, toSeqNotes, trimClips, withHarmony, type Tempo } from "./daw/model";
 import { autoValue, type AutoPoint } from "./song/player";
 import { zipStore, type ZipEntry } from "./export/zip";
 import { encodeWavBytes } from "./audio/wav";
@@ -2220,7 +2221,7 @@ function routeKeyboard(): void {
   const spec = rollPanel.kitSpec();
   if (songSide()) {
     const target = rollPanel.liveTarget();
-    client.setLive(target.instrument ?? editing, target.fx, true);
+    client.setLive(target.instrument ?? editing, target.fx, true, target.chop);
     client.setLiveKit(target.drum, spec.samples, spec.keys);
     return;
   }
@@ -3778,7 +3779,9 @@ function songTracks(project: ReturnType<typeof rollPanel.snapshot>, only: string
       out.push({ id: t.id, instrument: null, clips, notes, ...mix });
       continue;
     }
-    const all = toSeqNotes(t.kind === "melodic" ? withHarmony(t.notes, t.harmony, t.glide) : t.notes, project, t.kind !== "drum" && t.glide > 0, t.kind === "melodic" ? seqExprOf(t) : undefined);
+    // (音階セット: no portamento — a slide cannot go from one recording to another.)
+    const glide = t.instrument === CHOP ? 0 : t.glide;
+    const all = toSeqNotes(t.kind === "melodic" ? withHarmony(t.notes, t.harmony, glide) : t.notes, project, t.kind !== "drum" && glide > 0, t.kind === "melodic" ? seqExprOf(t) : undefined);
     const notes = range ? loopNotes(all, range.startSec, range.lengthSec) : all;
     if (t.kind === "drum") {
       // The kit: each key its sound (as the engine has it), or the plain drum sound.
@@ -3791,6 +3794,15 @@ function songTracks(project: ReturnType<typeof rollPanel.snapshot>, only: string
     // A part on the plain backing synth (簡易シンセ), as it plays on the page.
     if (t.instrument === BACKING) {
       out.push({ id: t.id, instrument: null, backing: true, synth: t.synth, notes, ...mix });
+      continue;
+    }
+    const asRender = (found: NonNullable<ReturnType<typeof findCut>>) => ({ source: found.material.source, markers: found.cut.markers, params: { ...found.cut.params, maxVoices: Math.min(DEFAULT_PARAMS.maxVoices, client.voiceCap) }, hold: exportLengthSec(found.exportOf) });
+    // 音階セット (design.md 71): its cuts (those still there), and what each note name plays.
+    if (t.instrument === CHOP) {
+      const ids = cutsOf(t).filter((id) => findCut(id));
+      if (!ids.length) continue;
+      const plays = chopPlays(t.chop.slots.map((id) => id !== null && ids.includes(id)), t.chop.fill).map((name) => (name < 0 ? -1 : ids.indexOf(t.chop.slots[name]!)));
+      out.push({ id: t.id, instrument: null, chop: { parts: ids.map((id) => asRender(findCut(id)!)), plays }, notes, vibrato: longVibratoOf(t, project.bpm), bends: noteBendsOf(t), ...mix });
       continue;
     }
     const found = t.instrument ? findCut(t.instrument) : null;
@@ -3960,7 +3972,7 @@ function refreshInstruments(): void {
   const multi = library.size > 1;
   for (const { material: m, settings } of library.values()) {
     const list = material && m.id === material.id ? cuts : (settings?.cuts ?? []);
-    for (const cut of list) options.push({ id: instrumentId(m.id, cut.id), label: multi || list.length > 1 ? `${m.name} / ${cut.name}` : m.name, note: Math.round(cut.params.root) });
+    for (const cut of list) options.push({ id: instrumentId(m.id, cut.id), label: multi || list.length > 1 ? `${m.name} / ${cut.name}` : m.name, note: Math.round(cut.params.root), root: cut.params.root });
   }
   rollPanel.setInstruments(options, material && cuts[current] ? instrumentId(material.id, cuts[current].id) : null);
 }

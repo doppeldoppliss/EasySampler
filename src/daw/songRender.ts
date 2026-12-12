@@ -8,7 +8,7 @@ import { FxChain } from "../fx/chain";
 import type { FxSettings, InstrumentParams, Markers } from "../instrument/types";
 import type { SeqNote } from "../song/parts";
 import { SongPlayer, type AutoPoint, type PlayerTrack, type Room, type TrackSound } from "../song/player";
-import { BackingSound, ClipSound, EngineSound, SampleSound, type DrumHits } from "../song/sounds";
+import { BackingSound, ChopSound, ClipSound, EngineSound, SampleSound, type DrumHits } from "../song/sounds";
 
 export interface RenderInstrument {
   source: PreparedSource;
@@ -22,6 +22,8 @@ export interface RenderTrack {
   id: string;
   /** A melodic track's cut, or null for a drum track (or one that plays nothing). */
   instrument: RenderInstrument | null;
+  /** 音階セット (design.md 71): its cuts, and for each note name (C = 0 … B = 11) the one it plays (an index into them, −1: none). */
+  chop?: { parts: RenderInstrument[]; plays: number[] };
   /** A drum track's rows: the one-shot each plays (or its hits by strength and take: design.md 68). */
   samples?: (DrumHits | null)[];
   /** A drum track: the GM key of each row on the plain drum sound (null where a one-shot plays). */
@@ -136,6 +138,21 @@ export async function renderSong(input: SongRenderInput, progress?: (share: numb
       const clips = t.clips;
       const s = new ClipSound(sr, (material) => clips[Number(material)]?.channels ?? null);
       s.clips = clips.map((c, i) => ({ material: String(i), offsetSec: c.offsetSec }));
+      sound = s;
+    } else if (t.chop) {
+      const s = new ChopSound();
+      s.set(
+        t.chop.parts.map((p) => {
+          const e = new EngineSound(sr);
+          e.engine.setSource(p.source);
+          e.engine.setInstrument(p.markers, p.params);
+          e.engine.setHold(p.hold);
+          return e;
+        }),
+        t.chop.plays,
+      );
+      s.setLongVibrato(t.vibrato ?? null);
+      s.setNoteBends(t.bends ?? null);
       sound = s;
     } else if (t.instrument) {
       const s = new EngineSound(sr);

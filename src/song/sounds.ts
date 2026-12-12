@@ -4,6 +4,7 @@
 
 import { Engine, type LongVibrato, type NoteBends, type NoteExpr, type PreparedSource } from "../engine/engine";
 import { BackingSynth } from "./backing";
+import { CHOP_NAMES, nameOf } from "./chop";
 import type { TrackSound } from "./player";
 
 /** Drum keys that cut each other off (open / closed / pedal hi-hat). */
@@ -136,6 +137,81 @@ export class EngineSound implements TrackSound {
   }
   idle(): boolean {
     return this.engine.activeVoices() === 0;
+  }
+}
+
+/**
+ * 音階セット (design.md 71): a track whose notes play a different cut by their name — each cut an Engine of its own,
+ * a note going to the one its name plays (`plays`: name → index into `parts`, −1 for none). A note is moved by
+ * what lies between it and that cut's recorded pitch, as on a track of one cut.
+ */
+export class ChopSound implements TrackSound {
+  /** The cuts' engines (one per cut, however many names play it). */
+  parts: EngineSound[] = [];
+  /** Name (0–11) → the part that plays it, or −1. */
+  plays: number[] = new Array(CHOP_NAMES).fill(-1);
+  /** The part each sounding note went to (its note-off goes there, whatever the names play by then). */
+  private readonly held = new Map<number, EngineSound>();
+  private bufL = new Float32Array(128);
+  private bufR = new Float32Array(128);
+
+  /** The parts and what each name plays; a part that is gone lets go of its notes. */
+  set(parts: EngineSound[], plays: readonly number[]): void {
+    for (const p of this.parts) if (!parts.includes(p)) p.allOff();
+    for (const [note, p] of this.held) if (!parts.includes(p)) this.held.delete(note);
+    this.parts = parts;
+    this.plays = Array.from({ length: CHOP_NAMES }, (_, i) => plays[i] ?? -1);
+  }
+  setLongVibrato(v: LongVibrato | null): void {
+    for (const p of this.parts) p.setLongVibrato(v);
+  }
+  setNoteBends(b: NoteBends | null): void {
+    for (const p of this.parts) p.setNoteBends(b);
+  }
+  private partOf(note: number): EngineSound | null {
+    return this.parts[this.plays[nameOf(note)]] ?? null;
+  }
+  noteOn(note: number, velocity: number, _drum = false, lengthSec?: number, expr?: NoteExpr): void {
+    const part = this.partOf(note);
+    const was = this.held.get(note);
+    if (was && was !== part) was.noteOff(note);
+    if (!part) {
+      this.held.delete(note);
+      return;
+    }
+    this.held.set(note, part);
+    part.noteOn(note, velocity, false, lengthSec, expr);
+  }
+  noteOff(note: number): void {
+    this.held.get(note)?.noteOff(note);
+    this.held.delete(note);
+  }
+  allOff(): void {
+    for (const p of this.parts) p.allOff();
+    this.held.clear();
+  }
+  render(left: Float32Array, right: Float32Array, frames: number): void {
+    left.fill(0, 0, frames);
+    if (right !== left) right.fill(0, 0, frames);
+    if (this.bufL.length < frames) {
+      this.bufL = new Float32Array(frames);
+      this.bufR = new Float32Array(frames);
+    }
+    for (const p of this.parts) {
+      if (p.idle()) continue;
+      p.render(this.bufL, this.bufR, frames);
+      for (let i = 0; i < frames; i++) left[i] += this.bufL[i];
+      if (right !== left) for (let i = 0; i < frames; i++) right[i] += this.bufR[i];
+    }
+  }
+  idle(): boolean {
+    return this.parts.every((p) => p.idle());
+  }
+  /** Voices sounding, over all its cuts. */
+  get sounding(): number {
+    let n = 0;
+    for (const p of this.parts) n += p.engine.activeVoices();
+    return n;
   }
 }
 

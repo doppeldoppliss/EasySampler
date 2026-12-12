@@ -48,4 +48,12 @@ describe("a project moved to new material ids (a copy, a file opened)", () => {
     expect(out.tracks[2].pads.map((p) => p.instrument)).toEqual(["x2/k", "backing"]);
     expect(data.materials[0].id).toBe("m1"); // the original is left as it was
   });
+
+  it("renames the cuts of a 音階セット's note names too (design.md 71)", () => {
+    const data = { materials: [{ id: "m1" }, { id: "m2" }], tracks: [{ instrument: "chop", chop: { slots: ["m1/c1", null, "m2/c3", "m9/c1"], fill: true } }] };
+    const out = remapMaterials(data, new Map([["m1", "x1"], ["m2", "x2"]])) as typeof data;
+    expect(out.tracks[0].instrument).toBe("chop");
+    expect(out.tracks[0].chop.slots).toEqual(["x1/c1", null, "x2/c3", "m9/c1"]);
+    expect(data.tracks[0].chop.slots[0]).toBe("m1/c1");
+  });
 });

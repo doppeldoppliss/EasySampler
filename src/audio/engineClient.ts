@@ -8,7 +8,7 @@
 
 import type { PitchTrack, PyinOptions } from "../analysis/pyin";
 import type { PreparedSource } from "../engine/engine";
-import type { FromEngine, ToEngine, TrackSpec } from "../engine/messages";
+import type { ChopSpec, FromEngine, ToEngine, TrackSpec } from "../engine/messages";
 import type { MaterialAnalysis } from "../engine/prepare";
 import type { FxSettings, InstrumentParams, Markers } from "../instrument/types";
 import type { SeqNote } from "../song/parts";
@@ -230,10 +230,11 @@ export class EngineClient {
 
   /** What the keyboard plays, and through which effects. */
   /** What the keyboard plays, through which effects, and whether through the master too (the 曲 view). */
-  setLive(instrument: string | null, fx: FxSettings | null, master = false): void {
+  /** (chop: a 音階セット track's names — each key then plays its name's instrument.) */
+  setLive(instrument: string | null, fx: FxSettings | null, master = false, chop: ChopSpec | null = null): void {
     if (instrument) this.liveInstrument = instrument;
     this.pending = this.pending.filter((m) => m.type !== "live");
-    this.post({ type: "live", instrument, fx, master });
+    this.post({ type: "live", instrument, fx, master, chop });
   }
 
   /**

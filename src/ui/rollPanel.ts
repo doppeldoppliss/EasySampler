@@ -11,6 +11,9 @@ import type { TrackSpec } from "../engine/messages";
 import {
   autoToSec,
   BACKING,
+  CHOP,
+  cutsOf,
+  playsCut,
   roomOf,
   MAX_TRACK_GAIN,
   clampPitch,
@@ -83,6 +86,9 @@ import { EMPHASIS_DB, kickDuck, madeByAuto, medianLength, octaveFit, roomFor } f
 import { drumGuess, drumKeysText, songScale, type DrumGuess } from "../daw/drumGuess";
 import { KICK_KEYS } from "../song/player";
 import { PianoRoll } from "./pianoRoll";
+import { pitchLabel } from "../analysis/pitch";
+import { chopAssign, chopKey, chopPlays, chopShift, nameOf } from "../song/chop";
+import type { ChopSpec } from "../engine/messages";
 import { isSynthPreset, SYNTH_PRESETS } from "../song/backing";
 import { BALANCE_STYLES, BAND_HZ, type BalanceChoice, type BalanceResult, type BalanceStyle } from "../fx/balance";
 
@@ -198,6 +204,17 @@ export interface InstrumentOption {
   id: string;
   label: string;
   note: number;
+  /** The pitch it was recorded at (a MIDI note with cents), where known: what a 音階セット places it by. */
+  root?: number;
+}
+
+const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+/** How far a cut is moved, in words: 「37¢ 上げて」「2.4 半音 下げて」, or null when it is not. */
+function shiftText(semitones: number): string | null {
+  const a = Math.abs(semitones);
+  if (a < 0.005) return null;
+  return `${a < 0.995 ? `${Math.round(a * 100)}¢` : `${Number(a.toFixed(1))} 半音`} ${semitones > 0 ? "上げて" : "下げて"}`;
 }
 
 export class RollPanel {
@@ -994,10 +1011,12 @@ export class RollPanel {
 
   /** The song's tempo (the sampling side can take it for its export length). */
   /** The keyboard in the 曲 view: the selected track — its cut (or the kit, for a drum track) and its effects. */
-  liveTarget(): { instrument: string | null; drum: boolean; fx: FxSettings } {
+  liveTarget(): { instrument: string | null; drum: boolean; fx: FxSettings; chop: ChopSpec | null } {
     const t = this.track;
-    const own = t.kind === "melodic" && t.instrument && t.instrument !== BACKING ? t.instrument : null;
-    return { instrument: own, drum: t.kind === "drum", fx: t.fx };
+    const own = playsCut(t) ? t.instrument : null;
+    // (音階セット: each key plays its name's cut.)
+    const chop = t.kind === "melodic" && t.instrument === CHOP ? { slots: [...t.chop.slots], fill: t.chop.fill } : null;
+    return { instrument: own, drum: t.kind === "drum", fx: t.fx, chop };
   }
 
   get bpm(): number {
@@ -1047,7 +1066,7 @@ export class RollPanel {
 
   /** The names of the tracks that play a cut (shown with it; a warning before it goes). */
   tracksUsing(instrument: string): string[] {
-    return this.project.tracks.filter((t) => t.instrument === instrument).map((t) => t.name);
+    return this.project.tracks.filter((t) => cutsOf(t).includes(instrument)).map((t) => t.name);
   }
 
   /** The song as it is now (a copy), for the export. */
@@ -1092,6 +1111,7 @@ export class RollPanel {
     this.project.materials = this.project.materials.filter((m) => m.id !== id);
     for (const t of this.project.tracks) {
       if (t.instrument?.startsWith(`${id}/`) || (t.kind === "audio" && t.instrument === id)) t.instrument = null;
+      t.chop.slots = t.chop.slots.map((s) => (s?.startsWith(`${id}/`) ? null : s));
     }
     if (this.project.editing === id) this.project.editing = this.project.materials.at(-1)?.id ?? null;
     this.renderTracks();
@@ -1106,6 +1126,7 @@ export class RollPanel {
     for (const t of this.project.tracks) {
       if (t.instrument?.startsWith(`${from}/`)) t.instrument = `${to.id}/${t.instrument.slice(from.length + 1)}`;
       else if (t.kind === "audio" && t.instrument === from) t.instrument = to.id;
+      t.chop.slots = t.chop.slots.map((s) => (s?.startsWith(`${from}/`) ? `${to.id}/${s.slice(from.length + 1)}` : s));
       for (const n of t.notes) if (n.clip?.material === from) n.clip = { ...n.clip, material: to.id };
     }
     this.scheduleSave();
@@ -1141,7 +1162,7 @@ export class RollPanel {
 
   /** Whether a track plays a cut of this material, or has a clip of it. */
   usesMaterial(id: string): boolean {
-    return this.project.tracks.some((t) => t.instrument?.startsWith(`${id}/`) || t.notes.some((n) => n.clip?.material === id));
+    return this.project.tracks.some((t) => t.instrument?.startsWith(`${id}/`) || t.chop.slots.some((s) => s?.startsWith(`${id}/`)) || t.notes.some((n) => n.clip?.material === id));
   }
 
   setEditing(id: string): void {
@@ -1163,7 +1184,9 @@ export class RollPanel {
     }
     // A cut that is gone (removed on the sampling side): the track plays nothing. (An audio track names a material, not a cut.)
     for (const t of this.project.tracks) {
-      if (t.kind === "melodic" && t.instrument && t.instrument !== BACKING && !options.some((o) => o.id === t.instrument)) t.instrument = null;
+      if (playsCut(t) && !options.some((o) => o.id === t.instrument)) t.instrument = null;
+      // (A 音階セット's name whose cut is gone has none.)
+      if (t.chop.slots.some((s) => s !== null && !options.some((o) => o.id === s))) t.chop.slots = t.chop.slots.map((s) => (s !== null && options.some((o) => o.id === s) ? s : null));
     }
     this.renderTracks();
     this.showRoot();
@@ -1266,6 +1289,7 @@ export class RollPanel {
     for (const t of this.project.tracks) {
       if (t.instrument?.includes("/") && !present.has(t.instrument.split("/")[0])) t.instrument = null;
       else if (t.kind === "audio" && t.instrument && !present.has(t.instrument)) t.instrument = null;
+      t.chop.slots = t.chop.slots.map((s) => (s !== null && !present.has(s.split("/")[0]) ? null : s));
     }
     this.lastState = this.state();
     this.applyProject();
@@ -1896,6 +1920,7 @@ export class RollPanel {
     if (t.kind === "drum") return "ドラムキット";
     if (t.kind === "audio") return "音声";
     if (t.instrument === BACKING) return "簡易シンセ";
+    if (t.instrument === CHOP) return `音階セット(${cutsOf(t).length} 音源)`;
     return this.options.find((o) => o.id === t.instrument)?.label ?? "(音源なし)";
   }
 
@@ -1904,7 +1929,7 @@ export class RollPanel {
    * muddy and breaks up, far up it turns thin; a lower material, the plain synth, or the track an octave over helps.
    */
   private farWarning(t: Track): string | null {
-    if (t.kind !== "melodic" || !t.instrument || t.instrument === BACKING || !t.notes.length) return null;
+    if (!playsCut(t) || !t.notes.length) return null;
     const root = this.options.find((o) => o.id === t.instrument)?.note;
     if (root === undefined) return null;
     const { below, above } = rangeFromRoot(t.notes, root);
@@ -1944,7 +1969,7 @@ export class RollPanel {
 
   /** How many octaves would bring a track's notes nearest its cut's recorded pitch (0: none, or not on a cut). */
   private octaveFitOf(t: Track): number {
-    if (t.kind !== "melodic" || !t.instrument || t.instrument === BACKING) return 0;
+    if (!playsCut(t)) return 0;
     const root = this.options.find((o) => o.id === t.instrument)?.note;
     return root === undefined ? 0 : octaveFit(t.notes, root);
   }
@@ -2667,11 +2692,14 @@ export class RollPanel {
                 el("option", { value: "", textContent: "(音源を選ぶ)" }),
                 ...this.options.map((o) => el("option", { value: o.id, textContent: o.label })),
                 el("option", { value: BACKING, textContent: "簡易シンセ(伴奏)" }),
+                el("option", { value: CHOP, textContent: "音階セット(音名ごとに音源)" }),
               ]);
       if (instrument instanceof HTMLSelectElement) {
         instrument.value = t.instrument ?? "";
         instrument.addEventListener("change", () => {
           t.instrument = instrument.value || null;
+          // (音階セット: no portamento — a slide cannot go from one recording to another.)
+          if (t.kind === "melodic" && t.instrument === CHOP) t.glide = 0;
           this.reload();
           this.showRoot();
           this.scheduleSave();
@@ -2689,6 +2717,8 @@ export class RollPanel {
       const silent =
         t.kind === "melodic" && !t.instrument
           ? el("span", { className: "warn fine track-note", textContent: "音源を選ぶと鳴ります" })
+          : t.kind === "melodic" && t.instrument === CHOP && !cutsOf(t).length
+            ? el("span", { className: "warn fine track-note", textContent: "下の表で音名に音源を割り当てると鳴ります" })
           : t.kind === "audio" && !t.notes.length
             ? el("span", { className: "fine track-note", textContent: "ピアノロールをタップで素材を置きます" })
             : drum
@@ -2706,7 +2736,7 @@ export class RollPanel {
       remove.hidden = this.project.tracks.length < 2;
       // A track on a cut: straight to that cut's settings on the 素材 side.
       const editCut =
-        t.kind === "melodic" && t.instrument && t.instrument !== BACKING
+        playsCut(t)
           ? button("音源を編集", "small track-edit", () => this.onEditCut(t.instrument!), "このトラックが鳴らしているサンプリング済音源を、素材の画面で開きます")
           : null;
       // A track on the 簡易シンセ: its 音色, in the same place (choosing one plays a note of it).
@@ -2764,7 +2794,11 @@ export class RollPanel {
   /** A drum track: its rows are the kit's sounds (and the keys its notes use); they are set up in the kit view. */
   private renderPads(): void {
     const t = this.track;
-    this.padList.hidden = t.kind === "melodic";
+    this.padList.hidden = t.kind === "melodic" && t.instrument !== CHOP;
+    if (t.kind === "melodic" && t.instrument === CHOP) {
+      this.padList.replaceChildren(...this.chopPanel(t));
+      return;
+    }
     if (t.kind === "audio") {
       this.padList.replaceChildren(
         el("p", {
@@ -2786,6 +2820,108 @@ export class RollPanel {
         button("ドラムキットを開く", "small", () => this.onOpenKit(), "キットの音を割り当てたり、行(鍵)を増やしたりします"),
       ]),
     );
+  }
+
+  // ------------------------------------------------------------- 音階セット (design.md 71)
+
+  /** The cut a 音階セット track plays a pitch on (its name's, or with 近い音名 the nearest name's), or null. */
+  private chopCutAt(t: Track, pitch: number): string | null {
+    const plays = chopPlays(t.chop.slots.map((s) => s !== null), t.chop.fill)[nameOf(pitch)];
+    return plays < 0 ? null : t.chop.slots[plays];
+  }
+
+  /** A change to the selected track's 音階セット: heard at once (the song and the keyboard), kept, one step to undo. */
+  private chopChanged(): void {
+    this.reload();
+    this.scheduleSave();
+    this.commit();
+    this.onLiveChange();
+    this.renderTracks();
+  }
+
+  /** What the last 録音した高さで割り当てる did (shown until the track or the set changes by other means). */
+  private chopSaid = "";
+
+  /**
+   * The 音階セット track's table: a cut for each note name, how far it is moved to get there, and how many of the
+   * track's notes have that name — so what the melody needs is seen at a glance.
+   */
+  private chopPanel(t: Track): HTMLElement[] {
+    const chop = t.chop;
+    const rootOf = (id: string | null) => (id === null ? undefined : (this.options.find((o) => o.id === id)?.root ?? this.options.find((o) => o.id === id)?.note));
+    const plays = chopPlays(chop.slots.map((s) => s !== null), chop.fill);
+    const counts = new Array(12).fill(0) as number[];
+    for (const n of t.notes) counts[nameOf(n.pitch)]++;
+    const said = this.chopSaid;
+    this.chopSaid = "";
+    const fill = el("input", { type: "checkbox", checked: chop.fill });
+    fill.addEventListener("change", () => {
+      chop.fill = fill.checked;
+      this.chopChanged();
+    });
+    const assign = button(
+      "録音した高さで割り当てる",
+      "small",
+      () => {
+        const cuts = this.options.filter((o) => o.root !== undefined).map((o) => ({ id: o.id, root: o.root! }));
+        const next = chopAssign(chop.slots, cuts);
+        chop.slots = next.slots;
+        this.chopSaid = next.filled ? `${next.filled} 個の音名に、録音した高さの合う音源を入れました。` : cuts.length ? "空いている音名に合う高さの音源がありませんでした(すでに入っている音名と、ほかの音名に置いた音源はそのままです)。" : "サンプリング済音源がまだありません。素材の画面で作ると、ここに並びます。";
+        if (next.filled) this.chopChanged();
+        else this.renderPads();
+      },
+      "空いている音名に、判定した高さがその音名に当たる音源を入れます(いちばんずれの小さいもの)。すでに入っている音名は変えません",
+    );
+    const clear = armOnce(button("すべて外す", "small", () => {}, "12 の音名の割り当てをすべて外します(「元に戻す」で戻せます)"), "もう一度押すと外す", () => {
+      chop.slots = chop.slots.map(() => null);
+      this.chopChanged();
+    });
+    const rows = NOTE_NAMES.map((label, name) => {
+      const own = chop.slots[name];
+      const select = el("select", { className: "chop-cut", ariaLabel: `${label} の音源` }, [
+        el("option", { value: "", textContent: "(なし)" }),
+        ...this.options.map((o) => el("option", { value: o.id, textContent: `${o.label}(録音 ${pitchLabel(o.root ?? o.note)})` })),
+      ]);
+      select.value = own ?? "";
+      select.dataset.chopName = String(name);
+      select.addEventListener("change", () => {
+        chop.slots[name] = select.value || null;
+        this.chopChanged();
+      });
+      const playing = plays[name] < 0 ? null : chop.slots[plays[name]];
+      const root = rootOf(playing);
+      const moved = root === undefined ? null : shiftText(chopShift(name, root));
+      const far = root !== undefined && Math.abs(chopShift(name, root)) >= 3;
+      const how =
+        playing === null
+          ? "鳴りません"
+          : own !== null
+            ? moved
+              ? `${moved}鳴らす`
+              : "録音した高さのまま"
+            : `→ ${NOTE_NAMES[plays[name]]} の音源を${moved ? ` ${moved}` : ""}鳴らす`;
+      const listen = button("▶", "small", () => {
+        if (playing !== null && root !== undefined && !this.playing) this.client.previewNote(playing, chopKey(name, root), 0.6);
+      }, `${label} の音符で鳴る音を聞く`);
+      listen.disabled = playing === null;
+      return el("div", { className: `pad-row chop-row${own === null ? " chop-none" : ""}` }, [
+        el("span", { className: "chop-name num", textContent: label }),
+        select,
+        listen,
+        el("span", { className: `fine chop-how${(playing === null && counts[name] > 0) || far ? " warn" : ""}`, textContent: how }),
+        el("span", { className: "fine num chop-count", textContent: counts[name] ? `音符 ${counts[name]} 個` : "" }),
+      ]);
+    });
+    return [
+      el("p", {
+        className: "fine",
+        textContent:
+          "音階セットは、音符の音名ごとに別の音源を鳴らします。C の音符は C に割り当てた音源、D の音符は D に割り当てた音源です(オクターブが違っても同じ音源を、その高さへ移して鳴らします)。録音した高さに近い音名へ置くほど、録音に手を加えない音になります。鳴り方(伸ばす・移調・1 回鳴らす)は、それぞれの音源の設定のままです。",
+      }),
+      el("div", { className: "row" }, [assign, clear, el("label", { className: "inline fine" }, [fill, " 音源のない音名は、近い音名の音源を移して鳴らす"])]),
+      ...(said ? [el("p", { className: "fine chop-said", textContent: said })] : []),
+      ...rows,
+    ];
   }
 
   // ------------------------------------------------------------- the kit (design.md 13.2)
@@ -2847,6 +2983,10 @@ export class RollPanel {
   /** The keys mark the note the selected track's cut is made for. */
   private showRoot(): void {
     if (this.track.kind === "drum") return;
+    // (音階セット: no portamento — a slide cannot go from one recording to another.)
+    const set = this.track.kind === "melodic" && this.track.instrument === CHOP;
+    this.glideSelect.disabled = set;
+    this.glideSelect.title = set ? "音階セットのトラックでは使えません(別の録音へは滑らせられません)" : "";
     if (this.track.kind === "audio") {
       this.roll.setRoot(null);
       return;
@@ -3148,13 +3288,17 @@ export class RollPanel {
           const seq = clipsToSeq(t.notes, this.project);
           return { id: t.id, instrument: "audio", notes: seq.notes, clips: seq.clips, ...this.mixOf(t) };
         }
+        // (音階セット: a cut per note name; no portamento.)
+        const set = t.kind === "melodic" && t.instrument === CHOP;
+        const glide = t.kind === "drum" || set ? 0 : t.glide;
         return {
         id: t.id,
         instrument: t.kind === "drum" ? "drum" : t.instrument!,
+        chop: set ? { slots: [...t.chop.slots], fill: t.chop.fill } : undefined,
         samples: t.kind === "drum" ? kit.samples : undefined,
         drumKeys: t.kind === "drum" ? kit.keys : undefined,
-        notes: toSeqNotes(t.kind === "melodic" ? withHarmony(t.notes, t.harmony, t.glide) : t.notes, this.project, t.kind !== "drum" && t.glide > 0, t.kind === "melodic" ? seqExprOf(t) : undefined),
-        glide: t.kind === "drum" ? 0 : t.glide,
+        notes: toSeqNotes(t.kind === "melodic" ? withHarmony(t.notes, t.harmony, glide) : t.notes, this.project, glide > 0, t.kind === "melodic" ? seqExprOf(t) : undefined),
+        glide,
         vibrato: t.kind === "melodic" ? longVibratoOf(t, this.project.bpm) : null,
         bends: t.kind === "melodic" ? noteBendsOf(t) : null,
         synth: t.instrument === BACKING ? t.synth : undefined,
@@ -3173,7 +3317,10 @@ export class RollPanel {
       return;
     }
     if (this.track.instrument === BACKING) this.client.previewSynth(this.track.synth, pitch);
-    else if (this.track.instrument) this.client.previewNote(this.track.instrument, pitch);
+    else if (this.track.instrument === CHOP) {
+      const cut = this.chopCutAt(this.track, pitch);
+      if (cut) this.client.previewNote(cut, pitch);
+    } else if (this.track.instrument) this.client.previewNote(this.track.instrument, pitch);
   }
 
   /** The loop range in song seconds, null while it is off. */

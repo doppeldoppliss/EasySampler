@@ -10,9 +10,10 @@ import { ShortTermMeter } from "../audio/loudness";
 import { FxChain } from "../fx/chain";
 import { DEFAULT_FX, type InstrumentParams, type Markers } from "../instrument/types";
 import { SongPlayer, type TrackSound } from "../song/player";
-import { BackingSound, ClipSound, EngineSound, SampleSound, type DrumHits } from "../song/sounds";
+import { chopPlays } from "../song/chop";
+import { BackingSound, ChopSound, ClipSound, EngineSound, SampleSound, type DrumHits } from "../song/sounds";
 import type { PreparedSource } from "./engine";
-import type { FromEngine, ToEngine, TrackSpec } from "./messages";
+import type { ChopSpec, FromEngine, ToEngine, TrackSpec } from "./messages";
 
 // The AudioWorklet globals (the project is typed against the DOM library).
 declare const sampleRate: number;
@@ -51,6 +52,9 @@ class EngineProcessor extends AudioWorkletProcessor {
   private trackSounds = new Map<string, TrackSound>();
   private trackSpecs: TrackSpec[] = [];
   private readonly live = new EngineSound(sampleRate);
+  /** The keyboard on a 音階セット track (design.md 71): each key its name's cut. */
+  private readonly liveChop = new ChopSound();
+  private liveChopOn = false;
   /** Placing a note on a track: its instrument, briefly, without effects. */
   private readonly preview = new EngineSound(sampleRate);
   private previewLeft = 0;
@@ -118,27 +122,57 @@ class EngineProcessor extends AudioWorkletProcessor {
     }
   }
 
+  /** Every engine that plays an instrument: the keyboard's, the preview's, the tracks' (a 音階セット's, one per cut). */
+  private engines(): EngineSound[] {
+    const out = [this.live, this.preview, ...this.liveChop.parts];
+    for (const sound of this.trackSounds.values()) {
+      if (sound instanceof EngineSound) out.push(sound);
+      else if (sound instanceof ChopSound) out.push(...sound.parts);
+    }
+    return out;
+  }
+
   /** Every engine on an instrument (or on any instrument of a material) gets it again. */
   private refresh(match: (inst: string) => boolean): void {
-    const all = [this.live, this.preview, ...this.trackSounds.values()];
-    for (const sound of all) if (sound instanceof EngineSound && sound.instrument !== null && match(sound.instrument)) this.apply(sound, sound.instrument);
+    for (const sound of this.engines()) if (sound.instrument !== null && match(sound.instrument)) this.apply(sound, sound.instrument);
+  }
+
+  /** A 音階セット's engines — one per instrument, kept where it had one — and what each name plays. */
+  private setChop(sound: ChopSound, chop: ChopSpec): void {
+    const ids = [...new Set(chop.slots.filter((id): id is string => id !== null))];
+    const parts = ids.map((id) => {
+      const had = sound.parts.find((p) => p.instrument === id);
+      if (had) return had;
+      const made = new EngineSound(sampleRate);
+      this.apply(made, id);
+      return made;
+    });
+    const plays = chopPlays(chop.slots.map((id) => id !== null), chop.fill).map((name) => (name < 0 ? -1 : ids.indexOf(chop.slots[name]!)));
+    sound.set(parts, plays);
   }
 
   private setSong(tracks: TrackSpec[]): void {
     this.song.stop();
     const next = new Map<string, TrackSound>();
     for (const t of tracks) {
-      const kind = t.instrument === "backing" ? BackingSound : t.instrument === "drum" ? SampleSound : t.instrument === "audio" ? ClipSound : EngineSound;
+      const kind = t.instrument === "backing" ? BackingSound : t.instrument === "drum" ? SampleSound : t.instrument === "audio" ? ClipSound : t.instrument === "chop" ? ChopSound : EngineSound;
       let sound = this.trackSounds.get(t.id);
       if (!(sound instanceof kind))
         sound =
           kind === EngineSound
             ? new EngineSound(sampleRate)
-            : kind === SampleSound
-              ? new SampleSound(sampleRate)
-              : kind === ClipSound
-                ? new ClipSound(sampleRate, (material) => this.sources.get(material)?.channels ?? null)
-                : new BackingSound(sampleRate);
+            : kind === ChopSound
+              ? new ChopSound()
+              : kind === SampleSound
+                ? new SampleSound(sampleRate)
+                : kind === ClipSound
+                  ? new ClipSound(sampleRate, (material) => this.sources.get(material)?.channels ?? null)
+                  : new BackingSound(sampleRate);
+      if (sound instanceof ChopSound) {
+        this.setChop(sound, t.chop ?? { slots: [], fill: true });
+        sound.setLongVibrato(t.vibrato ?? null);
+        sound.setNoteBends(t.bends ?? null);
+      }
       if (sound instanceof ClipSound) sound.clips = t.clips ?? [];
       if (sound instanceof BackingSound) sound.setPreset(t.synth);
       if (sound instanceof EngineSound && sound.instrument !== t.instrument) this.apply(sound, t.instrument);
@@ -180,16 +214,29 @@ class EngineProcessor extends AudioWorkletProcessor {
         // (Effects all off: nothing to run for the keyboard.)
         this.liveFxOn = message.fx !== null && this.liveFx.active;
         this.liveMaster = message.master === true;
+        // A 音階セット track: the keys go to its names' cuts (what was held on the other lets go).
+        if (message.chop) {
+          this.setChop(this.liveChop, message.chop);
+          if (!this.liveChopOn) this.live.allOff();
+          this.liveChopOn = true;
+        } else {
+          if (this.liveChopOn) this.liveChop.allOff();
+          this.liveChopOn = false;
+        }
         break;
       case "noteOn":
         if (this.liveKitOn) this.liveKit.noteOn(message.note, message.velocity);
+        else if (this.liveChopOn) this.liveChop.noteOn(message.note, message.velocity);
         else this.live.noteOn(message.note, message.velocity);
         break;
       case "noteOff":
-        if (!this.liveKitOn) this.live.noteOff(message.note);
+        if (this.liveKitOn) break;
+        if (this.liveChopOn) this.liveChop.noteOff(message.note);
+        else this.live.noteOff(message.note);
         break;
       case "allOff":
         this.live.allOff();
+        this.liveChop.allOff();
         this.liveKit.allOff();
         break;
       case "liveKit":
@@ -237,9 +284,7 @@ class EngineProcessor extends AudioWorkletProcessor {
       case "hold":
         this.hold = message.sec;
         // (An instrument that knows its own length keeps it.)
-        for (const sound of [this.live, this.preview, ...this.trackSounds.values()]) {
-          if (sound instanceof EngineSound) sound.engine.setHold((sound.instrument ? this.instruments.get(sound.instrument)?.hold : undefined) ?? message.sec);
-        }
+        for (const sound of this.engines()) sound.engine.setHold((sound.instrument ? this.instruments.get(sound.instrument)?.hold : undefined) ?? message.sec);
         break;
       case "tempo":
         this.bpm = message.bpm;
@@ -323,13 +368,21 @@ class EngineProcessor extends AudioWorkletProcessor {
       this.kitL = new Float32Array(frames);
       this.kitR = new Float32Array(frames);
     }
-    const liveOn = !this.live.idle();
+    const chopOn = !this.liveChop.idle();
+    const liveOn = !this.live.idle() || chopOn;
     const kitOn = !this.liveKit.idle();
     if (liveOn || kitOn || this.liveFxOn) {
-      if (liveOn) this.live.render(this.liveL, this.liveR, frames);
+      if (!this.live.idle()) this.live.render(this.liveL, this.liveR, frames);
       else {
         this.liveL.fill(0, 0, frames);
         this.liveR.fill(0, 0, frames);
+      }
+      if (chopOn) {
+        this.liveChop.render(this.kitL, this.kitR, frames);
+        for (let i = 0; i < frames; i++) {
+          this.liveL[i] += this.kitL[i];
+          this.liveR[i] += this.kitR[i];
+        }
       }
       if (kitOn) {
         this.liveKit.render(this.kitL, this.kitR, frames);
@@ -388,10 +441,10 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.safety.process(left, right, frames);
     if (++this.quanta >= STATUS_EVERY) {
       this.quanta = 0;
-      let voices = this.live.engine.activeVoices();
+      let voices = this.live.engine.activeVoices() + this.liveChop.sounding;
       for (const sound of this.trackSounds.values()) {
         if (sound instanceof EngineSound) voices += sound.engine.activeVoices();
-        else if (sound instanceof SampleSound) voices += sound.sounding;
+        else if (sound instanceof SampleSound || sound instanceof ChopSound) voices += sound.sounding;
       }
       if (voices !== this.lastVoices) {
         this.lastVoices = voices;

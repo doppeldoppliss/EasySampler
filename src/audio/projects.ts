@@ -114,6 +114,9 @@ export function remapMaterials(data: unknown, map: ReadonlyMap<string, string>):
   if (Array.isArray(copy.tracks)) {
     for (const t of copy.tracks as Record<string, unknown>[]) {
       t.instrument = moved(t.instrument);
+      // (音階セット: the cut of each note name.)
+      const chop = t.chop as { slots?: unknown[] } | undefined;
+      if (Array.isArray(chop?.slots)) chop.slots = chop.slots.map(moved);
       if (Array.isArray(t.pads)) for (const p of t.pads as Record<string, unknown>[]) p.instrument = moved(p.instrument);
     }
   }

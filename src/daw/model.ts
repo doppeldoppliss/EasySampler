@@ -6,6 +6,7 @@ import { sanitizeFx } from "../export/settings";
 import { emptyKit, sanitizeKit, type Kit } from "./kit";
 import { DEFAULT_FX, type FxSettings } from "../instrument/types";
 import { DEFAULT_SYNTH, isSynthPreset, type SynthPreset } from "../song/backing";
+import { CHOP_NAMES } from "../song/chop";
 import type { Role } from "./roles";
 
 const ROLES: readonly Role[] = ["drum", "audio", "bass", "lead", "chords", "backing", "harmony"];
@@ -38,8 +39,10 @@ export interface Track {
    * "audio": recordings placed on the timeline, each note a clip (`Note.clip`) on one row.
    */
   kind: "melodic" | "drum" | "audio";
-  /** The cut it plays: "materialId/cutId" (design.md 13.1, a track = one cut), BACKING (簡易シンセ), or null when none is chosen. An audio track: the material a new clip plays. */
+  /** The cut it plays: "materialId/cutId" (design.md 13.1, a track = one cut), BACKING (簡易シンセ), CHOP (音階セット: `chop`), or null when none is chosen. An audio track: the material a new clip plays. */
   instrument: string | null;
+  /** 音階セット (instrument CHOP; design.md 71): the cut each note name plays. */
+  chop: ChopSet;
   notes: Note[];
   /** The track's effects (design.md 13.1: effects are the song side's, not the cut's). */
   fx: FxSettings;
@@ -226,6 +229,38 @@ export function setTimeSig(project: Project, num: number, den: number): void {
 /** A track that plays the plain backing synth (簡易シンセ) instead of a cut: what a MIDI file's parts start on. */
 export const BACKING = "backing";
 
+/** A track that plays a cut per note name (音階セット, design.md 71) instead of one cut: its `chop` says which. */
+export const CHOP = "chop";
+
+/**
+ * 音階セット (design.md 71): a cut for each note name — a C (in any octave) plays the cut put on C, a D the one put
+ * on D — so a melody is sung by switching between recordings (a vocal chop).
+ */
+export interface ChopSet {
+  /** The cut ("materialId/cutId") of each name, C = 0 … B = 11; null: none of its own. */
+  slots: (string | null)[];
+  /** A name without a cut plays the nearest name's, moved to it; off: it plays nothing. */
+  fill: boolean;
+}
+
+export const emptyChop = (): ChopSet => ({ slots: new Array(CHOP_NAMES).fill(null), fill: true });
+
+export function sanitizeChop(raw: unknown): ChopSet {
+  const c = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const slots = Array.isArray(c.slots) ? c.slots : [];
+  return { slots: Array.from({ length: CHOP_NAMES }, (_, i) => (typeof slots[i] === "string" && (slots[i] as string).includes("/") ? (slots[i] as string) : null)), fill: c.fill !== false };
+}
+
+/** Whether a track plays one cut of a material (not the plain synth, not a set, not nothing). */
+export const playsCut = (t: Pick<Track, "kind" | "instrument">): boolean => t.kind === "melodic" && !!t.instrument && t.instrument !== BACKING && t.instrument !== CHOP;
+
+/** The cuts a track plays: its one cut, or a set's (each once). */
+export function cutsOf(t: Pick<Track, "kind" | "instrument" | "chop">): string[] {
+  if (t.kind !== "melodic") return [];
+  if (t.instrument === CHOP) return [...new Set(t.chop.slots.filter((id): id is string => id !== null))];
+  return playsCut(t) ? [t.instrument!] : [];
+}
+
 /**
  * 長い音にビブラート (design.md 54): on a track playing a cut, notes at least `minBeats` long shake, coming in and
  * growing as a singer's do (engine.ts, longVibratoDelay / Ramp). The depth's choices (cents, to either side) and the
@@ -397,7 +432,7 @@ export function longVibratoOf(t: Pick<Track, "vibrato">, bpm: number): { minSec:
 }
 
 export function newTrack(name: string, instrument: string | null = null): Track {
-  return { id: newTrackId(), name, kind: "melodic", instrument, notes: [], fx: structuredClone(DEFAULT_FX), gain: 1, pan: 0, mute: false, solo: false, glide: 0, synth: DEFAULT_SYNTH, role: null, main: false, emphasis: false, vibrato: { ...DEFAULT_TRACK_VIBRATO }, bends: { ...DEFAULT_TRACK_BENDS }, harmony: structuredClone(DEFAULT_HARMONY), noteLength: 1, noteVelocity: DEFAULT_VELOCITY, volumeAuto: [], panAuto: [] };
+  return { id: newTrackId(), name, kind: "melodic", instrument, chop: emptyChop(), notes: [], fx: structuredClone(DEFAULT_FX), gain: 1, pan: 0, mute: false, solo: false, glide: 0, synth: DEFAULT_SYNTH, role: null, main: false, emphasis: false, vibrato: { ...DEFAULT_TRACK_VIBRATO }, bends: { ...DEFAULT_TRACK_BENDS }, harmony: structuredClone(DEFAULT_HARMONY), noteLength: 1, noteVelocity: DEFAULT_VELOCITY, volumeAuto: [], panAuto: [] };
 }
 
 /** An audio track: clips of materials on the timeline (a new clip plays `material`). */
@@ -815,7 +850,8 @@ export function sanitizeProject(raw: unknown): Project {
           id: typeof tr.id === "string" && tr.id ? tr.id : newTrackId(),
           name: typeof tr.name === "string" && tr.name ? tr.name : `トラック ${i + 1}`,
           kind: tr.kind === "drum" ? ("drum" as const) : tr.kind === "audio" ? ("audio" as const) : ("melodic" as const),
-          instrument: typeof tr.instrument === "string" && (tr.instrument.includes("/") || tr.instrument === BACKING || tr.kind === "audio") ? tr.instrument : null,
+          instrument: typeof tr.instrument === "string" && (tr.instrument.includes("/") || tr.instrument === BACKING || tr.instrument === CHOP || tr.kind === "audio") ? tr.instrument : null,
+          chop: sanitizeChop(tr.chop),
           notes: sortNotes(notes),
           fx: sanitizeFx(tr.fx),
           gain: num(tr.gain, 1, 0, MAX_TRACK_GAIN),

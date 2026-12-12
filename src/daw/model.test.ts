@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { emptyProject, estimateKey, fromSongNotes, harmonizePitch, withHarmony, sanitizeProject, setTimeSig, shifted, snap, snapDown, songEnd, toSeqNotes, type Note } from "./model";
+import { BACKING, CHOP, cutsOf, playsCut, emptyProject, estimateKey, fromSongNotes, harmonizePitch, withHarmony, sanitizeProject, setTimeSig, shifted, snap, snapDown, songEnd, toSeqNotes, type Note } from "./model";
 
 const note = (start: number, length: number, pitch: number): Note => ({ id: 0, start, length, pitch, velocity: 0.8 });
 
@@ -127,5 +127,25 @@ describe("ハモリ: no pitch twice", () => {
     const out = withHarmony(chord, { on: true, key: 0, minor: false, voices: [2], level: 0.8 });
     // C→E (written already), E→G (written), G→B (new): only B is added.
     expect(out.map((n) => n.pitch).sort((a, b) => a - b)).toEqual([60, 64, 67, 71]);
+  });
+});
+
+describe("音階セット (design.md 71)", () => {
+  it("a saved set comes back as it was; a missing or odd one is empty, filling from the nearest name", () => {
+    const slots = [null, "m1/c2", null, null, "m2/c1", null, null, null, null, null, null, "m1/c2"];
+    const p = sanitizeProject({ tracks: [{ instrument: CHOP, chop: { slots, fill: false } }, { instrument: "m1/c1" }, { instrument: CHOP, chop: { slots: ["x", 3, "m1/c1"] } }] });
+    expect(p.tracks[0].instrument).toBe(CHOP);
+    expect(p.tracks[0].chop).toEqual({ slots, fill: false });
+    expect(p.tracks[1].chop).toEqual({ slots: new Array(12).fill(null), fill: true });
+    expect(p.tracks[2].chop.slots).toEqual([null, null, "m1/c1", ...new Array(9).fill(null)]);
+    expect(p.tracks[2].chop.fill).toBe(true);
+  });
+
+  it("the cuts a track plays: its one cut, or its set's (each once); none on the plain synth or a drum track", () => {
+    const p = sanitizeProject({
+      tracks: [{ instrument: CHOP, chop: { slots: [null, "m1/c2", null, null, "m2/c1", null, null, null, null, null, null, "m1/c2"] } }, { instrument: "m1/c1" }, { instrument: BACKING }, { kind: "drum" }, {}],
+    });
+    expect(p.tracks.map(cutsOf)).toEqual([["m1/c2", "m2/c1"], ["m1/c1"], [], [], []]);
+    expect(p.tracks.map(playsCut)).toEqual([false, true, false, false, false]);
   });
 });

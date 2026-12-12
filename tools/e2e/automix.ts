@@ -88,7 +88,7 @@ try {
       return {
         said: r.info.textContent as string,
         seconds: (performance.now() - t0) / 1000,
-        tracks: p.tracks.map((t: any) => ({ name: t.name, db: 20 * Math.log10(t.gain), pan: t.pan, eq: t.fx.eq.on ? `${t.fx.eq.lowCutHz}/${t.fx.eq.midDb}@${Math.round(t.fx.eq.midHz)}` : "off", duck: t.fx.duck.on ? t.fx.duck.depthDb : 0, room: t.fx.reverb.on ? t.fx.reverb.mix : 0, attack: t.fx.transient.on ? t.fx.transient.attackDb : 0 })),
+        tracks: p.tracks.map((t: any) => ({ thick: t.fx.clip.on && t.fx.clip.auto ? t.fx.clip.thresholdDb : null, name: t.name, db: 20 * Math.log10(t.gain), pan: t.pan, eq: t.fx.eq.on ? `${t.fx.eq.lowCutHz}/${t.fx.eq.midDb}@${Math.round(t.fx.eq.midHz)}` : "off", duck: t.fx.duck.on ? t.fx.duck.depthDb : 0, room: t.fx.reverb.on ? t.fx.reverb.mix : 0, attack: t.fx.transient.on ? t.fx.transient.attackDb : 0 })),
         kit: p.kit.slots.map((k: any) => `${k.key} ×${k.gain}${k.fx?.transient.on ? ` attack +${k.fx.transient.attackDb}${k.fx.transient.auto ? " (auto)" : ""}` : ""}`).join(", "),
         master: { eq: `${p.masterFx.eq.lowDb}@${p.masterFx.eq.lowHz}/${p.masterFx.eq.midDb}@${Math.round(p.masterFx.eq.midHz)}/${p.masterFx.eq.highDb}`, width: p.masterFx.width.on ? p.masterFx.width.side : 1, clip: p.masterFx.clip.on ? p.masterFx.clip.thresholdDb : null },
       };
@@ -116,6 +116,12 @@ try {
   if (drumTrack.attack !== 0) fail(`the attack on the whole drum track was left on: +${drumTrack.attack} dB`);
   if (/入れました/.test(punch) && !/36 ×[\d.]+ attack \+\d \(auto\)/.test(once.kit)) fail(`the kick's attack is not on the kick's own hit: ${once.kit}`);
   console.log(`✓ the kit: ${once.kit}`);
+  // 厚み (design.md 81): the step ran, on the parts of notes only — never on the drum track.
+  const thick = step("厚み");
+  if (!thick) fail("the 厚み step said nothing");
+  const rounded = (once.tracks as { name: string; thick: number | null }[]).filter((t) => t.thick !== null);
+  if (rounded.some((t) => t.name === "ドラム")) fail("the drum track's peaks were rounded");
+  console.log(`✓ 厚み: ${rounded.length ? rounded.map((t) => `${t.name} from ${t.thick} dBFS`).join(", ") : "no part stood far enough over its loudness"}`);
   const rows = await page.evaluate(() => {
     const d = [...document.querySelectorAll("details")].find((x) => /^診断の結果/.test(x.querySelector("summary")?.textContent ?? ""));
     return [...(d?.querySelectorAll("tr") ?? [])].slice(1).map((tr) => [...tr.children].map((c) => c.textContent ?? ""));
@@ -135,11 +141,11 @@ try {
   // Again: nothing moves.
   const twice = await run();
   const moved: string[] = [];
-  type Row = { name: string; db: number; pan: number; eq: string; duck: number; room: number; attack: number };
+  type Row = { name: string; db: number; pan: number; eq: string; duck: number; room: number; attack: number; thick: number | null };
   (once.tracks as Row[]).forEach((a, i) => {
     const b = (twice.tracks as Row[])[i];
     if (Math.abs(a.db - b.db) > 0.05) moved.push(`${a.name} volume ${a.db.toFixed(2)} → ${b.db.toFixed(2)} dB`);
-    for (const k of ["pan", "eq", "duck", "room", "attack"] as const) if (a[k] !== b[k]) moved.push(`${a.name} ${k} ${a[k]} → ${b[k]}`);
+    for (const k of ["pan", "eq", "duck", "room", "attack", "thick"] as const) if (a[k] !== b[k]) moved.push(`${a.name} ${k} ${a[k]} → ${b[k]}`);
   });
   if (once.kit !== twice.kit) moved.push(`kit ${once.kit} → ${twice.kit}`);
   if (once.master.eq !== twice.master.eq) moved.push(`master EQ ${once.master.eq} → ${twice.master.eq}`);

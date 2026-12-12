@@ -305,6 +305,8 @@ export class RollPanel {
   /** 音量を合わせる / トラックの EQ (自動): the page renders and measures, then calls applyGains / applyTrackFx. */
   onAutoLevels: () => void = () => {};
   onAutoEq: () => void = () => {};
+  /** 厚みを出す: the page measures each part's peaks, then sets the tracks' ピークを丸める (applyTrackFx). */
+  onThicken: () => void = () => {};
   /** まとめて自動ミックス / ミックスを診断する: the page runs them (they render). */
   onAutoMixAll: () => void = () => {};
   onDiagnose: () => void = () => {};
@@ -644,6 +646,12 @@ export class RollPanel {
     el("option", { value: "3", textContent: "和音・伴奏: 強め(+3 dB)" }),
     el("option", { value: "6", textContent: "和音・伴奏: かなり強め(+6 dB)" }),
   ]);
+  /** 厚み: how far 厚みを出す rounds the parts' peaks (design.md 81). */
+  private readonly thickSelect = el("select", { ariaLabel: "厚み", title: "「厚みを出す」(「まとめて自動ミックス」の中でも行います)が、音源や簡易シンセで鳴らすパートのピークをどこまで丸めるか。控えめ: ピークと聞こえの大きさの差が 13 dB 以上のトラックを 12 dB まで(いちばん高いピークの 6 dB 下まで)。強め: 11 dB 以上のトラックを 10 dB まで(8 dB 下まで)。丸めるほど音は詰まって太くなりますが、歪みも増えます。なし: 丸めません(前に自動で入れた丸めは外します)" }, [
+    el("option", { value: "off", textContent: "厚み: なし" }),
+    el("option", { value: "light", textContent: "厚み: 控えめ" }),
+    el("option", { value: "strong", textContent: "厚み: 強め" }),
+  ]);
   /** 自分で入れた FX も整える: the automatic mixing reaches the effects set by hand too (design.md 37). */
   private readonly tidyOwnBox = el("input", { type: "checkbox", ariaLabel: "自分で入れた FX も整える" });
 
@@ -979,7 +987,7 @@ export class RollPanel {
       el("div", { className: "automix-box" }, [
         el("div", { className: "row tight" }, [
           el("span", { className: "control-label", textContent: "自動ミックス" }),
-          button("まとめて自動ミックス", "small primary", () => this.onAutoMixAll(), "トラック名(名前のないものだけ)→ パン(真ん中のままのトラックだけ)→ トラックの EQ → キックに合わせて沈める → 残響 → 音量 → マスター EQ → 広がり → 密度を上げる を、この順で続けて行い、最後に診断を出します(「自分で入れた FX も整える」がオンなら、マスターのコンプも外します。場面の強弱は入りません)。下の設定を使います。それぞれ「元に戻す」で 1 段ずつ戻せます"),
+          button("まとめて自動ミックス", "small primary", () => this.onAutoMixAll(), "トラック名(名前のないものだけ)→ パン(真ん中のままのトラックだけ)→ トラックの EQ → キックに合わせて沈める → 残響 → 厚み → 音量 → マスター EQ → 広がり → 密度を上げる を、この順で続けて行い、最後に診断を出します(「自分で入れた FX も整える」がオンなら、マスターのコンプも外します。場面の強弱は入りません)。下の設定を使います。それぞれ「元に戻す」で 1 段ずつ戻せます"),
           button("ミックスを診断する", "small", () => this.onDiagnose(), "トラックを 1 本ずつと曲全体を書き出して、聞こえの大きさ・ピーク・気になる点を一覧にします(設定は変えません)"),
           button("密度を上げる", "small", () => this.onDensify(), "市販の曲に比べて音が薄い・ピークばかり高いときに。曲を書き出して測り、飛び出したピーク(ドラムの頭など)だけを丸める高さを決めて、マスターの「ピークを丸める」に入れます(ピークと聞こえの大きさの差を 12 dB まで、最大でもいちばん高いピークの 5 dB 下から)。再生でも書き出しでも効きます。音量や EQ を大きく変えたら押し直してください。元に戻すで戻せます。「まとめて自動ミックス」には入っていません"),
           button("場面の強弱を付ける", "small", () => this.autoDynamics(), "曲全体の音量が一定に聞こえるときに。小節ごとに、鳴っているトラックの数・長さ・強さから厚みを測って場面に分け、薄い場面(鳴っているトラックが少ない所)を最大 3 dB 下げる「マスター音量の線」を引きます。厚い場面の頭には 1 拍前から戻ります。今あるマスター音量の線は置き換えます(元に戻すで戻せます)。「まとめて自動ミックス」には入っていません"),
@@ -988,6 +996,7 @@ export class RollPanel {
           el("label", { className: "inline fine", title: "マスター EQ で寄せる音域の形。標準 / 電子音・ボカロ系は低音と高音が多め / 生楽器系はなだらか" }, ["音域の目安 ", this.balanceSelect]),
           el("label", { className: "inline fine" }, [this.bassLevelSelect]),
           el("label", { className: "inline fine" }, [this.chordsLevelSelect]),
+          el("label", { className: "inline fine" }, [this.thickSelect]),
           el("label", { className: "inline fine", title: "オンにすると、自分で入れた FX も整えます: リバーブは量を役割の目安に(響きの質はそのまま。ベース・ドラム・速いパートは外す)、サイドチェーンは自動の目安に、EQ はつまみを残してローカットを足す(ベースは低い音を削らない位置に)、ベースのコーラス・ステレオ幅・オートパン・ディレイ・リバーブは外す、ディレイは 30% まで。コンプ・サチュレーションなど音色の FX は触りません" }, [this.tidyOwnBox, " 自分で入れた FX も整える"]),
         ]),
         el("details", { className: "automix-steps" }, [
@@ -998,6 +1007,7 @@ export class RollPanel {
             button("トラックの EQ", "small", () => this.onAutoEq(), "メロディ・和音・伴奏・ハモリのトラックに、低い音符の少し下からのローカットと、メロディとぶつかる帯を 2〜3 dB 削る EQ を入れます(EQ を自分で入れたトラックはそのまま)"),
             button("キックに合わせて沈める", "small", () => this.autoDuck(), "ベース(−3 dB、16 分音符で戻る)と、1 拍以上伸ばす音が中心の和音・伴奏・ハモリ(−2 dB)に、ドラムトラックのキック(35・36 番)で沈むサイドチェーンを入れます(サイドチェーンを自分で入れたトラックはそのまま)"),
             button("残響を付ける", "small", () => this.autoRooms(), "メロディは少し(6%)、和音・伴奏・ハモリはやや多め(11〜14%)に、テンポに合った長さのリバーブを入れます。ベース・ドラム・原曲と、16 分音符以下の短い音が中心の速いパートにはなし(リバーブを自分で入れたトラックはそのまま)"),
+            button("厚みを出す", "small", () => this.onThicken(), "ピークばかり高くて細く聞こえるパートに。音源や簡易シンセで鳴らすトラックを 1 本ずつ書き出して測り、ピークと聞こえの大きさの差が大きいトラックに「ピークを丸める」を入れます(どこまで丸めるかは上の「厚み」: 控えめは 13 dB 以上を 12 dB まで、強めは 11 dB 以上を 10 dB まで)。音量の動きは変えず、飛び出したピークだけを丸めます。ドラムと長い録音のトラック、自分でコンプ・リミッター・ピークを丸めるを入れたトラックはそのまま"),
             button("音量を合わせる", "small", () => this.onAutoLevels(), "トラックを 1 本ずつ書き出して聞こえの大きさ(LUFS)を測り、役割ごとの目安(原曲・伴奏かメロディを基準に、ベース ±0(上の「ベースの強さ」を足す)・ドラム −1・和音 −5・伴奏 −6・ハモリ −8 dB。同じ役割が複数なら分け合う)に音量を合わせます"),
             button("広がりを寄せる", "small", () => this.onAutoWidth(), "曲を書き出して中高域(400 Hz より上)の左右の広がりを測り、狭ければマスターの「ステレオ幅」で目安(横の成分 −6.5 dB)へ寄せます(最大 180%、400 Hz から上だけ。低音は真ん中のまま。曲全体の左右の相関が 0.75 を下回るほどには広げません)。もともとある広がりを持ち上げるだけなので、ほぼモノラルの曲には効きません(パンを広げてください)。元に戻すで戻せます"),
             button("参照曲を開く", "small", () => this.referenceInput.click(), "手本にしたい仕上がった曲(WAV・MP3 など)を開くと、その曲の音域の形を「音域の目安」に選べるようになります(この端末の中で測るだけで、どこにも送りません。形だけを覚え、音は保存しません)。編成が大きく違う曲だと、こちらにない帯域を持ち上げようとするので、近い曲を選んでください"),
@@ -1097,6 +1107,12 @@ export class RollPanel {
       this.info.textContent = this.roomShared.checked
         ? "共通のリバーブにしました。各トラックのリバーブは、ここへ送る量(混ぜる量)として効きます。"
         : "トラックごとのリバーブに戻しました(各トラックの広さ・こもり・プリディレイが使われます)。";
+    });
+    this.thickSelect.addEventListener("change", () => {
+      this.project.thick = this.thickSelect.value === "off" || this.thickSelect.value === "strong" ? this.thickSelect.value : "light";
+      this.scheduleSave();
+      this.commit();
+      this.info.textContent = "厚みを変えました。「厚みを出す」(または「まとめて自動ミックス」)を押すと反映されます。";
     });
     this.chordsLevelSelect.addEventListener("change", () => {
       this.project.chordsLevelDb = Number(this.chordsLevelSelect.value) || 0;
@@ -2784,6 +2800,7 @@ export class RollPanel {
       const autos = [
         ...(["eq", "duck", "reverb"] as const).filter((k) => t.fx[k].on && madeByAuto(t.fx, k, this.project.bpm)).map((k) => ({ eq: "EQ", duck: "沈め", reverb: "残響" })[k]),
         ...(t.fx.transient.on && t.fx.transient.auto ? ["立ち上がり"] : []),
+        ...(t.fx.clip.on && t.fx.clip.auto ? ["厚み"] : []),
       ];
       // 強調: a little over the others of its part when the volumes are matched.
       const emphasis = el("input", { type: "checkbox", checked: t.emphasis });
@@ -3484,7 +3501,7 @@ export class RollPanel {
     const fx = structuredClone(t.fx);
     change(fx);
     // (An effect the automatic mixing put in, once changed by hand, is the user's: it leaves it be from then on.)
-    for (const k of ["eq", "duck", "reverb", "transient"] as const) {
+    for (const k of ["eq", "duck", "reverb", "transient", "clip"] as const) {
       const { auto: _was, ...before } = t.fx[k];
       const { auto: _now, ...after } = fx[k];
       if (fx[k].auto && JSON.stringify(before) !== JSON.stringify(after)) delete fx[k].auto;
@@ -4060,6 +4077,7 @@ export class RollPanel {
     this.loopButton.classList.toggle("on", loop.on);
     this.bassLevelSelect.value = String(this.project.bassLevelDb);
     this.chordsLevelSelect.value = String(this.project.chordsLevelDb);
+    this.thickSelect.value = this.project.thick;
     this.drawSeekLoop();
     // (Bars shown as numbers: a range off the bar lines shows its fraction.)
     const bars = (beats: number) => String(+(beats / this.project.beatsPerBar).toFixed(2));

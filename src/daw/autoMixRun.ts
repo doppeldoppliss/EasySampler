@@ -7,10 +7,11 @@ import { DEFAULT_FX, type FxSettings } from "../instrument/types";
 import { fitBalance, nearestStyle, type BalanceChoice } from "../fx/balance";
 import type { AutoPoint } from "../song/player";
 import type { RollPanel } from "../ui/rollPanel";
-import { balanceGains, EMPHASIS_DB, cleanEq, lowCutFor, madeByAuto, maskingDip, PUNCH_DB, PUNCH_STEPS, punchAttack, withoutEq } from "./autoMix";
+import { balanceGains, EMPHASIS_DB, cleanEq, lowCutFor, madeByAuto, maskingDip, PUNCH_DB, PUNCH_STEPS, punchAttack, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutAutoClip } from "./autoMix";
 import { KICK_KEYS } from "../song/player";
 import { BACKING, MAX_TRACK_GAIN, roomOf, tempoMapSec, withHarmony, type Tempo } from "./model";
 import { renderOff, type RenderMeasure } from "./renderClient";
+import type { MeasureAsk } from "./measureSong";
 import { audibility } from "../audio/ear";
 import { buriedPoints, heardCell } from "./buried";
 import { drumKeysText } from "./drumGuess";
@@ -297,22 +298,22 @@ export function installAutoMix(deps: AutoMixDeps): void {
   rollPanel.onBalanceKit = balanceKit;
 
   /** One track as the song plays it (its effects, its volume; no master), offline: what the automatic mixing measures. */
-  async function renderTrackAlone(project: Snapshot, id: string, say: (share: number) => void, ear = false): Promise<RenderMeasure> {
-    return renderOff({ sampleRate: deps.sampleRate(), bpm: project.bpm, tracks: songTracks(project, id, null), masterFx: null, room: roomOf(project), tempoMap: tempoMapSec(project), raw: true }, "measure", say, { ear });
+  async function renderTrackAlone(project: Snapshot, id: string, say: (share: number) => void, ask: MeasureAsk = {}): Promise<RenderMeasure> {
+    return renderOff({ sampleRate: deps.sampleRate(), bpm: project.bpm, tracks: songTracks(project, id, null), masterFx: null, room: roomOf(project), tempoMap: tempoMapSec(project), raw: true }, "measure", say, ask);
   }
 
   /**
    * These tracks each measured alone, side by side (the render workers share them out): `says` is the line shown
-   * with how many are done; `ear` adds the excitation in both ears (the 埋もれ diagnosis).
+   * with how many are done; `ask`: what else to work out (the excitation in both ears for the 埋もれ diagnosis; a rounding).
    */
-  async function measureTracks(project: Snapshot, indices: readonly number[], says: string, ear = false): Promise<Map<number, RenderMeasure>> {
+  async function measureTracks(project: Snapshot, indices: readonly number[], says: string, ask: MeasureAsk = {}): Promise<Map<number, RenderMeasure>> {
     const out = new Map<number, RenderMeasure>();
     let done = 0;
     const show = () => (rollPanel.info.textContent = `${says}… ${done} / ${indices.length} 本`);
     show();
     await Promise.all(
       indices.map(async (i) => {
-        out.set(i, await renderTrackAlone(project, project.tracks[i].id, () => {}, ear));
+        out.set(i, await renderTrackAlone(project, project.tracks[i].id, () => {}, ask));
         done++;
         show();
       }),
@@ -325,6 +326,66 @@ export function installAutoMix(deps: AutoMixDeps): void {
     const soloing = project.tracks.some((t) => t.solo);
     return project.tracks.flatMap((t, i) => (t.notes.length && !t.mute && (!soloing || t.solo) ? [i] : []));
   }
+
+  /**
+   * 厚みを出す (design.md 81): each part of notes measured alone at its rounding (bareForClip), and the track's
+   * ピークを丸める set where its peak comes down to the aim of the song's 厚み setting — the peaks rounded, the
+   * level's movement left as it is. One step to undo. (厚み: なし — the roundings it put in before come out.)
+   */
+  async function thicken(): Promise<void> {
+    if (lock.busy) return;
+    const project = rollPanel.snapshot();
+    const heard = heardTracks(project);
+    const can = heard.filter((i) => thickenable(project.tracks[i].kind, project.tracks[i].fx) === "yes");
+    if (project.thick === "off") {
+      const had = project.tracks.filter((t) => t.fx.clip.on && t.fx.clip.auto).length;
+      rollPanel.applyTrackFx(
+        project.tracks.map((t) => (t.fx.clip.on && t.fx.clip.auto ? { ...structuredClone(t.fx), clip: { on: false, thresholdDb: t.fx.clip.thresholdDb } } : null)),
+        `「厚み」が「なし」なので、トラックのピークは丸めていません${had ? `(前に自動で入れた丸めを ${had} 本から外しました)` : ""}。`,
+      );
+      return;
+    }
+    const aim = THICK[project.thick];
+    const own = heard.filter((i) => thickenable(project.tracks[i].kind, project.tracks[i].fx) === "own").length;
+    const ownSaid = own ? `自分でコンプ・リミッター・ピークを丸めるを入れてあるトラック ${own} 本はそのままにしました。` : "";
+    if (!can.length) {
+      rollPanel.info.textContent = `厚みを出すトラック(音源や簡易シンセで鳴らすパートで、音符があり、ミュートしていないもの)がありませんでした。${ownSaid}`;
+      return;
+    }
+    lock.busy = true;
+    try {
+      const shared = roomOf(project) !== null;
+      const bare = { ...project, tracks: project.tracks.map((t, i) => (can.includes(i) ? bareForClip(t, shared) : t)) };
+      const measured = await measureTracks(bare, can, "ピークの出方を測っています", { rounding: { targetPlr: aim.plr, maxUnderPeakDb: aim.maxDb } });
+      const f = (x: number) => x.toFixed(1);
+      const done: string[] = [];
+      let near = 0;
+      let removed = 0;
+      const fxs = project.tracks.map((t, i) => {
+        if (!can.includes(i)) return null;
+        const clip = thickClip(measured.get(i)!.rounding, aim.plr);
+        if (!clip) {
+          near++;
+          if (!t.fx.clip.on) return null;
+          removed++;
+          return { ...structuredClone(t.fx), clip: { on: false, thresholdDb: t.fx.clip.thresholdDb } };
+        }
+        const r = measured.get(i)!.rounding!;
+        done.push(`「${t.name}」${f(r.beforePlr)} → ${f(r.afterPlr)} dB`);
+        return t.fx.clip.on && t.fx.clip.thresholdDb === clip.thresholdDb ? null : { ...structuredClone(t.fx), clip };
+      });
+      const rest = `${near ? `差が ${aim.plr + THICK_OVER_DB} dB 未満のトラック ${near} 本には入れていません${removed ? `(前に自動で入れた丸めを ${removed} 本から外しました)` : ""}。` : ""}${ownSaid}`;
+      rollPanel.applyTrackFx(
+        fxs,
+        done.length
+          ? `トラックの「ピークを丸める」を入れました(ピークと聞こえの大きさの差。目安 ${aim.plr} dB、いちばん高いピークの ${aim.maxDb} dB 下まで): ${done.join("、")}。${rest}音量の動きは変えず、飛び出したピークだけを丸めます。再生して、歪んで聞こえたら「厚み」を控えめ・なしにしてください。「元に戻す」で戻せます。`
+          : `ピークと聞こえの大きさの差が大きいトラックはありませんでした。${rest}`,
+      );
+    } finally {
+      lock.busy = false;
+    }
+  }
+  rollPanel.onThicken = () => void thicken();
 
   /** 音量を合わせる (design.md 36): each heard track measured alone (LUFS), then brought to its part's level. */
   async function autoLevels(): Promise<void> {
@@ -407,7 +468,8 @@ export function installAutoMix(deps: AutoMixDeps): void {
       const dipped = work.filter((i) => roles[i] !== "lead");
       // (All measured side by side first: the leads, and the tracks that may be dipped under them.)
       // (Without the EQ this step set before — it sets it again from what it measures: the same from run to run.)
-      const flat = { ...project, tracks: withoutEq(project.tracks, work) };
+      // (Nor with the rounding 厚みを出す put in after it: that is set again from the sound this EQ leaves.)
+      const flat = { ...project, tracks: withoutAutoClip(withoutEq(project.tracks, work)) };
       const measured = dipped.length ? await measureTracks(flat, [...leads, ...dipped], "周波数の分布を測っています") : new Map<number, RenderMeasure>();
       const measure = async (i: number, _k: number, _n: number) => measured.get(i)?.bands ?? null;
       const total = dipped.length ? dipped.length + leads.length : 0;
@@ -493,6 +555,9 @@ export function installAutoMix(deps: AutoMixDeps): void {
       // (A compressor on the master widens the gap between the peak and the loudness that 密度を上げる narrows.)
       if (rollPanel.masterCompressorOff()) said.push("マスターのコンプ: 自分で入れていたマスターのコンプを外しました(ドラムの頭を通してほかを下げ、ピークと聞こえの大きさの差を広げるため。密度は最後の「密度を上げる」で詰めます)。");
     }
+    // (After the EQ, which changes the peaks it rounds; before the volumes, which then measure the part as it sounds.)
+    await thicken();
+    note("厚み");
     await autoLevels();
     note("音量");
     await balanceMaster(rollPanel.balanceStyle());
@@ -535,7 +600,7 @@ export function installAutoMix(deps: AutoMixDeps): void {
         undefined,
         { punch: true },
       );
-      const measured = await measureTracks(project, [...heard], "診断しています", true);
+      const measured = await measureTracks(project, [...heard], "診断しています", { ear: true });
       rollPanel.info.textContent = "診断しています…(曲全体)";
       const whole = await wholeJob;
       // How much of each is heard among the others (the ear model; the whole at its own loudness).

@@ -167,6 +167,56 @@ export function withoutEq<T extends { fx: FxSettings }>(tracks: readonly T[], in
   return tracks.map((t, i) => (indices.includes(i) && t.fx.eq.on ? { ...t, fx: { ...t.fx, eq: { ...t.fx.eq, on: false } } } : t));
 }
 
+// ------------------------------------------------------------ 厚みを出す (design.md 81)
+
+/**
+ * 厚みを出す: a part whose peak stands THICK_OVER_DB or more over the aim (`plr`: its peak over its loudness, dB)
+ * gets the track's ピークを丸める where the peak comes down to the aim, no further than `maxDb` under its highest
+ * peak. 控えめ aims where the master's 密度を上げる does; 強め near where the user had brought parts by hand
+ * (compressor, saturation, limiter: 9 to 11 dB, the bare voice parts standing 12 to 16). Which of them — or none —
+ * is the song's own setting (`Project.thick`): on the song it was tried on neither moved the mix's loudness, peak
+ * or what is heard of each part, so it is a matter of the parts' colour, for the ear.
+ */
+export type Thick = "off" | "light" | "strong";
+export const THICK: Record<Exclude<Thick, "off">, { plr: number; maxDb: number }> = { light: { plr: 12, maxDb: 6 }, strong: { plr: 10, maxDb: 8 } };
+export const THICK_OVER_DB = 1;
+/** The lowest height a track's ピークを丸める takes (its range in the FX panel and in what is kept). */
+const CLIP_LOWEST_DB = -36;
+
+/**
+ * Whether 厚みを出す may set this track's rounding: a part of notes on a cut or the 簡易シンセ — not the drums (their
+ * first milliseconds are the punch キックの立ち上がり keeps, and the master rounds what stands out of the mix), not a
+ * long recording (it is a finished sound) — and one whose peaks are not already worked by hand (a compressor, a
+ * limiter, or a rounding of the user's own).
+ */
+export function thickenable(kind: "melodic" | "drum" | "audio", fx: FxSettings): "yes" | "kind" | "own" {
+  if (kind !== "melodic") return "kind";
+  return fx.compressor.on || fx.limiter.on || (fx.clip.on && !fx.clip.auto) ? "own" : "yes";
+}
+
+/**
+ * The track as 厚みを出す measures it: without the rounding itself, without what comes after it in the chain (the
+ * ducking, the limiter) and on the way to the mix (volume, pan and their lines; the shared room's send), so the
+ * height the measurement finds is the height at the rounding.
+ */
+export function bareForClip<T extends { fx: FxSettings; gain: number; pan: number; volumeAuto: unknown[]; panAuto: unknown[] }>(t: T, sharedRoom: boolean): T {
+  const fx = { ...t.fx, clip: { ...t.fx.clip, on: false }, duck: { ...t.fx.duck, on: false }, limiter: { ...t.fx.limiter, on: false } };
+  if (sharedRoom) fx.reverb = { ...fx.reverb, on: false };
+  return { ...t, gain: 1, pan: 0, volumeAuto: [], panAuto: [], fx };
+}
+
+/** The rounding 厚みを出す sets from what was measured (null: none — near enough already, or out of the effect's range). */
+export function thickClip(found: { thresholdDb: number; beforePlr: number; afterPlr: number } | null | undefined, plr: number): FxSettings["clip"] | null {
+  if (!found || found.beforePlr < plr + THICK_OVER_DB || !(found.afterPlr < found.beforePlr)) return null;
+  if (found.thresholdDb < CLIP_LOWEST_DB || found.thresholdDb > 0) return null;
+  return { on: true, auto: true, thresholdDb: found.thresholdDb };
+}
+
+/** The tracks without the rounding 厚みを出す put in: what the clean-up EQ measures (it comes before it and is set first). */
+export function withoutAutoClip<T extends { fx: FxSettings }>(tracks: readonly T[]): T[] {
+  return tracks.map((t) => (t.fx.clip.on && t.fx.clip.auto ? { ...t, fx: { ...t.fx, clip: { on: false, thresholdDb: t.fx.clip.thresholdDb } } } : t));
+}
+
 /**
  * The clean-up EQ: its low cut and the dip (when there is one), on an EQ otherwise flat — not on what the track's
  * switched-off EQ was left at (its shelves would come back on with it).

@@ -8,6 +8,7 @@ import { DEFAULT_FX, sanitizeAmpOver, sanitizeNoteFades, type AmpOver, type FxSe
 import { DEFAULT_SYNTH, isSynthPreset, type SynthPreset } from "../song/backing";
 import { CHOP_NAMES } from "../song/chop";
 import type { Role } from "./roles";
+import type { Thick } from "./autoMix";
 
 const ROLES: readonly Role[] = ["drum", "audio", "bass", "lead", "chords", "backing", "harmony"];
 import { PHRASE_END, PHRASE_START, type SeqNote } from "../song/parts";
@@ -518,6 +519,8 @@ export interface Project {
   bassLevelDb: number;
   /** 和音・伴奏の強さ: the same for the chords, the accompaniment and the harmonies (dB; 0, 3 or 6). */
   chordsLevelDb: number;
+  /** 厚み: how far 厚みを出す rounds the parts' peaks (autoMix.ts THICK; "off": not at all). */
+  thick: Thick;
   /** The drum kit the drum tracks and the kit view's keyboard play (design.md 13.2). */
   kit: Kit;
   /** Named places in the song (Aメロ, サビ…), sorted by beat. */
@@ -557,7 +560,7 @@ export function roomOf(project: Pick<Project, "room">): { size: number; damping:
 }
 
 export function emptyProject(): Project {
-  return { version: 1, bpm: 120, timeSig: { num: 4, den: 4 }, beatsPerBar: 4, tracks: [newTrack("トラック 1")], materials: [], editing: null, loop: { start: 0, end: 16, on: false }, tempos: [], masterFx: structuredClone(DEFAULT_FX), masterAuto: [], room: { ...DEFAULT_ROOM }, bassLevelDb: 0, chordsLevelDb: 0, kit: emptyKit(), markers: [] };
+  return { version: 1, bpm: 120, timeSig: { num: 4, den: 4 }, beatsPerBar: 4, tracks: [newTrack("トラック 1")], materials: [], editing: null, loop: { start: 0, end: 16, on: false }, tempos: [], masterFx: structuredClone(DEFAULT_FX), masterAuto: [], room: { ...DEFAULT_ROOM }, bassLevelDb: 0, chordsLevelDb: 0, thick: "light", kit: emptyKit(), markers: [] };
 }
 
 let nextId = 1;
@@ -937,6 +940,7 @@ export function sanitizeProject(raw: unknown): Project {
     })(),
     bassLevelDb: num(r.bassLevelDb, 0, 0, 12),
     chordsLevelDb: num(r.chordsLevelDb, 0, 0, 12),
+    thick: (r.thick === "off" || r.thick === "strong" ? r.thick : "light") as Thick,
     markers: Array.isArray(r.markers)
       ? r.markers
           .filter((q): q is Record<string, unknown> => !!q && typeof q === "object")

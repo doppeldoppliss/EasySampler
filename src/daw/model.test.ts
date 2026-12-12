@@ -209,3 +209,22 @@ describe("強弱の効き方・音の消え方 on the track (design.md 78)", () 
     expect(playOf(newTrack("a", "m/c"))).toEqual({ fades: null, stop: null, amp: null });
   });
 });
+
+describe("厚み (design.md 81)", () => {
+  it("a song kept before it takes 控えめ; the setting survives, and anything else is 控えめ", () => {
+    const base = JSON.parse(JSON.stringify(emptyProject()));
+    delete base.thick;
+    expect(sanitizeProject(base).thick).toBe("light");
+    expect(sanitizeProject({ ...base, thick: "off" }).thick).toBe("off");
+    expect(sanitizeProject({ ...base, thick: "strong" }).thick).toBe("strong");
+    expect(sanitizeProject({ ...base, thick: "loud" }).thick).toBe("light");
+  });
+
+  it("a track rounding keeps the mark that says the automatic mixing put it in", () => {
+    const base = JSON.parse(JSON.stringify(emptyProject()));
+    base.tracks[0].fx.clip = { on: true, auto: true, thresholdDb: -9 };
+    expect(sanitizeProject(base).tracks[0].fx.clip).toEqual({ on: true, auto: true, thresholdDb: -9 });
+    base.tracks[0].fx.clip = { on: true, thresholdDb: -9 };
+    expect(sanitizeProject(base).tracks[0].fx.clip).toEqual({ on: true, thresholdDb: -9 });
+  });
+});

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { widthFor } from "./autoMixRun";
-import { balanceGains, EMPHASIS_DB, cleanEq, kickDuck, madeByAuto, together, lowCutFor, maskingDip, octaveFit, roomFor, withoutEq } from "./autoMix";
+import { balanceGains, EMPHASIS_DB, cleanEq, kickDuck, madeByAuto, together, lowCutFor, maskingDip, octaveFit, roomFor, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutAutoClip } from "./autoMix";
 import { BAND_HZ } from "../fx/balance";
 import { DEFAULT_FX } from "../instrument/types";
 import type { Note } from "./model";
@@ -264,6 +264,56 @@ describe("the clean-up EQ measures without the EQ it set before (design.md 80)",
     expect(maskingDip(lead, dipped)!.hz).toBe(1000);
     // Measured flat, every run picks the same band.
     expect(maskingDip(lead, track)!.hz).toBe(315);
+  });
+});
+
+describe("厚みを出す (design.md 81)", () => {
+  const fx = (change: (f: typeof DEFAULT_FX) => void = () => {}) => {
+    const f = structuredClone(DEFAULT_FX);
+    change(f);
+    return f;
+  };
+
+  it("sets a part of notes; not the drums or a long recording, nor a track whose peaks are worked by hand", () => {
+    expect(thickenable("melodic", fx())).toBe("yes");
+    expect(thickenable("drum", fx())).toBe("kind");
+    expect(thickenable("audio", fx())).toBe("kind");
+    expect(thickenable("melodic", fx((f) => (f.compressor.on = true)))).toBe("own");
+    expect(thickenable("melodic", fx((f) => (f.limiter.on = true)))).toBe("own");
+    expect(thickenable("melodic", fx((f) => (f.clip.on = true)))).toBe("own");
+    // Its own rounding from last time is set again; a saturation is a colour, not a hold on the peaks.
+    expect(thickenable("melodic", fx((f) => (f.clip = { on: true, auto: true, thresholdDb: -9 })))).toBe("yes");
+    expect(thickenable("melodic", fx((f) => (f.saturation.on = true)))).toBe("yes");
+  });
+
+  it("measures the track at its rounding: nothing after it in the chain or on the way to the mix", () => {
+    const t = { name: "a", gain: 0.2, pan: -0.5, volumeAuto: [{ beat: 0, value: 0.5 }], panAuto: [{ beat: 0, value: 1 }], fx: fx((f) => { f.clip = { on: true, auto: true, thresholdDb: -9 }; f.duck.on = true; f.reverb.on = true; f.eq.on = true; }) };
+    const bare = bareForClip(t, true);
+    expect([bare.gain, bare.pan, bare.volumeAuto, bare.panAuto]).toEqual([1, 0, [], []]);
+    expect([bare.fx.clip.on, bare.fx.duck.on, bare.fx.limiter.on, bare.fx.reverb.on]).toEqual([false, false, false, false]);
+    expect(bare.fx.eq.on).toBe(true); // what comes before the rounding stays
+    expect(bareForClip(t, false).fx.reverb.on).toBe(true); // a room of its own is in the chain before the rounding
+    expect([t.gain, t.fx.clip.on, t.fx.duck.on]).toEqual([0.2, true, true]);
+  });
+
+  it("rounds only a part whose peak stands clearly over the aim, and only within the effect's range", () => {
+    const { plr } = THICK.light;
+    expect(thickClip({ thresholdDb: -8.5, beforePlr: 15.5, afterPlr: 12.3 }, plr)).toEqual({ on: true, auto: true, thresholdDb: -8.5 });
+    expect(thickClip({ thresholdDb: -3, beforePlr: plr + THICK_OVER_DB - 0.1, afterPlr: 12 }, plr)).toBeNull();
+    // 強め reaches a part 控えめ leaves.
+    expect(thickClip({ thresholdDb: -3, beforePlr: plr + THICK_OVER_DB - 0.1, afterPlr: 10 }, THICK.strong.plr)).not.toBeNull();
+    expect(thickClip(null, plr)).toBeNull(); // (measured at or under the aim)
+    expect(thickClip({ thresholdDb: -40, beforePlr: 16, afterPlr: 12 }, plr)).toBeNull();
+    expect(thickClip({ thresholdDb: 1.5, beforePlr: 16, afterPlr: 12 }, plr)).toBeNull();
+  });
+
+  it("the clean-up EQ measures without it, and leaves a rounding set by hand", () => {
+    const tracks = [{ fx: fx((f) => (f.clip = { on: true, auto: true, thresholdDb: -9 })) }, { fx: fx((f) => (f.clip = { on: true, thresholdDb: -4 })) }, { fx: fx() }];
+    const out = withoutAutoClip(tracks);
+    expect(out[0].fx.clip.on).toBe(false);
+    expect(out[1]).toBe(tracks[1]);
+    expect(out[2]).toBe(tracks[2]);
+    expect(tracks[0].fx.clip.on).toBe(true);
   });
 });
 

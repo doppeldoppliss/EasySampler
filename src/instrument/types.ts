@@ -284,7 +284,8 @@ export interface FxSettings {
   duck: { on: boolean; auto?: boolean; source: string; beats: DuckBeats; depthDb: number; releaseMs: number; thresholdDb: number };
   /** Limiter: input gain, ceiling (dBFS), release. */
   /** ピークを丸める (fx/clip.ts): a soft clip from `thresholdDb` (dBFS) up — the few peaks far over the rest rounded off. Before the sidechain and the limiter. */
-  clip: { on: boolean; thresholdDb: number };
+  /** (`auto`: put on a track by 厚みを出す (design.md 81), to be set again or taken out by it; editing it by hand clears it.) */
+  clip: { on: boolean; auto?: boolean; thresholdDb: number };
   limiter: { on: boolean; gainDb: number; ceilingDb: number; releaseMs: number };
 }
 

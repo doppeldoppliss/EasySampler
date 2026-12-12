@@ -199,10 +199,19 @@ export function thickenable(kind: "melodic" | "drum" | "audio", fx: FxSettings):
  * ducking, the limiter) and on the way to the mix (volume, pan and their lines; the shared room's send), so the
  * height the measurement finds is the height at the rounding.
  */
-export function bareForClip<T extends { fx: FxSettings; gain: number; pan: number; volumeAuto: unknown[]; panAuto: unknown[] }>(t: T, sharedRoom: boolean): T {
-  const fx = { ...t.fx, clip: { ...t.fx.clip, on: false }, duck: { ...t.fx.duck, on: false }, limiter: { ...t.fx.limiter, on: false } };
-  if (sharedRoom) fx.reverb = { ...fx.reverb, on: false };
-  return { ...t, gain: 1, pan: 0, volumeAuto: [], panAuto: [], fx };
+export function bareForClip<T extends BareTrack>(t: T, sharedRoom: boolean): T {
+  const bare = bareTrack(t, sharedRoom);
+  return { ...bare, fx: { ...bare.fx, clip: { ...bare.fx.clip, on: false }, duck: { ...bare.fx.duck, on: false }, limiter: { ...bare.fx.limiter, on: false } } };
+}
+
+type BareTrack = { fx: FxSettings; gain: number; pan: number; volumeAuto: unknown[]; panAuto: unknown[] };
+
+/**
+ * A track as its own chain gives it, before the way to the mix: volume 1, in the middle, no volume or pan lines, and
+ * nothing sent to the shared room (a room of its own is in the chain and stays).
+ */
+export function bareTrack<T extends BareTrack>(t: T, sharedRoom: boolean): T {
+  return { ...t, gain: 1, pan: 0, volumeAuto: [], panAuto: [], fx: sharedRoom ? { ...t.fx, reverb: { ...t.fx.reverb, on: false } } : t.fx };
 }
 
 /** The rounding 厚みを出す sets from what was measured (null: none — near enough already, or out of the effect's range). */
@@ -212,9 +221,66 @@ export function thickClip(found: { thresholdDb: number; beforePlr: number; after
   return { on: true, auto: true, thresholdDb: found.thresholdDb };
 }
 
-/** The tracks without the rounding 厚みを出す put in: what the clean-up EQ measures (it comes before it and is set first). */
-export function withoutAutoClip<T extends { fx: FxSettings }>(tracks: readonly T[]): T[] {
-  return tracks.map((t) => (t.fx.clip.on && t.fx.clip.auto ? { ...t, fx: { ...t.fx, clip: { on: false, thresholdDb: t.fx.clip.thresholdDb } } } : t));
+/**
+ * The tracks without what the later steps put in — 広げる's chorus and 厚みを出す's rounding: what the clean-up EQ
+ * measures (it is set first, and they are set again from the sound it leaves).
+ */
+export function withoutLaterAutos<T extends { fx: FxSettings }>(tracks: readonly T[]): T[] {
+  return tracks.map((t) => {
+    const clip = t.fx.clip.on && !!t.fx.clip.auto;
+    const chorus = t.fx.chorus.on && !!t.fx.chorus.auto;
+    if (!clip && !chorus) return t;
+    return { ...t, fx: { ...t.fx, ...(clip ? { clip: { on: false, thresholdDb: t.fx.clip.thresholdDb } } : {}), ...(chorus ? { chorus: withoutAuto(t.fx.chorus) } : {}) } };
+  });
+}
+
+// ------------------------------------------------------------ 広げる (design.md 82)
+
+/**
+ * 広げる: a chord or backing part that is mono on its own (a cut is) gets a chorus, its amount fitted so that the
+ * part's side stands `sideDb` under its mid from 400 Hz up (the width stereoImage measures). 強め is where the
+ * user's own chorus (the effect's defaults) put a part: −12.5 dB; 控えめ a little under it. Which — or none — is
+ * the song's setting (`Project.wide`).
+ */
+export type Wide = "off" | "light" | "strong";
+export const WIDE: Record<Exclude<Wide, "off">, { sideDb: number }> = { light: { sideDb: -15 }, strong: { sideDb: -12 } };
+/** A part whose side is within this of the aim, or over it, is wide enough as it is. */
+export const WIDE_NEAR_DB = 3;
+/** The chorus the fit measures with (the effect's own defaults), and the amounts it may come out at. */
+export const WIDE_REF_MIX = DEFAULT_FX.chorus.mix;
+const WIDE_MIX_LEAST = 0.1;
+const WIDE_MIX_MOST = 0.6;
+
+/**
+ * Whether 広げる may set this track's chorus: a part of notes that plays chords, the accompaniment or a harmony (the
+ * melody, the bass and the drums keep the middle; a long recording is a finished sound), and one the user has not
+ * widened themself (a chorus, an auto-pan or モノラルを広げる of their own).
+ */
+export function widenable(role: Role, kind: "melodic" | "drum" | "audio", fx: FxSettings): "yes" | "kind" | "own" {
+  if (kind !== "melodic" || (role !== "chords" && role !== "backing" && role !== "harmony")) return "kind";
+  return (fx.chorus.on && !fx.chorus.auto) || fx.pan.on || fx.spread.on ? "own" : "yes";
+}
+
+/** The chorus 広げる measures with and sets (the effect's default speed and depth; `mix` is what it fits). */
+export function wideChorus(mix: number): FxSettings["chorus"] {
+  return { on: true, auto: true, rateHz: DEFAULT_FX.chorus.rateHz, depthMs: DEFAULT_FX.chorus.depthMs, mix };
+}
+
+/**
+ * The chorus amount that brings a part's side to `aimDb`, from the side measured with the reference amount (the
+ * side grows in step with the amount: 25% and 40% measured 4.4 dB apart, 4.1 by the ratio). Null: nothing measured.
+ */
+export function chorusMixFor(aimDb: number, sideAtRefDb: number): number | null {
+  if (!Number.isFinite(sideAtRefDb)) return null;
+  const mix = WIDE_REF_MIX * 10 ** ((aimDb - sideAtRefDb) / 20);
+  return Math.round(Math.min(WIDE_MIX_MOST, Math.max(WIDE_MIX_LEAST, mix)) * 100) / 100;
+}
+
+const withoutAuto = (c: FxSettings["chorus"]): FxSettings["chorus"] => ({ on: false, rateHz: c.rateHz, depthMs: c.depthMs, mix: c.mix });
+
+/** A track's effects with the chorus 広げる put in taken out (its other settings kept). */
+export function withoutAutoChorus(fx: FxSettings): FxSettings {
+  return fx.chorus.on && fx.chorus.auto ? { ...fx, chorus: withoutAuto(fx.chorus) } : fx;
 }
 
 /**

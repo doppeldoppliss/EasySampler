@@ -1,6 +1,6 @@
 // The effect rack (FX): the kinds of plug-ins 音MAD makers reach
 // for — stutter, transient shaper, compressor, EQ, saturation, air, LFO
-// filter, bit crusher, chorus, gate, delay, reverb, mid/side width, auto-pan,
+// filter, bit crusher, chorus, gate, delay, reverb, a width for mono sounds, mid/side width, auto-pan,
 // limiter —
 // written for this app. One
 // chain, fixed order, stereo in place; the same code runs in the AudioWorklet
@@ -200,6 +200,8 @@ const FILTER_UPDATE = 16;
 const LIMITER_LOOKAHEAD_SEC = 0.002;
 const CHORUS_BASE_MS = 12;
 const CHORUS_MAX_MS = 40;
+/** モノラルを広げる: the longest its side may lag (ms). */
+const SPREAD_MAX_MS = 30;
 /** The reverb combs' mean loop time (Freeverb's tunings, at 44.1 kHz). */
 const REVERB_LOOP_SEC = 1375 / 44100;
 /** The longest an effect tail is waited for (a delay fed back near the top). */
@@ -267,6 +269,11 @@ export class FxChain {
   private readonly dcR: number;
   /** ステレオ幅 from a frequency up: the side's lows (a one-pole low pass). */
   private widthLow = 0;
+  /** モノラルを広げる: the mid's high pass (its state and the sample before), and the line the side is read from. */
+  private spreadHp = 0;
+  private spreadPrev = 0;
+  private readonly spreadBuf: Float32Array;
+  private spreadWrite = 0;
 
   // air
   private readonly airShelf = new Biquad();
@@ -327,6 +334,7 @@ export class FxChain {
     this.dcR = coef(1 / (TAU * 10)); // ≈ 10 Hz high-pass
     const chorusLength = Math.ceil((CHORUS_MAX_MS / 1000) * sampleRate) + 4;
     this.chorusBuf = [new Float32Array(chorusLength), new Float32Array(chorusLength)];
+    this.spreadBuf = new Float32Array(Math.ceil((SPREAD_MAX_MS / 1000) * sampleRate) + 2);
     this.limLookahead = Math.max(1, Math.round(LIMITER_LOOKAHEAD_SEC * sampleRate));
     this.limDelay = [new Float32Array(this.limLookahead + 1), new Float32Array(this.limLookahead + 1)];
     this.limReq = new Float32Array(this.limLookahead + 1).fill(1);
@@ -342,7 +350,7 @@ export class FxChain {
   get active(): boolean {
     const fx = this.fx;
     if (!fx) return false;
-    return fx.stutter.on || fx.gate.on || fx.duck.on || fx.transient.on || fx.compressor.on || fx.eq.on || fx.saturation.on || fx.air.on || fx.filter.on || fx.crush.on || fx.chorus.on || fx.delay.on || fx.reverb.on || fx.width.on || fx.pan.on || fx.clip.on || fx.limiter.on;
+    return fx.stutter.on || fx.gate.on || fx.duck.on || fx.transient.on || fx.compressor.on || fx.eq.on || fx.saturation.on || fx.air.on || fx.filter.on || fx.crush.on || fx.chorus.on || fx.delay.on || fx.reverb.on || fx.spread.on || fx.width.on || fx.pan.on || fx.clip.on || fx.limiter.on;
   }
 
   /**
@@ -368,7 +376,7 @@ export class FxChain {
 
   /** Whether the chain turns mono into stereo (a mono material then needs two channels). */
   static makesStereo(fx: FxSettings): boolean {
-    return (fx.chorus.on && fx.chorus.mix > 0) || (fx.pan.on && fx.pan.depth > 0) || (fx.reverb.on && fx.reverb.mix > 0) || (fx.delay.on && fx.delay.pingPong && fx.delay.mix > 0);
+    return (fx.chorus.on && fx.chorus.mix > 0) || (fx.spread.on && fx.spread.amount > 0) || (fx.pan.on && fx.pan.depth > 0) || (fx.reverb.on && fx.reverb.mix > 0) || (fx.delay.on && fx.delay.pingPong && fx.delay.mix > 0);
   }
 
   /** The delay's buffers (4 s: two beats at 30 BPM), made when the delay is first turned on. */
@@ -441,6 +449,7 @@ export class FxChain {
       this.svfIc2.fill(0);
     }
     if (!was || (!was.chorus.on && fx.chorus.on)) for (const b of this.chorusBuf) b.fill(0);
+    if (!was || (!was.spread.on && fx.spread.on)) this.clearSpread();
     if (!was || (!was.limiter.on && fx.limiter.on)) this.resetLimiter();
     if (fx.delay.on) this.ensureDelay();
     if (fx.reverb.on) this.ensureReverb();
@@ -465,6 +474,7 @@ export class FxChain {
     for (const b of this.chorusBuf) b.fill(0);
     this.chorusWrite = 0;
     this.chorusPhase = 0;
+    this.clearSpread();
     this.panPhase = 0;
     this.clearEchoes();
     this.resetLimiter();
@@ -484,6 +494,13 @@ export class FxChain {
     this.limGain = 1;
     this.dqHead = this.dqTail = 0;
     this.limCount = 0;
+  }
+
+  private clearSpread(): void {
+    this.spreadBuf.fill(0);
+    this.spreadHp = 0;
+    this.spreadPrev = 0;
+    this.spreadWrite = 0;
   }
 
   /** Processes `frames` samples in place. `right` may be the same array as `left` (mono: the stereo effects then fold back to mono). */
@@ -530,6 +547,11 @@ export class FxChain {
     const chorusBase = (CHORUS_BASE_MS / 1000) * sr;
     const chorusStep = fx.chorus.rateHz / sr;
     const chorusLen = this.chorusBuf[0].length;
+    // (A one-pole high pass on the mid: at 0 Hz its coefficient is 1 and it passes everything.)
+    const spreadA = 1 / (1 + (TAU * fx.spread.fromHz) / sr);
+    const spreadLen = this.spreadBuf.length;
+    const spreadDelay = Math.max(1, Math.min(spreadLen - 1, Math.round((fx.spread.ms / 1000) * sr)));
+    const spreadGain = fx.spread.amount;
     const sideGain = fx.width.side;
     const widthK = fx.width.fromHz > 0 ? 1 - Math.exp((-TAU * fx.width.fromHz) / sr) : 0;
     const midGain = dbToGain(fx.width.midDb);
@@ -827,6 +849,19 @@ export class FxChain {
           l = l * (1 - v.mix * 0.5) + outL * v.mix * 3;
           r = r * (1 - v.mix * 0.5) + outR * v.mix * 3;
         }
+      }
+
+      if (fx.spread.on) {
+        // The mid, high-passed and late, as a side: + on the left, − on the right — summed, the two give the input.
+        const m = (l + r) / 2;
+        this.spreadHp = spreadA * (this.spreadHp + m - this.spreadPrev);
+        this.spreadPrev = m;
+        const w = this.spreadWrite;
+        this.spreadBuf[w] = this.spreadHp;
+        const s = this.spreadBuf[w >= spreadDelay ? w - spreadDelay : w - spreadDelay + spreadLen] * spreadGain;
+        this.spreadWrite = w + 1 === spreadLen ? 0 : w + 1;
+        l += s;
+        r -= s;
       }
 
       if (fx.width.on) {

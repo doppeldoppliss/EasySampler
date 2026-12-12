@@ -1628,7 +1628,12 @@ const fxPanel = el("details", { className: "panel fx-panel" }, [
     fxRange("プリディレイ", 0, 200, 1, () => fxNow().reverb.preDelayMs, (f, v) => (f.reverb.preDelayMs = v), (v) => `${Math.round(v)} ms`),
     fxRange("混ぜる量", 0, 1, 0.01, () => fxNow().reverb.mix, (f, v) => (f.reverb.mix = v), pct),
   ]),
-  fxGroup("width", "ステレオ幅(ミッド/サイド)", "左右の広がり(サイド)と中央(ミッド)を別々に調整します。モノラルの素材は広がらないので、コーラスと組み合わせます。", [
+  fxGroup("spread", "モノラルを広げる(疑似ステレオ)", "真ん中の音を少し遅らせたものを、左には足し、右からは引いて、モノラルの音に左右の広がりを作ります。コーラスのような音程の揺れはなく、左右を足してモノラルにすると元の音に戻ります。和音や伴奏に。", [
+    fxRange("広げる量", 0, 1, 0.01, () => fxNow().spread.amount, (f, v) => (f.spread.amount = v), pct),
+    fxRange("ここから上だけ広げる", 0, 2000, 50, () => fxNow().spread.fromHz, (f, v) => (f.spread.fromHz = v), (v) => (v === 0 ? "全体" : `${Math.round(v)} Hz から上`)),
+    fxRange("遅らせる時間", 3, 30, 0.5, () => fxNow().spread.ms, (f, v) => (f.spread.ms = v), (v) => `${v.toFixed(1)} ms`),
+  ]),
+  fxGroup("width", "ステレオ幅(ミッド/サイド)", "左右の広がり(サイド)と中央(ミッド)を別々に調整します。モノラルの素材は広がらないので、上の「モノラルを広げる」かコーラスと組み合わせます。", [
     fxRange("広がり(サイド)", 0, 3, 0.01, () => fxNow().width.side, (f, v) => (f.width.side = v), (v) => (v === 0 ? "モノラル" : pct(v))),
     fxRange("中央(ミッド)", -12, 6, 0.5, () => fxNow().width.midDb, (f, v) => (f.width.midDb = v), db),
     fxRange("ここから上だけ広げる", 0, 4000, 50, () => fxNow().width.fromHz, (f, v) => (f.width.fromHz = v), (v) => (v === 0 ? "全体" : `${Math.round(v)} Hz から上`)),

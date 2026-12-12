@@ -226,6 +226,7 @@ export function sanitizeFx(raw: unknown): FxSettings {
   const c = part("crush");
   const ch = part("chorus");
   const w = part("width");
+  const sp = part("spread");
   const p = part("pan");
   const l = part("limiter");
   const cl = part("clip");
@@ -299,7 +300,8 @@ export function sanitizeFx(raw: unknown): FxSettings {
       lfoBeats: beats(fi.lfoBeats, d.filter.lfoBeats),
     },
     crush: { on: on(c), bits: clamp(Math.round(num(c.bits, d.crush.bits)), 1, 16), downsample: clamp(Math.round(num(c.downsample, d.crush.downsample)), 1, 64), mix: clamp(num(c.mix, d.crush.mix), 0, 1) },
-    chorus: { on: on(ch), rateHz: clamp(num(ch.rateHz, d.chorus.rateHz), 0.05, 8), depthMs: clamp(num(ch.depthMs, d.chorus.depthMs), 0, 15), mix: clamp(num(ch.mix, d.chorus.mix), 0, 1) },
+    chorus: { on: on(ch), ...(ch.auto === true ? { auto: true } : {}), rateHz: clamp(num(ch.rateHz, d.chorus.rateHz), 0.05, 8), depthMs: clamp(num(ch.depthMs, d.chorus.depthMs), 0, 15), mix: clamp(num(ch.mix, d.chorus.mix), 0, 1) },
+    spread: { on: on(sp), amount: clamp(num(sp.amount, d.spread.amount), 0, 1), fromHz: clamp(num(sp.fromHz, d.spread.fromHz), 0, 2000), ms: clamp(num(sp.ms, d.spread.ms), 3, 30) },
     width: { on: on(w), side: clamp(num(w.side, d.width.side), 0, 3), midDb: clamp(num(w.midDb, d.width.midDb), -24, 12), fromHz: clamp(num(w.fromHz, d.width.fromHz), 0, 8000) },
     pan: { on: on(p), depth: clamp(num(p.depth, d.pan.depth), 0, 1), beats: beats(p.beats, d.pan.beats) },
     clip: { on: on(cl), ...(cl.auto === true ? { auto: true } : {}), thresholdDb: clamp(num(cl.thresholdDb, d.clip.thresholdDb), -36, 0) },

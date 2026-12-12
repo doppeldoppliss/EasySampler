@@ -100,6 +100,45 @@ describe("FxChain", () => {
     }
   });
 
+  it("モノラルを広げる gives a mono sound a side, and the two sides summed are the sound that came in", () => {
+    const x = new Float32Array(SR / 2);
+    for (let i = 0; i < x.length; i++) x[i] = 0.3 * Math.sin((2 * Math.PI * 220 * i) / SR) + 0.2 * Math.sin((2 * Math.PI * 1370 * i) / SR) + 0.1 * Math.sin((2 * Math.PI * 4100 * i) / SR);
+    const settings = fx((f) => (f.spread = { on: true, amount: 0.35, fromHz: 300, ms: 12 }));
+    const [l, r] = run(settings, x, x.slice());
+    const side = new Float32Array(x.length);
+    let worst = 0;
+    for (let i = 0; i < x.length; i++) {
+      side[i] = (l[i] - r[i]) / 2;
+      worst = Math.max(worst, Math.abs((l[i] + r[i]) / 2 - x[i]));
+    }
+    expect(worst).toBeLessThan(1e-6); // mono-compatible by construction
+    // The side: about the amount under the mid (35% = −9 dB; a little less — the lows are left in the middle).
+    const from = Math.round(0.05 * SR);
+    const ratioDb = 20 * Math.log10(rms(side, from) / rms(x, from));
+    expect(ratioDb).toBeGreaterThan(-12);
+    expect(ratioDb).toBeLessThan(-9);
+    expect(FxChain.makesStereo(settings)).toBe(true);
+    // Nothing of it at amount 0; and under the frequency it starts from, almost none.
+    const [l0, r0] = run(fx((f) => (f.spread = { on: true, amount: 0, fromHz: 300, ms: 12 })), x, x.slice());
+    expect(Math.max(...l0.map((v, i) => Math.abs(v - r0[i])))).toBe(0);
+    const low = sine(60, 0.5);
+    const [ll, lr] = run(settings, low, low.slice());
+    const lowSide = Float32Array.from(ll, (v, i) => (v - lr[i]) / 2);
+    expect(20 * Math.log10(rms(lowSide, from) / rms(low, from))).toBeLessThan(-22);
+  });
+
+  it("モノラルを広げる before ステレオ幅: the width then has a side to scale", () => {
+    const x = sine(1000, 0.3);
+    const sideOf = (s: FxSettings) => {
+      const [l, r] = run(s, x, x.slice());
+      return rms(Float32Array.from(l, (v, i) => (v - r[i]) / 2), Math.round(0.05 * SR));
+    };
+    expect(sideOf(fx((f) => (f.width = { on: true, side: 2, midDb: 0, fromHz: 0 })))).toBe(0);
+    const one = sideOf(fx((f) => (f.spread.on = true)));
+    const two = sideOf(fx((f) => { f.spread.on = true; f.width = { on: true, side: 2, midDb: 0, fromHz: 0 }; }));
+    expect(two / one).toBeCloseTo(2, 3);
+  });
+
   it("width at 0 makes it mono; above 1 widens the side", () => {
     const l0 = sine(300, 0.1);
     const r0 = sine(450, 0.1);

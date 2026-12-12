@@ -7,7 +7,7 @@ import { DEFAULT_FX, type FxSettings } from "../instrument/types";
 import { fitBalance, nearestStyle, type BalanceChoice } from "../fx/balance";
 import type { AutoPoint } from "../song/player";
 import type { RollPanel } from "../ui/rollPanel";
-import { balanceGains, EMPHASIS_DB, cleanEq, lowCutFor, madeByAuto, maskingDip, PUNCH_DB, PUNCH_STEPS, punchAttack, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutAutoClip } from "./autoMix";
+import { balanceGains, EMPHASIS_DB, cleanEq, lowCutFor, madeByAuto, maskingDip, PUNCH_DB, PUNCH_STEPS, punchAttack, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_NEAR_DB, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus } from "./autoMix";
 import { KICK_KEYS } from "../song/player";
 import { BACKING, MAX_TRACK_GAIN, roomOf, tempoMapSec, withHarmony, type Tempo } from "./model";
 import { renderOff, type RenderMeasure } from "./renderClient";
@@ -328,6 +328,74 @@ export function installAutoMix(deps: AutoMixDeps): void {
   }
 
   /**
+   * 広げる (design.md 82): each chord and backing part measured alone, in the middle — as it is but for the chorus
+   * this step put in before, and, where that is narrow, again with the reference chorus — and a chorus set with
+   * the amount that brings its side to the aim of the song's 広がり setting. One step to undo. (広がり: なし —
+   * the choruses it put in before come out.)
+   */
+  async function widen(): Promise<void> {
+    if (lock.busy) return;
+    const project = rollPanel.snapshot();
+    if (project.wide === "off") {
+      const had = project.tracks.filter((t) => t.fx.chorus.on && t.fx.chorus.auto).length;
+      rollPanel.applyTrackFx(
+        project.tracks.map((t) => (t.fx.chorus.on && t.fx.chorus.auto ? withoutAutoChorus(structuredClone(t.fx)) : null)),
+        `「広がり」が「なし」なので、コーラスは入れていません${had ? `(前に自動で入れたコーラスを ${had} 本から外しました)` : ""}。`,
+      );
+      return;
+    }
+    const aim = WIDE[project.wide].sideDb;
+    const roles = rollPanel.roles();
+    const heard = heardTracks(project);
+    const may = (i: number) => widenable(roles[i], project.tracks[i].kind, project.tracks[i].fx);
+    const can = heard.filter((i) => may(i) === "yes");
+    const own = heard.filter((i) => may(i) === "own").length;
+    const ownSaid = own ? `自分でコーラス・オートパン・モノラルを広げるを入れてあるトラック ${own} 本はそのままにしました。` : "";
+    if (!can.length) {
+      rollPanel.info.textContent = `広げるトラック(和音・伴奏・ハモリで、音符があり、ミュートしていないもの)がありませんでした。${ownSaid}`;
+      return;
+    }
+    lock.busy = true;
+    try {
+      const shared = roomOf(project) !== null;
+      const f = (x: number) => (Number.isFinite(x) ? x.toFixed(1).replace("-", "−") : "−∞");
+      // As it is without this step's chorus: a part wide already (a stereo recording, a ping-pong delay) is left.
+      // (And without the rounding 厚みを出す puts in after it: with it the second run measured another width — a
+      // chorus of 30% became 29%, and the rounding moved with it.)
+      const later = withoutLaterAutos(project.tracks);
+      const plain = project.tracks.map((t, i) => (can.includes(i) ? bareTrack(later[i], shared) : t));
+      const now = await measureTracks({ ...project, tracks: plain }, can, "広がりを測っています");
+      const narrow = can.filter((i) => !(now.get(i)!.sideUpDb > aim - WIDE_NEAR_DB));
+      const withRef = plain.map((t, i) => (narrow.includes(i) ? { ...t, fx: { ...t.fx, chorus: wideChorus(WIDE_REF_MIX) } } : t));
+      const ref = narrow.length ? await measureTracks({ ...project, tracks: withRef }, narrow, "コーラスの効き方を測っています") : new Map<number, RenderMeasure>();
+      const done: string[] = [];
+      let removed = 0;
+      const fxs = project.tracks.map((t, i) => {
+        if (!can.includes(i)) return null;
+        const mix = narrow.includes(i) ? chorusMixFor(aim, ref.get(i)!.sideUpDb) : null;
+        if (mix === null) {
+          if (!t.fx.chorus.on) return null;
+          removed++;
+          return withoutAutoChorus(structuredClone(t.fx));
+        }
+        done.push(`「${t.name}」${Math.round(mix * 100)}%`);
+        return t.fx.chorus.on && t.fx.chorus.mix === mix ? null : { ...structuredClone(t.fx), chorus: wideChorus(mix) };
+      });
+      const wide = can.length - narrow.length;
+      const rest = `${wide ? `すでに広いトラック ${wide} 本には入れていません。` : ""}${removed ? `前に自動で入れたコーラスを ${removed} 本から外しました。` : ""}${ownSaid}`;
+      rollPanel.applyTrackFx(
+        fxs,
+        done.length
+          ? `和音・伴奏にコーラスを入れました(混ぜる量。そのトラックだけで聞いた中高域の横の成分を ${f(aim)} dB に): ${done.join("、")}。${rest}再生して、音程の揺れが気になったら「広がり」を控えめ・なしにしてください。「元に戻す」で戻せます。`
+          : `コーラスを入れるトラックはありませんでした。${rest}`,
+      );
+    } finally {
+      lock.busy = false;
+    }
+  }
+  rollPanel.onWiden = () => void widen();
+
+  /**
    * 厚みを出す (design.md 81): each part of notes measured alone at its rounding (bareForClip), and the track's
    * ピークを丸める set where its peak comes down to the aim of the song's 厚み setting — the peaks rounded, the
    * level's movement left as it is. One step to undo. (厚み: なし — the roundings it put in before come out.)
@@ -468,8 +536,8 @@ export function installAutoMix(deps: AutoMixDeps): void {
       const dipped = work.filter((i) => roles[i] !== "lead");
       // (All measured side by side first: the leads, and the tracks that may be dipped under them.)
       // (Without the EQ this step set before — it sets it again from what it measures: the same from run to run.)
-      // (Nor with the rounding 厚みを出す put in after it: that is set again from the sound this EQ leaves.)
-      const flat = { ...project, tracks: withoutAutoClip(withoutEq(project.tracks, work)) };
+      // (Nor with the chorus and the rounding the later steps put in: those are set again from the sound this EQ leaves.)
+      const flat = { ...project, tracks: withoutLaterAutos(withoutEq(project.tracks, work)) };
       const measured = dipped.length ? await measureTracks(flat, [...leads, ...dipped], "周波数の分布を測っています") : new Map<number, RenderMeasure>();
       const measure = async (i: number, _k: number, _n: number) => measured.get(i)?.bands ?? null;
       const total = dipped.length ? dipped.length + leads.length : 0;
@@ -555,6 +623,9 @@ export function installAutoMix(deps: AutoMixDeps): void {
       // (A compressor on the master widens the gap between the peak and the loudness that 密度を上げる narrows.)
       if (rollPanel.masterCompressorOff()) said.push("マスターのコンプ: 自分で入れていたマスターのコンプを外しました(ドラムの頭を通してほかを下げ、ピークと聞こえの大きさの差を広げるため。密度は最後の「密度を上げる」で詰めます)。");
     }
+    // (Before 厚みを出す: the chorus comes before the rounding in the chain and changes the peaks it rounds.)
+    await widen();
+    note("広がり(和音・伴奏)");
     // (After the EQ, which changes the peaks it rounds; before the volumes, which then measure the part as it sounds.)
     await thicken();
     note("厚み");

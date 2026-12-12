@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { widthFor } from "./autoMixRun";
-import { balanceGains, EMPHASIS_DB, cleanEq, kickDuck, madeByAuto, together, lowCutFor, maskingDip, octaveFit, roomFor, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutAutoClip } from "./autoMix";
+import { balanceGains, EMPHASIS_DB, cleanEq, kickDuck, madeByAuto, together, lowCutFor, maskingDip, octaveFit, roomFor, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus } from "./autoMix";
 import { BAND_HZ } from "../fx/balance";
 import { DEFAULT_FX } from "../instrument/types";
 import type { Note } from "./model";
@@ -308,12 +308,63 @@ describe("厚みを出す (design.md 81)", () => {
   });
 
   it("the clean-up EQ measures without it, and leaves a rounding set by hand", () => {
-    const tracks = [{ fx: fx((f) => (f.clip = { on: true, auto: true, thresholdDb: -9 })) }, { fx: fx((f) => (f.clip = { on: true, thresholdDb: -4 })) }, { fx: fx() }];
-    const out = withoutAutoClip(tracks);
+    const tracks = [{ fx: fx((f) => (f.clip = { on: true, auto: true, thresholdDb: -9 })) }, { fx: fx((f) => (f.clip = { on: true, thresholdDb: -4 })) }, { fx: fx() }, { fx: fx((f) => (f.chorus = wideChorus(0.3))) }, { fx: fx((f) => (f.chorus.on = true)) }];
+    const out = withoutLaterAutos(tracks);
     expect(out[0].fx.clip.on).toBe(false);
     expect(out[1]).toBe(tracks[1]);
     expect(out[2]).toBe(tracks[2]);
+    expect(out[3].fx.chorus.on).toBe(false); // 広げる's chorus likewise
+    expect(out[4]).toBe(tracks[4]); // a chorus of the user's own is the track's sound
     expect(tracks[0].fx.clip.on).toBe(true);
+    expect(tracks[3].fx.chorus.on).toBe(true);
+  });
+});
+
+describe("広げる (design.md 82)", () => {
+  const fx = (change: (f: typeof DEFAULT_FX) => void = () => {}) => {
+    const f = structuredClone(DEFAULT_FX);
+    change(f);
+    return f;
+  };
+
+  it("widens the chords, the accompaniment and the harmonies; the melody, the bass and the drums keep the middle", () => {
+    for (const role of ["chords", "backing", "harmony"] as const) expect(widenable(role, "melodic", fx())).toBe("yes");
+    for (const role of ["lead", "bass", "drum", "audio"] as const) expect(widenable(role, "melodic", fx())).toBe("kind");
+    expect(widenable("chords", "audio", fx())).toBe("kind");
+    // What the user widened themself is left; this step's own chorus is set again.
+    expect(widenable("chords", "melodic", fx((f) => (f.chorus.on = true)))).toBe("own");
+    expect(widenable("chords", "melodic", fx((f) => (f.pan.on = true)))).toBe("own");
+    expect(widenable("chords", "melodic", fx((f) => (f.spread.on = true)))).toBe("own");
+    expect(widenable("chords", "melodic", fx((f) => (f.chorus = wideChorus(0.3))))).toBe("yes");
+    expect(widenable("chords", "melodic", fx((f) => (f.width.on = true)))).toBe("yes"); // (on a mono sound it has nothing to scale)
+  });
+
+  it("fits the chorus amount to the aim from one measurement, within what a chorus should be", () => {
+    // Measured on the user's song: the default chorus (40%) puts a mono part's side at −12.5 dB.
+    expect(chorusMixFor(WIDE.strong.sideDb, -12.5)).toBeCloseTo(0.42, 2);
+    expect(chorusMixFor(WIDE.light.sideDb, -12.5)).toBeCloseTo(0.3, 2);
+    expect(chorusMixFor(-12, -12)).toBe(WIDE_REF_MIX);
+    expect(chorusMixFor(-12, -40)).toBe(0.6); // never more than 60%
+    expect(chorusMixFor(-15, 0)).toBe(0.1); // nor under 10%
+    expect(chorusMixFor(-15, -Infinity)).toBeNull(); // silent: nothing to fit
+  });
+
+  it("its chorus carries the mark; taken out, the track's other effects and the settings stay", () => {
+    const c = wideChorus(0.3);
+    expect(c).toEqual({ on: true, auto: true, rateHz: DEFAULT_FX.chorus.rateHz, depthMs: DEFAULT_FX.chorus.depthMs, mix: 0.3 });
+    const f = fx((x) => { x.chorus = c; x.eq.on = true; });
+    const out = withoutAutoChorus(f);
+    expect(out.chorus).toEqual({ on: false, rateHz: c.rateHz, depthMs: c.depthMs, mix: 0.3 });
+    expect(out.eq.on).toBe(true);
+    const own = fx((x) => (x.chorus.on = true));
+    expect(withoutAutoChorus(own)).toBe(own);
+  });
+
+  it("measures the part in the middle, at volume 1, without the shared room", () => {
+    const t = { gain: 0.3, pan: 0.45, volumeAuto: [1], panAuto: [1], fx: fx((f) => { f.reverb.on = true; f.clip.on = true; }) };
+    const bare = bareTrack(t, true);
+    expect([bare.gain, bare.pan, bare.volumeAuto, bare.panAuto, bare.fx.reverb.on, bare.fx.clip.on]).toEqual([1, 0, [], [], false, true]);
+    expect(bareTrack(t, false).fx).toBe(t.fx);
   });
 });
 

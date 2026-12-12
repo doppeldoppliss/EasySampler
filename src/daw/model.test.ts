@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BACKING, CHOP, cutsOf, fadesOf, hasFades, newAudioTrack, newDrumTrack, newTrack, playsCut, emptyProject, estimateKey, fromSongNotes, harmonizePitch, withHarmony, sanitizeProject, setTimeSig, shifted, snap, snapDown, songEnd, toSeqNotes, type Note } from "./model";
+import { BACKING, CHOP, cutsOf, fadesOf, hasFades, stopOf, newAudioTrack, newDrumTrack, newTrack, playsCut, emptyProject, estimateKey, fromSongNotes, harmonizePitch, withHarmony, sanitizeProject, setTimeSig, shifted, snap, snapDown, songEnd, toSeqNotes, type Note } from "./model";
 
 const note = (start: number, length: number, pitch: number): Note => ({ id: 0, start, length, pitch, velocity: 0.8 });
 
@@ -170,5 +170,23 @@ describe("トラックのフェード (design.md 75)", () => {
     expect(fadesOf(newTrack("a", "m/c"))).toBeNull();
     expect(fadesOf({ ...newDrumTrack("d"), fades: f })).toBeNull();
     expect(fadesOf({ ...newTrack("a"), instrument: BACKING, fades: f })).toBeNull();
+  });
+});
+
+describe("音符の終わりで (design.md 76)", () => {
+  it("a track leaves it to its cuts until told; a saved choice is read back, anything else is the cut's own", () => {
+    expect(newTrack("a").noteEnd).toBe("cut");
+    expect(sanitizeProject({ tracks: [{}] }).tracks[0].noteEnd).toBe("cut");
+    expect(sanitizeProject({ tracks: [{ noteEnd: "stop" }, { noteEnd: "ring" }, { noteEnd: "x" }] }).tracks.map((t) => t.noteEnd)).toEqual(["stop", "ring", "cut"]);
+  });
+
+  it("what the sound is told: stop, play out, or nothing — nothing on a track that plays no cuts", () => {
+    expect(stopOf(newTrack("a", "m/c"))).toBeNull();
+    expect(stopOf({ ...newTrack("a", "m/c"), noteEnd: "stop" })).toBe(true);
+    expect(stopOf({ ...newTrack("a", "m/c"), noteEnd: "ring" })).toBe(false);
+    expect(stopOf({ ...newTrack("a"), instrument: CHOP, noteEnd: "stop" })).toBe(true);
+    expect(stopOf({ ...newTrack("a"), instrument: BACKING, noteEnd: "stop" })).toBeNull();
+    expect(stopOf({ ...newDrumTrack("d"), noteEnd: "stop" })).toBeNull();
+    expect(stopOf({ ...newAudioTrack("a", "m"), noteEnd: "ring" })).toBeNull();
   });
 });

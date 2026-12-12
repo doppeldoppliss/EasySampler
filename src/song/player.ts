@@ -26,6 +26,8 @@ export interface TrackSound {
   setTempo?(bpm: number): void;
   /** The track's own fades (a sound that has fades to set). */
   setFades?(fades: NoteFades | null): void;
+  /** The track's own 離したら止める (a sound of cuts): true / false, or null for each cut's own. */
+  setStop?(stop: boolean | null): void;
   /** A sound that can start a note part-way (an audio clip): playback starting inside a note picks it up there. */
   resume?(note: number, intoSec: number, velocity: number): void;
 }

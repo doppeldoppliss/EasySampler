@@ -360,6 +360,8 @@ export class Engine {
   private bpm = 120;
   /** The track's own fades, in place of the instrument's (null: the instrument's). */
   private fades: NoteFades | null = null;
+  /** The track's own 離したら止める, in place of the instrument's (null: the instrument's). */
+  private stopOver: boolean | null = null;
   /** 長い音にビブラート (a song track's setting; null = off): notes written at least `minSec` long get it. */
   private longVibrato: LongVibrato | null = null;
   /** しゃくり・フォール (a song track's setting; null = off). */
@@ -538,6 +540,15 @@ export class Engine {
    */
   setFades(fades: NoteFades | null): void {
     this.fades = fades && (fades.in || fades.out) ? { in: fades.in, out: fades.out } : null;
+  }
+
+  /**
+   * The track's own 離したら止める (design.md 76), for an instrument that holds nothing (a one-shot): true = a note
+   * ends where it is let go, false = the recording plays out; null = the instrument's own. An instrument that
+   * holds always ends there. From the next note let go.
+   */
+  setStop(stop: boolean | null): void {
+    this.stopOver = stop;
   }
 
   /**
@@ -868,7 +879,7 @@ export class Engine {
     // Sustain off: the head plays out whatever the key does. A one-shot (伸ばさない) plays through the same way.
     // With 離したら止める, it ends where the key is let go instead (over the release).
     if (!params.sustainEnabled || params.sustainMode === "none") {
-      if (params.stopOnRelease) v.env = Env.Release;
+      if (this.stopOver ?? params.stopOnRelease) v.env = Env.Release;
       return;
     }
     v.env = Env.Release;

@@ -213,10 +213,10 @@ export class EngineClient {
 
   /** A short note on an instrument (placing a note on a track), apart from the keyboard. */
   /** (fades: the fades of the track it is placed on, when that has its own.) */
-  previewNote(instrument: string, note: number, sec = 0.25, fades: NoteFades | null = null): void {
+  previewNote(instrument: string, note: number, sec = 0.25, fades: NoteFades | null = null, stop: boolean | null = null): void {
     this.claimPlayback();
     this.unlock();
-    this.post({ type: "preview", instrument, note, sec, fades });
+    this.post({ type: "preview", instrument, note, sec, fades, stop });
   }
 
   /** A short note on the plain backing in a 音色 (a 簡易シンセ track). */
@@ -232,11 +232,11 @@ export class EngineClient {
   /** What the keyboard plays, and through which effects. */
   /** What the keyboard plays, through which effects, and whether through the master too (the 曲 view). */
   /** (chop: a 音階セット track's names — each key then plays its name's instrument.) */
-  /** (fades: the track's own fades, which the keyboard then has too.) */
-  setLive(instrument: string | null, fx: FxSettings | null, master = false, chop: ChopSpec | null = null, fades: NoteFades | null = null): void {
+  /** (fades, stop: the track's own fades and 離したら止める, which the keyboard then has too.) */
+  setLive(instrument: string | null, fx: FxSettings | null, master = false, chop: ChopSpec | null = null, fades: NoteFades | null = null, stop: boolean | null = null): void {
     if (instrument) this.liveInstrument = instrument;
     this.pending = this.pending.filter((m) => m.type !== "live");
-    this.post({ type: "live", instrument, fx, master, chop, fades });
+    this.post({ type: "live", instrument, fx, master, chop, fades, stop });
   }
 
   /**

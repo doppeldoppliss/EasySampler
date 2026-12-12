@@ -214,6 +214,21 @@ describe("renderSong", () => {
     expect(at(faded, 0.72)).toBe(0);
   });
 
+  it("音符の終わりで (design.md 76): the track's choice in place of the cut's 離したら止める — one cut and a 音階セット", async () => {
+    const shot = (stopOnRelease: boolean) => ({ ...instrument, params: { ...instrument.params, sustainEnabled: false, stopOnRelease } });
+    const notes = [{ start: 0, end: 0.05, note: 62, velocity: 1, drum: false }];
+    const one = (inst: typeof instrument, stop?: boolean | null) => renderSong({ sampleRate: SR, bpm: 120, masterFx: null, raw: true, tracks: [{ id: "a", instrument: inst, notes, stop, ...plain }] });
+    const set = (inst: typeof instrument, stop?: boolean | null) => renderSong({ sampleRate: SR, bpm: 120, masterFx: null, raw: true, tracks: [{ id: "a", instrument: null, chop: { parts: [inst], plays: new Array(12).fill(0) }, notes, stop, ...plain }] });
+    for (const render of [one, set]) {
+      const rings = (await render(shot(false))).channels[0];
+      const stops = (await render(shot(true))).channels[0];
+      expect(rings.length).toBeGreaterThan(stops.length + 0.05 * SR); // the file runs on while the head plays out
+      expect([...(await render(shot(false), true)).channels[0]]).toEqual([...stops]);
+      expect([...(await render(shot(true), false)).channels[0]]).toEqual([...rings]);
+      expect([...(await render(shot(true), null)).channels[0]]).toEqual([...stops]);
+    }
+  });
+
   it("音階セット: each name its own cut, in every octave; a name that plays nothing is silent", async () => {
     // A second cut: the same voice at a quarter of the level (told apart by how loud it is).
     const quiet = material.map((v) => v * 0.25);

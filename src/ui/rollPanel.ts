@@ -15,6 +15,8 @@ import {
   cutsOf,
   fadesOf,
   hasFades,
+  stopOf,
+  type NoteEnd,
   playsCut,
   roomOf,
   MAX_TRACK_GAIN,
@@ -221,8 +223,9 @@ export interface InstrumentOption {
   note: number;
   /** The pitch it was recorded at (a MIDI note with cents), where known: what a 音階セット places it by. */
   root?: number;
-  /** It plays on to the end of its recording whatever the note's length (a one-shot without 離したら止める). */
-  rings?: boolean;
+  /** It holds nothing (a one-shot: 移調, 1 回鳴らす), and whether a note's end stops it (its 離したら止める). One that holds always ends with its note. */
+  oneShot?: boolean;
+  stops?: boolean;
 }
 
 /**
@@ -464,7 +467,19 @@ export class RollPanel {
   private readonly fadeControls = { in: fadeControl("入り"), out: fadeControl("終わり") };
   private readonly fadesNote = el("span", { className: "fine" });
   private readonly fadesWarn = el("span", { className: "fine warn" });
+  // 音符の終わりで (design.md 76): the track's own 離したら止める, in place of its cuts'.
+  private readonly noteEndSelect = el("select", { ariaLabel: "音符の終わりで" }, [
+    el("option", { value: "cut", textContent: "音源のまま" }),
+    el("option", { value: "stop", textContent: "止める" }),
+    el("option", { value: "ring", textContent: "録音を鳴らし切る" }),
+  ]);
+  private readonly noteEndNote = el("span", { className: "fine" });
+  private readonly noteEndRow = el("div", { className: "row", title: "伸ばさない音源(移調・1 回鳴らす)が、音符の終わりで止まるか、録音の終わりまで鳴るか。「音源のまま」は音源側の「鍵を離したらそこで止める」のとおり" }, [
+    el("label", { className: "inline" }, ["音符の終わりで ", this.noteEndSelect]),
+    this.noteEndNote,
+  ]);
   private readonly fadesRow = el("div", { className: "track-options track-fades" }, [
+    this.noteEndRow,
     el("div", { className: "row" }, [
       el("strong", { className: "fine", textContent: "フェード" }),
       el("span", { className: "inline" }, ["入り ", this.fadeControls.in.select, this.fadeControls.in.ms, this.fadeControls.in.unit, this.fadeControls.in.says]),
@@ -811,6 +826,14 @@ export class RollPanel {
       el("div", { className: "row" }, [el("strong", { className: "fine", textContent: "フレーズの区切り" }), bend("restBefore", "前に休み", "拍以上で始まり"), bend("restAfter", "後ろに休み", "拍以上で終わり")]),
       el("p", { className: "fine", textContent: "深さ 0 はかけません。まっすぐな部分・深くなる部分は 1 秒前後の音符でのおよその割合です(短い音符・長い音符では、自然に聞こえるよう少し縮み・伸びます)。しゃくりは、フレーズの始まりと 1 秒以上伸ばす音符にかかります。" }),
     );
+    this.noteEndSelect.addEventListener("change", () => {
+      this.track.noteEnd = this.noteEndSelect.value as NoteEnd;
+      this.showFades();
+      this.reload();
+      this.onLiveChange();
+      this.scheduleSave();
+      this.commit();
+    });
     for (const side of ["in", "out"] as const) {
       const c = this.fadeControls[side];
       const set = (next: NoteFades["in"]) => {
@@ -1094,9 +1117,31 @@ export class RollPanel {
     this.fadesNote.textContent = audio
       ? "クリップの頭と、クリップが終わったあとにかかります。拍で決めた長さは曲のテンポに従います。"
       : "入り = 音符の頭、終わり = 音符が終わってから消えるまで。決めた側は、音源側の設定の代わりに使います(同じ音源をほかのトラックでは別の設定で使えます)。";
-    // A cut that plays on to the end of its recording whatever the note's length: nothing ends at the note's end.
-    const ringing = t.fades.out && !audio ? cutsOf(t).filter((id) => this.options.find((o) => o.id === id)?.rings).length : 0;
-    this.fadesWarn.textContent = ringing ? `${t.instrument === CHOP ? `割り当てた音源のうち ${ringing} 個は` : "この音源は"}音符が終わっても録音の終わりまで鳴るので、「終わり」はかかりません(素材の画面の「鍵を離したらそこで止める」をオンにするとかかります)。` : "";
+    // 音符の終わりで: what the track's cuts do there — by the track's choice, or each by its own.
+    this.noteEndRow.hidden = audio;
+    this.noteEndSelect.value = t.noteEnd;
+    const over = stopOf(t);
+    const cuts = audio ? [] : cutsOf(t).map((id) => this.options.find((o) => o.id === id)).filter((o): o is InstrumentOption => !!o);
+    // (A cut that holds ends with its note whatever is chosen; a one-shot by the choice, or by its own 離したら止める.)
+    const ringing = cuts.filter((o) => o.oneShot && !(over ?? o.stops)).length;
+    const held = cuts.filter((o) => !o.oneShot).length;
+    const set = t.instrument === CHOP;
+    this.noteEndNote.textContent = !cuts.length
+      ? ""
+      : set
+        ? ringing === 0
+          ? `割り当てた ${cuts.length} 個とも、音符の終わりで止まります${over === false && held ? "(伸ばす音源は鳴らし切れません)" : ""}。`
+          : ringing === cuts.length
+            ? `割り当てた ${cuts.length} 個とも、録音の終わりまで鳴ります。`
+            : `割り当てた ${cuts.length} 個のうち ${ringing} 個は録音の終わりまで鳴り、ほかは音符の終わりで止まります${over === false && held ? "(伸ばす音源は鳴らし切れません)" : ""}。`
+        : ringing
+          ? "音符が終わっても、録音の終わりまで鳴ります。"
+          : over === false && held
+            ? "伸ばす音源なので、音符の終わりで止まります(鳴らし切れるのは、移調・1 回鳴らすの音源です)。"
+            : "音符の終わりで止まります。";
+    // (A cut that plays on: nothing ends at the note's end, so the 終わり fade has nothing to do.)
+    this.fadesWarn.textContent =
+      t.fades.out && ringing ? `${set ? `割り当てた音源のうち ${ringing} 個は` : "この音源は"}録音の終わりまで鳴るので、「終わり」はかかりません(「音符の終わりで」を「止める」にするとかかります)。` : "";
   }
 
   private showHarmony(): void {
@@ -1112,12 +1157,12 @@ export class RollPanel {
 
   /** The song's tempo (the sampling side can take it for its export length). */
   /** The keyboard in the 曲 view: the selected track — its cut (or the kit, for a drum track) and its effects. */
-  liveTarget(): { instrument: string | null; drum: boolean; fx: FxSettings; chop: ChopSpec | null; fades: NoteFades | null } {
+  liveTarget(): { instrument: string | null; drum: boolean; fx: FxSettings; chop: ChopSpec | null; fades: NoteFades | null; stop: boolean | null } {
     const t = this.track;
     const own = playsCut(t) ? t.instrument : null;
     // (音階セット: each key plays its name's cut.)
     const chop = t.kind === "melodic" && t.instrument === CHOP ? { slots: [...t.chop.slots], fill: t.chop.fill } : null;
-    return { instrument: own, drum: t.kind === "drum", fx: t.fx, chop, fades: fadesOf(t) };
+    return { instrument: own, drum: t.kind === "drum", fx: t.fx, chop, fades: fadesOf(t), stop: stopOf(t) };
   }
 
   get bpm(): number {
@@ -2938,6 +2983,8 @@ export class RollPanel {
 
   /** A change to the selected track's 音階セット: heard at once (the song and the keyboard), kept, one step to undo. */
   private chopChanged(): void {
+    // (What its cuts do at a note's end is said beside 音符の終わりで.)
+    this.showFades();
     this.reload();
     this.scheduleSave();
     this.commit();
@@ -3019,7 +3066,7 @@ export class RollPanel {
               : "録音した高さのまま"
             : `→ ${NOTE_NAMES[plays[name]]} の音源を${moved ? ` ${moved}` : ""}鳴らす`;
       const listen = button("▶", "small", () => {
-        if (playing !== null && root !== undefined && !this.playing) this.client.previewNote(playing, chopKey(name, root), 0.6, fadesOf(t));
+        if (playing !== null && root !== undefined && !this.playing) this.client.previewNote(playing, chopKey(name, root), 0.6, fadesOf(t), stopOf(t));
       }, `${label} の音符で鳴る音を聞く`);
       listen.disabled = playing === null;
       const open = this.chopOpen === name;
@@ -3452,6 +3499,7 @@ export class RollPanel {
         notes: toSeqNotes(t.kind === "melodic" ? withHarmony(t.notes, t.harmony, glide) : t.notes, this.project, glide > 0, t.kind === "melodic" ? seqExprOf(t) : undefined),
         glide,
         fades: fadesOf(t),
+        stop: stopOf(t),
         vibrato: t.kind === "melodic" ? longVibratoOf(t, this.project.bpm) : null,
         bends: t.kind === "melodic" ? noteBendsOf(t) : null,
         synth: t.instrument === BACKING ? t.synth : undefined,
@@ -3472,8 +3520,8 @@ export class RollPanel {
     if (this.track.instrument === BACKING) this.client.previewSynth(this.track.synth, pitch);
     else if (this.track.instrument === CHOP) {
       const cut = this.chopCutAt(this.track, pitch);
-      if (cut) this.client.previewNote(cut, pitch, undefined, fadesOf(this.track));
-    } else if (this.track.instrument) this.client.previewNote(this.track.instrument, pitch, undefined, fadesOf(this.track));
+      if (cut) this.client.previewNote(cut, pitch, undefined, fadesOf(this.track), stopOf(this.track));
+    } else if (this.track.instrument) this.client.previewNote(this.track.instrument, pitch, undefined, fadesOf(this.track), stopOf(this.track));
   }
 
   /** The loop range in song seconds, null while it is off. */

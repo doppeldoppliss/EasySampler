@@ -26,3 +26,14 @@ export function cutLabels(materials: readonly { name: string; cuts: readonly { n
   for (const label of first.flat()) count.set(label, (count.get(label) ?? 0) + 1);
   return first.map((list, k) => list.map((label, i) => ((count.get(label) ?? 0) > 1 && cutIsNamed(materials[k].cuts[i].name) ? full(materials[k], materials[k].cuts[i].name, i) : label)));
 }
+
+/**
+ * What a material is called where one is chosen to edit (the 素材 view's list): the names the user gave its cuts
+ * come first — up to `most` of them, the rest counted — with the material's own after them. A material whose cuts
+ * have no such name goes by its own name alone.
+ */
+export function materialLabel(name: string, cuts: readonly { name: string }[], most = 3): string {
+  const named = cuts.map((c) => c.name.trim()).filter(cutIsNamed);
+  if (!named.length) return name;
+  return `${named.slice(0, most).join("・")}${named.length > most ? ` ほか ${named.length - most}` : ""}(${name})`;
+}

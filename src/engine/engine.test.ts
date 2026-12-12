@@ -291,6 +291,42 @@ describe("フェード (fade in / fade out)", () => {
   });
 });
 
+describe("音符の終わりで (design.md 76): the track's own 離したら止める", () => {
+  const tail = (out: Float32Array, fromSec: number) => rms(out, Math.round(fromSec * SR), out.length);
+  it("a one-shot stops or plays out by the track's choice, whatever the cut says; null leaves it to the cut", () => {
+    const material = demoSyllable(SR);
+    const run = (stopOnRelease: boolean, over: boolean | null) => {
+      const { engine } = setup(material, { sustainEnabled: false, stopOnRelease });
+      engine.setStop(over);
+      return play(engine, 62, 0.05, 0.4);
+    };
+    const rings = tail(run(false, null), 0.15); // the head plays out: still sounding 0.1 s after the key
+    const stops = tail(run(true, null), 0.15);
+    expect(rings).toBeGreaterThan(0.01);
+    expect(stops).toBeLessThan(1e-4);
+    expect(tail(run(false, true), 0.15)).toBeLessThan(1e-4); // the track stops a cut that rings
+    expect(tail(run(true, false), 0.15)).toBeCloseTo(rings, 6); // and lets one that stops play out
+    expect(tail(run(true, true), 0.15)).toBeCloseTo(stops, 9);
+    expect(tail(run(false, false), 0.15)).toBeCloseTo(rings, 9);
+  });
+
+  it("a cut that holds ends with its note whatever the track says", () => {
+    const material = demoSyllable(SR);
+    const run = (over: boolean | null) => {
+      const { engine } = setup(material, {});
+      engine.setStop(over);
+      return play(engine, 62, 0.4, 0.4);
+    };
+    const plain = run(null);
+    for (const over of [true, false]) {
+      const out = run(over);
+      let worst = 0;
+      for (let i = 0; i < out.length; i++) worst = Math.max(worst, Math.abs(out[i] - plain[i]));
+      expect(worst).toBe(0);
+    }
+  });
+});
+
 describe("unvoicedFollow (音程なしの部分も移調に合わせる)", () => {
   /** The demo syllable with its hiss replaced by noise peaked near 5 kHz (a consonant has a colour, white noise has none). */
   function peakedMaterial(): Float32Array {

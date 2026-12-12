@@ -65,8 +65,8 @@ import { MaterialEditor, type TimeSelection } from "./ui/materialEditor";
 import { clock, RangePicker } from "./ui/rangePicker";
 import { isMidiFile } from "./song/midi";
 import { chopPlays } from "./song/chop";
-import { cutLabels } from "./instrument/cutName";
-import { fadesOf } from "./daw/model";
+import { cutLabels, materialLabel } from "./instrument/cutName";
+import { fadesOf, stopOf } from "./daw/model";
 import { RollPanel, type ChopCandidate, type InstrumentOption } from "./ui/rollPanel";
 import { steadyScore, steadyStretches, type SteadyStretch } from "./analysis/steady";
 import { evenStems, type RenderTrack } from "./daw/songRender";
@@ -2334,7 +2334,7 @@ function routeKeyboard(): void {
   const spec = rollPanel.kitSpec();
   if (songSide()) {
     const target = rollPanel.liveTarget();
-    client.setLive(target.instrument ?? editing, target.fx, true, target.chop, target.fades);
+    client.setLive(target.instrument ?? editing, target.fx, true, target.chop, target.fades, target.stop);
     client.setLiveKit(target.drum, spec.samples, spec.keys);
     return;
   }
@@ -3120,6 +3120,9 @@ function applyCurrentCut(): void {
 function rebuildCutSelect(): void {
   cutSelect.replaceChildren(...cuts.map((c, i) => el("option", { value: String(i), textContent: `${i + 1}. ${c.name}` })));
   cutSelect.value = String(current);
+  // (The list of materials names this one by its cuts' names — design.md 77.)
+  const option = material ? [...materialSelect.options].find((o) => o.value === material!.id) : undefined;
+  if (option && material) option.textContent = materialLabel(material.name, cuts);
   // One cut: nothing to choose yet (its name can still be changed).
   const single = cuts.length < 2;
   for (const node of [cutSelect, dupCutButton, removeCutButton]) node.hidden = single;
@@ -3877,6 +3880,7 @@ function songTracks(project: ReturnType<typeof rollPanel.snapshot>, only: string
     const mix = {
       // (The track's own fades: its cuts', or its clips'.)
       fades: fadesOf(t),
+      stop: stopOf(t),
       fx: t.fx,
       gain: t.gain,
       pan: t.pan,
@@ -4098,7 +4102,7 @@ function refreshInstruments(): void {
     m.cuts.forEach((cut, i) => {
       // (The cut being edited: its settings as they are now, not as they were last put away.)
       const p = material && m.id === material.id && i === current ? params : cut.params;
-      options.push({ id: instrumentId(m.id, cut.id), label: labels[k][i], note: Math.round(p.root), root: p.root, rings: (!p.sustainEnabled || p.sustainMode === "none") && !p.stopOnRelease });
+      options.push({ id: instrumentId(m.id, cut.id), label: labels[k][i], note: Math.round(p.root), root: p.root, oneShot: !p.sustainEnabled || p.sustainMode === "none", stops: p.stopOnRelease });
     }),
   );
   rollPanel.setInstruments(options, material && cuts[current] ? instrumentId(material.id, cuts[current].id) : null);
@@ -4201,7 +4205,8 @@ function switchMaterialFrom(id: string): void {
 
 function refreshMaterialSelect(): void {
   refreshMaterialTab();
-  materialSelect.replaceChildren(...[...library.values()].map(({ material: m }) => el("option", { value: m.id, textContent: m.name })));
+  // (Each with the names given to its cuts in front — design.md 77.)
+  materialSelect.replaceChildren(...[...library.values()].map(({ material: m, settings }) => el("option", { value: m.id, textContent: materialLabel(m.name, material && m.id === material.id ? cuts : (settings?.cuts ?? [])) })));
   if (material) materialSelect.value = material.id;
   // (One material: the list says nothing the name field does not.)
   materialSelect.hidden = library.size < 2;

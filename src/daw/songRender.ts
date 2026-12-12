@@ -38,6 +38,8 @@ export interface RenderTrack {
   glide?: number;
   /** The track's own fades, in place of its cuts' — its clips' on an audio track (null or absent = none of its own). */
   fades?: NoteFades | null;
+  /** The track's own 離したら止める, in place of its cuts' (null or absent = each cut's own). */
+  stop?: boolean | null;
   /** 長い音にビブラート (null or absent = off). */
   vibrato?: LongVibrato | null;
   /** しゃくり・フォール (null or absent = off). */
@@ -168,6 +170,7 @@ export async function renderSong(input: SongRenderInput, progress?: (share: numb
     }
     if (!sound) continue;
     sound.setFades?.(t.fades ?? null);
+    sound.setStop?.(t.stop ?? null);
     sounds.push(sound);
     tracks.push({ id: t.id, sound, notes: t.notes, kicks: !!t.samples, fx: t.fx, gain: t.gain, pan: t.pan, mute: t.mute, solo: t.solo, volumeAuto: t.volumeAuto, panAuto: t.panAuto });
   }

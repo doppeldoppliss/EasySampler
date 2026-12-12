@@ -146,6 +146,10 @@ export class EngineSound implements TrackSound {
   setFades(fades: NoteFades | null): void {
     this.engine.setFades(fades);
   }
+  /** The track's own 離したら止める, in place of the cut's (design.md 76). */
+  setStop(stop: boolean | null): void {
+    this.engine.setStop(stop);
+  }
   setLongVibrato(v: LongVibrato | null): void {
     this.engine.setLongVibrato(v);
   }
@@ -188,6 +192,7 @@ export class ChopSound implements TrackSound {
   private readonly held = new Map<number, EngineSound>();
   private bpm = 120;
   private fades: NoteFades | null = null;
+  private stop: boolean | null = null;
   private bufL = new Float32Array(128);
   private bufR = new Float32Array(128);
 
@@ -197,6 +202,7 @@ export class ChopSound implements TrackSound {
     for (const p of parts) {
       p.setTempo(this.bpm);
       p.setFades(this.fades);
+      p.setStop(this.stop);
     }
     for (const [note, p] of this.held) if (!parts.includes(p)) this.held.delete(note);
     this.parts = parts;
@@ -255,6 +261,11 @@ export class ChopSound implements TrackSound {
   setFades(fades: NoteFades | null): void {
     this.fades = fades;
     for (const p of this.parts) p.setFades(fades);
+  }
+  /** The track's own 離したら止める: every cut of the set. */
+  setStop(stop: boolean | null): void {
+    this.stop = stop;
+    for (const p of this.parts) p.setStop(stop);
   }
   /** Voices sounding, over all its cuts. */
   get sounding(): number {

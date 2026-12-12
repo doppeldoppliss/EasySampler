@@ -33,6 +33,8 @@ export interface TrackSpec extends MixSettings {
   glide?: number;
   /** The track's own fades, in place of its cuts' — on an audio track, its clips' (null or absent = none of its own). */
   fades?: NoteFades | null;
+  /** The track's own 離したら止める, in place of its cuts' (null or absent = each cut's own). */
+  stop?: boolean | null;
   /** 長い音にビブラート (null or absent = off). */
   vibrato?: LongVibrato | null;
   /** しゃくり・フォール (null or absent = off). */
@@ -52,7 +54,7 @@ export type ToEngine =
   // The keyboard: which instrument it plays, through which effects.
   // master: the keyboard goes through the master effects too (the 曲 view: heard as in the song); otherwise it bypasses them.
   // chop: the keyboard on a 音階セット track — each key plays its name's instrument.
-  | { type: "live"; instrument: string | null; fx: FxSettings | null; master?: boolean; chop?: ChopSpec | null; fades?: NoteFades | null }
+  | { type: "live"; instrument: string | null; fx: FxSettings | null; master?: boolean; chop?: ChopSpec | null; fades?: NoteFades | null; stop?: boolean | null }
   | { type: "noteOn"; note: number; velocity: number }
   | { type: "noteOff"; note: number }
   | { type: "allOff" }
@@ -60,7 +62,7 @@ export type ToEngine =
   | { type: "sample"; id: string; channels: DrumHits | null }
   | { type: "previewSample"; id: string }
   // A short note on an instrument (placing a note on a track's roll), apart from the keyboard.
-  | { type: "preview"; instrument: string; note: number; sec: number; fades?: NoteFades | null }
+  | { type: "preview"; instrument: string; note: number; sec: number; fades?: NoteFades | null; stop?: boolean | null }
   // A short note on the plain backing, in a 音色 (a 簡易シンセ track: placing a note, choosing its 音色).
   | { type: "previewSynth"; preset: string; note: number; sec: number }
   // A song: its tracks (replacing any), then play from `fromSec` at context frame `atFrame`.

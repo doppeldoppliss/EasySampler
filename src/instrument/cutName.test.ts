@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cutIsNamed, cutLabels } from "./cutName";
+import { cutIsNamed, cutLabels, materialLabel } from "./cutName";
 
 describe("音源の名前 (design.md 74)", () => {
   it("a name of the user's is anything but the app's own (音源 n, with a pitch, a copy) or nothing", () => {
@@ -31,5 +31,12 @@ describe("音源の名前 (design.md 74)", () => {
     ).toEqual([["a.wav / ド", "レ"], ["b.wav / ド"]]);
     // (A name that is another material's: the named one gives way.)
     expect(cutLabels([{ name: "声", cuts: [{ name: "音源 1" }] }, { name: "x", cuts: [{ name: "声 / 音源 1" }] }])).toEqual([["声 / 音源 1"], ["x / 声 / 音源 1"]]);
+  });
+it("a material in the list of materials: its cuts' given names first, its own after", () => {
+    expect(materialLabel("声.wav", [{ name: "音源 1" }, { name: "音源 2(C4)" }])).toBe("声.wav");
+    expect(materialLabel("声.wav", [])).toBe("声.wav");
+    expect(materialLabel("声.wav", [{ name: "ド" }])).toBe("ド(声.wav)");
+    expect(materialLabel("声.wav", [{ name: "ド" }, { name: "音源 2" }, { name: " レ " }])).toBe("ド・レ(声.wav)");
+    expect(materialLabel("声.wav", [{ name: "ド" }, { name: "レ" }, { name: "ミ" }, { name: "ファ" }, { name: "ソ" }])).toBe("ド・レ・ミ ほか 2(声.wav)");
   });
 });

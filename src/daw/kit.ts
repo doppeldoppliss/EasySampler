@@ -120,7 +120,7 @@ export interface Kit {
   slots: KitSlot[];
   /** Keys that do not sound in the song (design.md 87); the kit view's ▶ and the keyboard still play them. */
   mute?: number[];
-  /** With any here, only these keys sound in the song (a muted one stays silent). */
+  /** With any here, only these keys sound among the drums (a muted one stays silent), and the drum tracks count as soloed (model.ts soloOf). */
   solo?: number[];
 }
 

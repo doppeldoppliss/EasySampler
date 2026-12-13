@@ -9,7 +9,7 @@ import type { AutoPoint } from "../song/player";
 import type { RollPanel } from "../ui/rollPanel";
 import { balanceGains, EMPHASIS_DB, cleanEq, lowCutFor, madeByAuto, maskingDip, PUNCH_DB, PUNCH_STEPS, punchAttack, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_NEAR_DB, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus, bareForEcho, ECHO, echoable, echoDelay, echoMixFor, medianLength, withoutAutoDelay } from "./autoMix";
 import { KICK_KEYS } from "../song/player";
-import { BACKING, MAX_TRACK_GAIN, roomOf, tempoMapSec, withHarmony, type Tempo } from "./model";
+import { BACKING, MAX_TRACK_GAIN, roomOf, soloOf, tempoMapSec, withHarmony, type Tempo } from "./model";
 import { renderOff, type RenderMeasure } from "./renderClient";
 import type { MeasureAsk } from "./measureSong";
 import { audibility } from "../audio/ear";
@@ -323,8 +323,8 @@ export function installAutoMix(deps: AutoMixDeps): void {
 
   /** The tracks the mix lets through (not muted, not outside a solo) that have notes: what the automatic mixing works on. */
   function heardTracks(project: Snapshot): number[] {
-    const soloing = project.tracks.some((t) => t.solo);
-    return project.tracks.flatMap((t, i) => (t.notes.length && !t.mute && (!soloing || t.solo) ? [i] : []));
+    const soloing = project.tracks.some((t) => soloOf(project, t));
+    return project.tracks.flatMap((t, i) => (t.notes.length && !t.mute && (!soloing || soloOf(project, t)) ? [i] : []));
   }
 
   /**

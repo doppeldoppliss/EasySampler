@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BACKING, CHOP, ampOf, cutsOf, fadesOf, hasFades, playOf, stopOf, newAudioTrack, newDrumTrack, newTrack, playsCut, emptyProject, estimateKey, fromSongNotes, harmonizePitch, withHarmony, sanitizeProject, setTimeSig, shifted, snap, snapDown, songEnd, toSeqNotes, type Note } from "./model";
+import { BACKING, CHOP, soloOf, ampOf, cutsOf, fadesOf, hasFades, playOf, stopOf, newAudioTrack, newDrumTrack, newTrack, playsCut, emptyProject, estimateKey, fromSongNotes, harmonizePitch, withHarmony, sanitizeProject, setTimeSig, shifted, snap, snapDown, songEnd, toSeqNotes, type Note } from "./model";
 
 const note = (start: number, length: number, pitch: number): Note => ({ id: 0, start, length, pitch, velocity: 0.8 });
 
@@ -246,5 +246,19 @@ describe("強弱 (design.md 86)", () => {
     expect(sanitizeProject({ ...base, masterAutoScenes: true }).masterAutoScenes).toBe(true);
     expect(sanitizeProject({ ...base, masterAutoScenes: true, masterAuto: [] }).masterAutoScenes).toBe(false);
     expect(emptyProject().masterAutoScenes).toBe(false);
+  });
+});
+
+describe("the kit's solo and the tracks (design.md 88)", () => {
+  it("an instrument of the kit soloed solos the drum tracks: the other tracks fall silent like under a track's solo", () => {
+    const melody = { solo: false, kind: "melodic" };
+    const drums = { solo: false, kind: "drum" };
+    expect(soloOf({ kit: { solo: [38] } }, drums)).toBe(true);
+    expect(soloOf({ kit: { solo: [38] } }, melody)).toBe(false);
+    expect(soloOf({ kit: {} }, drums)).toBe(false);
+    expect(soloOf({ kit: { solo: [] } }, drums)).toBe(false);
+    // A track's own solo is as it was, with the kit's or without.
+    expect(soloOf({ kit: {} }, { ...melody, solo: true })).toBe(true);
+    expect(soloOf({ kit: { solo: [38] } }, { ...melody, solo: true })).toBe(true);
   });
 });

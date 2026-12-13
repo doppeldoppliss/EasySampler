@@ -563,6 +563,14 @@ export function dbToGain(db: number): number {
 export const DEFAULT_ROOM: Project["room"] = { shared: true, size: 0.45, damping: 0.55, preDelayMs: 25 };
 
 /** The room a song's player gets: its shared one, or none (each track's own reverb). */
+/**
+ * Whether a track is soloed as the song plays (design.md 88): its own solo, or — a drum track — an instrument of
+ * the kit soloed: the kit's solo silences the other tracks like a track's, not the other drums alone.
+ */
+export function soloOf(project: { kit: { solo?: number[] } }, t: { solo: boolean; kind: string }): boolean {
+  return t.solo || (t.kind === "drum" && !!project.kit.solo?.length);
+}
+
 export function roomOf(project: Pick<Project, "room">): { size: number; damping: number; preDelayMs: number } | null {
   return project.room.shared ? { size: project.room.size, damping: project.room.damping, preDelayMs: project.room.preDelayMs } : null;
 }

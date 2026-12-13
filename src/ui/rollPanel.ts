@@ -54,6 +54,7 @@ import {
   type Project,
   type ProjectMaterial,
   type Track,
+  soloOf,
   VOLUME_AUTO_MAX,
   type BeatPoint,
   longVibratoOf,
@@ -1840,7 +1841,7 @@ export class RollPanel {
   /** What the mixer gets for a track: volume, pan, mute, solo, effects and its lines (in seconds). */
   private mixOf(t: Track, fx: FxSettings = t.fx): MixSettings {
     const tempo = this.project;
-    return { gain: t.gain, pan: t.pan, mute: t.mute, solo: t.solo, fx, volumeAuto: autoToSec(t.volumeAuto, tempo), panAuto: autoToSec(t.panAuto, tempo) };
+    return { gain: t.gain, pan: t.pan, mute: t.mute, solo: soloOf(this.project, t), fx, volumeAuto: autoToSec(t.volumeAuto, tempo), panAuto: autoToSec(t.panAuto, tempo) };
   }
 
   private sendMasterAuto(): void {
@@ -2130,7 +2131,18 @@ export class RollPanel {
    */
   private mixControlsFor(t: Track, vertical = false) {
     const mute = button("M", `small toggle${t.mute ? " on" : ""}`, () => this.mix(t, (x) => (x.mute = !x.mute)), "ミュート");
-    const solo = button("S", `small toggle${t.solo ? " on" : ""}`, () => this.mix(t, (x) => (x.solo = !x.solo)), "ソロ");
+    // (A drum track is soloed by the kit's solo too — design.md 88: its S shows it, and takes that solo off.)
+    const kitSolo = () => t.kind === "drum" && !!this.project.kit.solo?.length;
+    const solo = button(
+      "S",
+      `small toggle${soloOf(this.project, t) ? " on" : ""}`,
+      () => {
+        if (!kitSolo()) return this.mix(t, (x) => (x.solo = !x.solo));
+        t.solo = false;
+        this.updateKit((k) => delete k.solo);
+      },
+      kitSolo() ? "ソロ(ドラムキットで楽器をソロにしています。押すと、その楽器のソロを解除します)" : "ソロ",
+    );
     // The volume in dB (0 dB = as it is, up to +6, the bottom = silent).
     const volume = el("input", { type: "range", min: String(FADER_FLOOR_DB), max: "6", step: "0.1", value: String(gainToDb(t.gain)), ariaLabel: `${t.name}の音量(dB)`, className: vertical ? "vertical-fader" : "" });
     volume.addEventListener("input", () => this.mix(t, (x) => (x.gain = dbToGain(Number(volume.value)))));
@@ -2158,7 +2170,7 @@ export class RollPanel {
     const links = this.mixLinks.get(t.id);
     if (!links) return;
     for (const b of links.mutes) b.classList.toggle("on", t.mute);
-    for (const b of links.solos) b.classList.toggle("on", t.solo);
+    for (const b of links.solos) b.classList.toggle("on", soloOf(this.project, t));
     const db = gainToDb(t.gain);
     for (const v of links.volumes) if (document.activeElement !== v || Math.abs(Number(v.value) - db) > 0.05) v.value = String(db);
     for (const x of links.texts) x.textContent = dbText(db);
@@ -2449,8 +2461,8 @@ export class RollPanel {
       this.info.textContent = `「強弱」が「なし」なので、マスター音量の線は引いていません${mine ? "(前に自動で引いた線を消しました)" : ""}。`;
       return;
     }
-    const soloing = p.tracks.some((t) => t.solo);
-    const heard = p.tracks.filter((t) => t.notes.length && !t.mute && (!soloing || t.solo));
+    const soloing = p.tracks.some((t) => soloOf(p, t));
+    const heard = p.tracks.filter((t) => t.notes.length && !t.mute && (!soloing || soloOf(p, t)));
     const list = scenes(barThickness(heard.map((t) => t.notes), p.beatsPerBar), DYNAMICS_DB[p.dynamics]);
     const line = sceneLine(list, p.beatsPerBar);
     if (!line.length) {
@@ -3833,12 +3845,12 @@ export class RollPanel {
    */
   private lightLamps(beat: number | null): void {
     const tracks = this.project.tracks;
-    const soloing = tracks.some((t) => t.solo);
+    const soloing = tracks.some((t) => soloOf(this.project, t));
     tracks.forEach((t, i) => {
       const lamp = this.trackLamps[i];
       if (!lamp) return;
       let on = false;
-      if (beat !== null && !t.mute && (!soloing || t.solo) && (t.kind === "audio" || t.instrument)) {
+      if (beat !== null && !t.mute && (!soloing || soloOf(this.project, t)) && (t.kind === "audio" || t.instrument)) {
         for (const n of t.notes) {
           if (n.start > beat) break;
           if (beat < n.start + Math.max(n.length, 0.25)) {

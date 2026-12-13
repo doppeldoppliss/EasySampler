@@ -67,7 +67,7 @@ import { clock, RangePicker } from "./ui/rangePicker";
 import { isMidiFile } from "./song/midi";
 import { chopPlays } from "./song/chop";
 import { cutLabels, materialLabel } from "./instrument/cutName";
-import { playOf } from "./daw/model";
+import { playOf, soloOf } from "./daw/model";
 import { RollPanel, type ChopCandidate, type InstrumentOption } from "./ui/rollPanel";
 import { steadyScore, steadyStretches, type SteadyStretch } from "./analysis/steady";
 import { evenStems, type RenderTrack } from "./daw/songRender";
@@ -2858,7 +2858,7 @@ function renderKitPanel(): void {
     mute.ariaLabel = `${pitchLabel(key)} ${drumName(key)}をミュート`;
     mute.ariaPressed = String(muted);
     const solo = button("S", `small toggle${soloed ? " on" : ""}`, () => rollPanel.updateKit((k) => toggleKitKey(k, "solo", key)));
-    solo.title = "ソロ: ドラムの中で、ソロにした楽器だけ鳴らします(ほかのトラックはそのまま)";
+    solo.title = "ソロ: ソロにした楽器だけ鳴らします。ほかのドラムも、メロディなどほかのトラックも消えます(一緒に聞きたいトラックは、そのトラックの S も押します)";
     solo.ariaLabel = `${pitchLabel(key)} ${drumName(key)}をソロ`;
     solo.ariaPressed = String(soloed);
     const parts: HTMLElement[] = [
@@ -4058,7 +4058,7 @@ function songTracks(project: ReturnType<typeof rollPanel.snapshot>, only: string
       gain: t.gain,
       pan: t.pan,
       mute: only === null ? t.mute : t.id !== only,
-      solo: only === null ? t.solo : false,
+      solo: only === null ? soloOf(project, t) : false,
       volumeAuto: renderLine(t.volumeAuto, project, range),
       panAuto: renderLine(t.panAuto, project, range),
     };
@@ -4198,8 +4198,8 @@ async function exportSong(kind: "wav" | "stems" | "mid"): Promise<void> {
         const rendered: { name: string; channels: [Float32Array, Float32Array] }[] = [];
         const used = new Set<string>();
         // (A track the mix silences — muted, or another soloed — is left out, as it is left out of the song.)
-        const soloing = project.tracks.some((t) => t.solo);
-        const withNotes = project.tracks.filter((t) => t.notes.length && !t.mute && (!soloing || t.solo));
+        const soloing = project.tracks.some((t) => soloOf(project, t));
+        const withNotes = project.tracks.filter((t) => t.notes.length && !t.mute && (!soloing || soloOf(project, t)));
         const silenced = project.tracks.filter((t) => t.notes.length).length - withNotes.length;
         for (let i = 0; i < withNotes.length; i++) {
           const t = withNotes[i];

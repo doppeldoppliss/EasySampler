@@ -228,3 +228,23 @@ describe("厚み (design.md 81)", () => {
     expect(sanitizeProject(base).tracks[0].fx.clip).toEqual({ on: true, thresholdDb: -9 });
   });
 });
+
+describe("強弱 (design.md 86)", () => {
+  it("a song kept before it takes 控えめ, and its master volume line is taken for the user's own", () => {
+    const base = JSON.parse(JSON.stringify(emptyProject()));
+    delete base.dynamics;
+    delete base.masterAutoScenes;
+    base.masterAuto = [{ beat: 0, value: 0.7 }, { beat: 8, value: 1 }];
+    const kept = sanitizeProject(base);
+    expect(kept.dynamics).toBe("light");
+    expect(kept.masterAutoScenes).toBe(false);
+    expect(kept.masterAuto.length).toBe(2);
+    expect(sanitizeProject({ ...base, dynamics: "off" }).dynamics).toBe("off");
+    expect(sanitizeProject({ ...base, dynamics: "strong" }).dynamics).toBe("strong");
+    expect(sanitizeProject({ ...base, dynamics: "more" }).dynamics).toBe("light");
+    // The mark survives with its line, and means nothing without one.
+    expect(sanitizeProject({ ...base, masterAutoScenes: true }).masterAutoScenes).toBe(true);
+    expect(sanitizeProject({ ...base, masterAutoScenes: true, masterAuto: [] }).masterAutoScenes).toBe(false);
+    expect(emptyProject().masterAutoScenes).toBe(false);
+  });
+});

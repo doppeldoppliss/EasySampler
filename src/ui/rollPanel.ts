@@ -87,7 +87,7 @@ import { armOnce, el } from "./dom";
 import { barThickness, sceneLine, scenes } from "../daw/dynamics";
 import type { Rounding } from "../fx/clip";
 import { autoNames, FAR_ABOVE, FAR_BELOW, rangeFromRoot, ROLE_NAMES, spreadPans, trackRoles, type Role } from "../daw/roles";
-import { EMPHASIS_DB, kickDuck, madeByAuto, medianLength, octaveFit, roomFor } from "../daw/autoMix";
+import { DYNAMICS_DB, EMPHASIS_DB, kickDuck, madeByAuto, medianLength, octaveFit, roomFor } from "../daw/autoMix";
 import { drumGuess, drumKeysText, songScale, type DrumGuess } from "../daw/drumGuess";
 import { KICK_KEYS } from "../song/player";
 import { PianoRoll } from "./pianoRoll";
@@ -135,8 +135,6 @@ const HARMONY_VOICES: [number, string][] = [
 /** Where 書き出す音量 is kept (this browser). */
 const LOUDNESS_KEY = "easysampler.exportLoudness";
 const REFERENCE_KEY = "easysampler.balanceReference";
-/** 場面の強弱を付ける: how far the thinnest scenes come down (dB). */
-const DYNAMICS_DB = 3;
 /** A fader's dB in words (−∞ at the bottom). */
 const dbText = (db: number) => (db <= FADER_FLOOR_DB ? "−∞ dB" : `${db > 0 ? "+" : db < 0 ? "−" : ""}${Math.abs(db).toFixed(1)} dB`);
 
@@ -662,6 +660,12 @@ export class RollPanel {
     el("option", { value: "light", textContent: "ディレイ: 控えめ" }),
     el("option", { value: "strong", textContent: "ディレイ: 強め" }),
   ]);
+  /** 強弱: how far 場面の強弱を付ける brings the thin scenes down (design.md 86). */
+  private readonly dynamicsSelect = el("select", { ariaLabel: "強弱", title: "「場面の強弱を付ける」(「まとめて自動ミックス」の中でも行います)が、薄い場面(鳴っているトラックが少ない所)をマスター音量の線でどこまで下げるか。控えめは最大 3 dB、強めは最大 5 dB。なし: 線を引きません(前に自動で引いた線は消します)。自分で引いたマスター音量の線は「まとめて自動ミックス」では変えません" }, [
+    el("option", { value: "off", textContent: "強弱: なし" }),
+    el("option", { value: "light", textContent: "強弱: 控えめ" }),
+    el("option", { value: "strong", textContent: "強弱: 強め" }),
+  ]);
   /** 厚み: how far 厚みを出す rounds the parts' peaks (design.md 81). */
   private readonly thickSelect = el("select", { ariaLabel: "厚み", title: "「厚みを出す」(「まとめて自動ミックス」の中でも行います)が、音源や簡易シンセで鳴らすパートのピークをどこまで丸めるか。控えめ: ピークと聞こえの大きさの差が 13 dB 以上のトラックを 12 dB まで(いちばん高いピークの 6 dB 下まで)。強め: 11 dB 以上のトラックを 10 dB まで(8 dB 下まで)。丸めるほど音は詰まって太くなりますが、歪みも増えます。なし: 丸めません(前に自動で入れた丸めは外します)" }, [
     el("option", { value: "off", textContent: "厚み: なし" }),
@@ -1003,10 +1007,10 @@ export class RollPanel {
       el("div", { className: "automix-box" }, [
         el("div", { className: "row tight" }, [
           el("span", { className: "control-label", textContent: "自動ミックス" }),
-          button("まとめて自動ミックス", "small primary", () => this.onAutoMixAll(), "トラック名(名前のないものだけ)→ パン(真ん中のままのトラックだけ)→ トラックの EQ → キックに合わせて沈める → 残響 → 和音・伴奏を広げる → メロディにディレイ → 厚み → 音量 → マスター EQ → 広がり → 密度を上げる を、この順で続けて行い、最後に診断を出します(「自分で入れた FX も整える」がオンなら、マスターのコンプも外します。場面の強弱は入りません)。下の設定を使います。それぞれ「元に戻す」で 1 段ずつ戻せます"),
+          button("まとめて自動ミックス", "small primary", () => this.onAutoMixAll(), "トラック名(名前のないものだけ)→ パン(真ん中のままのトラックだけ)→ トラックの EQ → キックに合わせて沈める → 残響 → 和音・伴奏を広げる → メロディにディレイ → 厚み → 音量 → マスター EQ → 広がり → 密度を上げる → 場面の強弱 を、この順で続けて行い、最後に診断を出します(「自分で入れた FX も整える」がオンなら、マスターのコンプも外します。自分で引いたマスター音量の線は変えません)。下の設定を使います。それぞれ「元に戻す」で 1 段ずつ戻せます"),
           button("ミックスを診断する", "small", () => this.onDiagnose(), "トラックを 1 本ずつと曲全体を書き出して、聞こえの大きさ・ピーク・気になる点を一覧にします(設定は変えません)"),
           button("密度を上げる", "small", () => this.onDensify(), "市販の曲に比べて音が薄い・ピークばかり高いときに。曲を書き出して測り、飛び出したピーク(ドラムの頭など)だけを丸める高さを決めて、マスターの「ピークを丸める」に入れます(ピークと聞こえの大きさの差を 12 dB まで、最大でもいちばん高いピークの 5 dB 下から)。再生でも書き出しでも効きます。音量や EQ を大きく変えたら押し直してください。元に戻すで戻せます。「まとめて自動ミックス」には入っていません"),
-          button("場面の強弱を付ける", "small", () => this.autoDynamics(), "曲全体の音量が一定に聞こえるときに。小節ごとに、鳴っているトラックの数・長さ・強さから厚みを測って場面に分け、薄い場面(鳴っているトラックが少ない所)を最大 3 dB 下げる「マスター音量の線」を引きます。厚い場面の頭には 1 拍前から戻ります。今あるマスター音量の線は置き換えます(元に戻すで戻せます)。「まとめて自動ミックス」には入っていません"),
+          button("場面の強弱を付ける", "small", () => this.autoDynamics(), "曲全体の音量が一定に聞こえるときに。小節ごとに、鳴っているトラックの数・長さ・強さから厚みを測って場面に分け、薄い場面(鳴っているトラックが少ない所)を、設定の「強弱」の深さ(控えめ 最大 3 dB、強め 最大 5 dB)まで下げる「マスター音量の線」を引きます。厚い場面の頭には 1 拍前から戻ります。今あるマスター音量の線は置き換えます(元に戻すで戻せます)。「まとめて自動ミックス」の中でも行いますが、そこでは自分で引いた線は置き換えません"),
         ]),
         el("div", { className: "row tight automix-settings" }, [
           el("label", { className: "inline fine", title: "マスター EQ で寄せる音域の形。標準 / 電子音・ボカロ系は低音と高音が多め / 生楽器系はなだらか" }, ["音域の目安 ", this.balanceSelect]),
@@ -1015,6 +1019,7 @@ export class RollPanel {
           el("label", { className: "inline fine" }, [this.wideSelect]),
           el("label", { className: "inline fine" }, [this.echoSelect]),
           el("label", { className: "inline fine" }, [this.thickSelect]),
+          el("label", { className: "inline fine" }, [this.dynamicsSelect]),
           el("label", { className: "inline fine", title: "オンにすると、自分で入れた FX も整えます: リバーブは量を役割の目安に(響きの質はそのまま。ベース・ドラム・速いパートは外す)、サイドチェーンは自動の目安に、EQ はつまみを残してローカットを足す(ベースは低い音を削らない位置に)、ベースのコーラス・ステレオ幅・オートパン・ディレイ・リバーブは外す、ディレイは 30% まで。コンプ・サチュレーションなど音色の FX は触りません" }, [this.tidyOwnBox, " 自分で入れた FX も整える"]),
         ]),
         el("details", { className: "automix-steps" }, [
@@ -1133,6 +1138,12 @@ export class RollPanel {
       this.scheduleSave();
       this.commit();
       this.info.textContent = "広がりを変えました。「和音・伴奏を広げる」(または「まとめて自動ミックス」)を押すと反映されます。";
+    });
+    this.dynamicsSelect.addEventListener("change", () => {
+      this.project.dynamics = this.dynamicsSelect.value === "off" || this.dynamicsSelect.value === "strong" ? this.dynamicsSelect.value : "light";
+      this.scheduleSave();
+      this.commit();
+      this.info.textContent = "強弱を変えました。「場面の強弱を付ける」(または「まとめて自動ミックス」)を押すと反映されます。";
     });
     this.echoSelect.addEventListener("change", () => {
       this.project.echo = this.echoSelect.value === "off" || this.echoSelect.value === "strong" ? this.echoSelect.value : "light";
@@ -1813,6 +1824,8 @@ export class RollPanel {
     const mode = this.laneSelect.value;
     if (mode === "master") {
       this.project.masterAuto = points;
+      // (Changed by hand: the user's own from here on — まとめて自動ミックス leaves it.)
+      this.project.masterAutoScenes = false;
       this.sendMasterAuto();
     } else if (mode === "volume" || mode === "pan") {
       const t = this.track;
@@ -2411,30 +2424,52 @@ export class RollPanel {
   }
 
   /**
-   * 場面の強弱を付ける (design.md 43): the master volume line drawn from the arrangement — the thin scenes (few
-   * tracks sounding) down by up to DYNAMICS_DB, the full ones as they are. It replaces the line there is.
+   * 場面の強弱を付ける (design.md 43, 86): the master volume line drawn from the arrangement — the thin scenes (few
+   * tracks sounding) down by up to the song's 強弱, the full ones as they are. By its own button it replaces the
+   * line there is; in まとめて自動ミックス (`keepOwn`) a line the user drew, or changed, is left. "off" takes the
+   * line it drew away. Nothing changes (and no step to undo is made) when the line is already what it would draw.
    */
-  autoDynamics(): void {
+  autoDynamics(keepOwn = false): void {
     const p = this.project;
+    const mine = p.masterAutoScenes && p.masterAuto.length > 0;
+    const set = (line: BeatPoint[]) => {
+      p.masterAuto = line;
+      p.masterAutoScenes = line.length > 0;
+      this.sendMasterAuto();
+      this.showLane();
+      this.scheduleSave();
+      this.commit();
+    };
+    if (keepOwn && p.masterAuto.length && !mine) {
+      this.info.textContent = "マスター音量の線は自分で引いてあるので、そのままにしました(自動の線に置き換えるには「場面の強弱を付ける」を押します)。";
+      return;
+    }
+    if (p.dynamics === "off") {
+      if (mine) set([]);
+      this.info.textContent = `「強弱」が「なし」なので、マスター音量の線は引いていません${mine ? "(前に自動で引いた線を消しました)" : ""}。`;
+      return;
+    }
     const soloing = p.tracks.some((t) => t.solo);
     const heard = p.tracks.filter((t) => t.notes.length && !t.mute && (!soloing || t.solo));
-    const list = scenes(barThickness(heard.map((t) => t.notes), p.beatsPerBar), DYNAMICS_DB);
+    const list = scenes(barThickness(heard.map((t) => t.notes), p.beatsPerBar), DYNAMICS_DB[p.dynamics]);
     const line = sceneLine(list, p.beatsPerBar);
     if (!line.length) {
+      if (mine && heard.length) set([]);
       this.info.textContent = heard.length
-        ? "場面ごとの厚み(鳴っているトラックの数)にほとんど差がないので、線は引きませんでした。強弱を付けるには、静かにしたい場面でトラックを休ませるか、曲の画面の下の欄「マスター音量の線」を手で引いてください。"
+        ? `場面ごとの厚み(鳴っているトラックの数)にほとんど差がないので、線は引きませんでした${mine ? "(前に自動で引いた線は消しました)" : ""}。強弱を付けるには、静かにしたい場面でトラックを休ませるか、曲の画面の下の欄「マスター音量の線」を手で引いてください。`
         : "測れるトラック(音符があり、ミュートしていないもの)がありません。";
       return;
     }
-    const had = p.masterAuto.length > 0;
-    p.masterAuto = line;
-    this.sendMasterAuto();
-    this.showLane();
-    this.scheduleSave();
-    this.commit();
     const down = list.filter((s) => s.db < 0);
     const said = down.slice(0, 6).map((s) => `${s.from + 1}〜${s.to} 小節 ${s.db.toFixed(1).replace("-", "−")} dB`);
-    this.info.textContent = `曲を ${list.length} つの場面に分け、薄い場面 ${down.length} か所を下げるマスター音量の線を引きました(${said.join("、")}${down.length > said.length ? " ほか" : ""})。${had ? "前のマスター音量の線は置き換えました。" : ""}曲の画面の下の欄を「マスター音量の線」にすると見えて、手で直せます。「元に戻す」(Ctrl + Z)で戻せます。`;
+    const what = `${said.join("、")}${down.length > said.length ? " ほか" : ""}`;
+    if (mine && JSON.stringify(p.masterAuto) === JSON.stringify(line)) {
+      this.info.textContent = `マスター音量の線は、前に自動で引いたままです(薄い場面 ${down.length} か所: ${what})。`;
+      return;
+    }
+    const had = p.masterAuto.length > 0;
+    set(line);
+    this.info.textContent = `曲を ${list.length} つの場面に分け、薄い場面 ${down.length} か所を下げるマスター音量の線を引きました(${what})。${had ? "前のマスター音量の線は置き換えました。" : ""}曲の画面の下の欄を「マスター音量の線」にすると見えて、手で直せます。深さは設定の「強弱」で変えられます。「元に戻す」(Ctrl + Z)で戻せます。`;
   }
 
   /** トラック名を自動で付ける: the nameless tracks named by what they play. */
@@ -4113,6 +4148,7 @@ export class RollPanel {
     this.chordsLevelSelect.value = String(this.project.chordsLevelDb);
     this.thickSelect.value = this.project.thick;
     this.echoSelect.value = this.project.echo;
+    this.dynamicsSelect.value = this.project.dynamics;
     this.wideSelect.value = this.project.wide;
     this.drawSeekLoop();
     // (Bars shown as numbers: a range off the bar lines shows its fraction.)

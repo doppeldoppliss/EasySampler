@@ -639,7 +639,8 @@ export function installAutoMix(deps: AutoMixDeps): void {
    * まとめて自動ミックス (design.md 37): the automatic steps in the order they build on — the clean-up EQ, the ducking,
    * the rooms (what the volumes are then measured through), the volumes, and the master EQ (on the mix as it now
    * is), the width, and 密度を上げる last (its height is in dBFS: everything before it changes it). Each stays its
-   * own step to undo. 場面の強弱 is not in it: it changes what the song is, not how it is mixed.
+   * own step to undo. 場面の強弱 comes after them all (design.md 86): its line is read from the notes, and no step
+   * measures through it (only the diagnosis, which says what the song came out as).
    */
   async function autoMixAll(): Promise<void> {
     if (lock.busy) return;
@@ -696,6 +697,9 @@ export function installAutoMix(deps: AutoMixDeps): void {
     note("キックの立ち上がり");
     await densify();
     note("密度");
+    // (A line the user drew is left: `true`.)
+    rollPanel.autoDynamics(true);
+    note("強弱(場面)");
     // Last, the diagnosis of what came out (it changes nothing).
     await diagnoseMix();
     said.push(`診断: ${rollPanel.info.textContent}`);

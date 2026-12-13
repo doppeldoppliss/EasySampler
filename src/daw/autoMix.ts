@@ -287,6 +287,13 @@ const withoutAuto = (c: FxSettings["chorus"]): FxSettings["chorus"] => ({ on: fa
  * `sideDb` under the voice (measured as the part's side against its mid from 400 Hz up: with the part in the
  * middle, the side is the echoes alone). Which — or none — is the song's setting (`Project.echo`).
  */
+/**
+ * 強弱 (design.md 86): how far 場面の強弱を付ける — in まとめて自動ミックス too — brings the song's thinnest scenes
+ * down on the master volume line (dB); "off": no line.
+ */
+export type Dynamics = "off" | "light" | "strong";
+export const DYNAMICS_DB: Record<Exclude<Dynamics, "off">, number> = { light: 3, strong: 5 };
+
 export type Echo = "off" | "light" | "strong";
 export const ECHO: Record<Exclude<Echo, "off">, { sideDb: number }> = { light: { sideDb: -20 }, strong: { sideDb: -15 } };
 export const ECHO_REF_MIX = DEFAULT_FX.delay.mix;

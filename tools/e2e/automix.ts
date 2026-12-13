@@ -90,7 +90,7 @@ try {
         seconds: (performance.now() - t0) / 1000,
         tracks: p.tracks.map((t: any) => ({ echo: t.fx.delay.on && t.fx.delay.auto ? t.fx.delay.mix : null, wide: t.fx.chorus.on && t.fx.chorus.auto ? t.fx.chorus.mix : null, thick: t.fx.clip.on && t.fx.clip.auto ? t.fx.clip.thresholdDb : null, name: t.name, db: 20 * Math.log10(t.gain), pan: t.pan, eq: t.fx.eq.on ? `${t.fx.eq.lowCutHz}/${t.fx.eq.midDb}@${Math.round(t.fx.eq.midHz)}` : "off", duck: t.fx.duck.on ? t.fx.duck.depthDb : 0, room: t.fx.reverb.on ? t.fx.reverb.mix : 0, attack: t.fx.transient.on ? t.fx.transient.attackDb : 0 })),
         kit: p.kit.slots.map((k: any) => `${k.key} ×${k.gain}${k.fx?.transient.on ? ` attack +${k.fx.transient.attackDb}${k.fx.transient.auto ? " (auto)" : ""}` : ""}`).join(", "),
-        master: { eq: `cut ${p.masterFx.eq.lowCutHz}/${p.masterFx.eq.lowDb}@${p.masterFx.eq.lowHz}/${p.masterFx.eq.midDb}@${Math.round(p.masterFx.eq.midHz)}/${p.masterFx.eq.highDb}`, width: p.masterFx.width.on ? p.masterFx.width.side : 1, clip: p.masterFx.clip.on ? p.masterFx.clip.thresholdDb : null },
+        master: { eq: `cut ${p.masterFx.eq.lowCutHz}/${p.masterFx.eq.lowDb}@${p.masterFx.eq.lowHz}/${p.masterFx.eq.midDb}@${Math.round(p.masterFx.eq.midHz)}/${p.masterFx.eq.highDb}`, width: p.masterFx.width.on ? p.masterFx.width.side : 1, clip: p.masterFx.clip.on ? p.masterFx.clip.thresholdDb : null, line: `${p.masterAutoScenes ? "auto " : ""}${JSON.stringify(p.masterAuto)}` },
       };
     });
   const once = await run();
@@ -124,6 +124,11 @@ try {
   if (!(widened[0].wide! >= 0.1 && widened[0].wide! <= 0.6)) fail(`the chorus amount is out of range: ${widened[0].wide}`);
   console.log(`✓ 広げる: ${widened.map((t) => `${t.name} chorus ${Math.round(t.wide! * 100)}%`).join(", ")}`);
   // The melody's delay (design.md 83): this melody is slow enough for a room, so it gets the room and no delay.
+  // 場面の強弱 (design.md 86): in the run, after the mix; its line is the automatic one or there is none.
+  const sceneSaid = step("強弱\\(場面\\)");
+  if (!/線を引きました|線は引きませんでした/.test(sceneSaid)) fail(`the scene dynamics said: "${sceneSaid}"`);
+  if (/線を引きました/.test(sceneSaid) !== once.master.line.startsWith("auto ")) fail(`the master volume line does not match what was said: ${once.master.line}`);
+  console.log(`✓ 場面の強弱: ${/線を引きました/.test(sceneSaid) ? "a line drawn" : "no line (the scenes are of one thickness)"}`);
   const echoSaid = step("ディレイ\\(メロディ\\)");
   if (!echoSaid) fail("the delay step said nothing");
   const echoed = (once.tracks as { name: string; echo: number | null; room: number }[]).filter((t) => t.echo !== null);
@@ -165,6 +170,7 @@ try {
   });
   if (once.kit !== twice.kit) moved.push(`kit ${once.kit} → ${twice.kit}`);
   if (once.master.eq !== twice.master.eq) moved.push(`master EQ ${once.master.eq} → ${twice.master.eq}`);
+  if (once.master.line !== twice.master.line) moved.push(`master volume line ${once.master.line} → ${twice.master.line}`);
   if (once.master.width !== twice.master.width) moved.push(`width ${once.master.width} → ${twice.master.width}`);
   if (Math.abs((once.master.clip ?? 0) - (twice.master.clip ?? 0)) > 0.25 || (once.master.clip === null) !== (twice.master.clip === null)) moved.push(`rounding ${once.master.clip} → ${twice.master.clip} dBFS`);
   if (moved.length) fail(`a second run changed what the first set:\n  ${moved.join("\n  ")}`);

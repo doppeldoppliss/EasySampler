@@ -60,6 +60,42 @@ describe("場面の強弱", () => {
     expect(scenes([...bars(4), ...bars(3.6), ...bars(4)], 3).map((s) => s.db)).toEqual([0]);
   });
 
+  it("keeps a part at one level: its first bars before all the tracks are in, and a bar where one rests (design.md 95)", () => {
+    // A pick-up, a part whose last tracks come in two bars late, a bridge, the part again (three bars late, one track resting in a bar), the bridge, the part.
+    const level = [0.18, 0.18, 0.7, 0.74, ...Array(10).fill(1), 0.66, 0.62, 0.65, 0.85, 0.69, 0.73, 0.96, 0.96, 0.96, 0.96, 0.96, 0.75, 0.98, 0.98, 0.96, 0.94, 0.66, 0.62, 0.65, 0.85, 0.69, 0.73, 0.96, 0.96];
+    expect(scenes(level, 5).map((s) => [s.from, s.to, s.db])).toEqual([
+      [0, 2, -5],
+      [2, 14, 0],
+      [14, 17, -3.5],
+      [17, 30, 0],
+      [30, 33, -3.5],
+      [33, 38, 0],
+    ]);
+    const bars = (x: number, n = 4) => Array<number>(n).fill(x);
+    // Four bars are a scene of their own (a build before the full part), and so is a thinner scene after a full one.
+    expect(scenes([...bars(0.5, 8), ...bars(0.75), ...bars(1, 8)], 4).map((s) => s.db)).toEqual([-4, -2, 0]);
+    expect(scenes([...bars(1, 8), ...bars(0.75, 2), ...bars(0.5, 8), ...bars(1, 8)], 4).map((s) => s.db)).toEqual([0, -2, -4, 0]);
+    // The same three bars at the head of the full part go with it; at the song's start they are an intro.
+    expect(scenes([...bars(0.5, 8), ...bars(0.75, 3), ...bars(1, 8)], 4).map((s) => [s.from, s.to, s.db])).toEqual([
+      [0, 8, -4],
+      [8, 19, 0],
+    ]);
+    expect(scenes([...bars(0.75, 3), ...bars(1, 8), ...bars(0.5, 8)], 4).map((s) => s.db)).toEqual([-2, 0, -4]);
+    // A climb of two short steps: the upper one goes with the part, the lower one stays.
+    expect(scenes([...bars(0.5, 8), ...bars(0.65, 2), ...bars(0.8, 2), ...bars(1, 8)], 4).map((s) => [s.from, s.to, s.db])).toEqual([
+      [0, 8, -4],
+      [8, 10, -3],
+      [10, 20, 0],
+    ]);
+    // Two bars barely thicker than the thinnest scene are still that scene's, not the part's head.
+    expect(scenes([...bars(0.3, 8), ...bars(0.42, 2), ...bars(1, 8)], 4).map((s) => [s.from, s.to, s.db])).toEqual([
+      [0, 10, -4],
+      [10, 18, 0],
+    ]);
+    // Within 10% of the full scenes is full.
+    expect(scenes([...bars(1, 8), ...bars(0.92, 8), ...bars(0.5, 8)], 4).map((s) => s.db)).toEqual([0, -4]);
+  });
+
   it("draws nothing for a song of one thickness, or with no notes", () => {
     expect(sceneLine(scenes(barThickness([held(0, 16), held(0, 16)], 4), 3), 4)).toEqual([]);
     expect(scenes(barThickness([], 4), 3)).toEqual([]);

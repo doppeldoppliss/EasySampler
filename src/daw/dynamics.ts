@@ -20,6 +20,14 @@ const MIN_SCENE_BARS = 2;
  */
 const THIN_LEAST = 0.5;
 const THIN_MOST = 0.85;
+/** A scene this near the full ones (of the full thickness) is a full one: a part does not step by half a dB where one track rests. */
+const FULL_FROM = 0.9;
+/**
+ * The head of a part (design.md 95): a scene of up to this many bars that stands between a thinner scene and a
+ * fuller one — the part has begun and some of its tracks come in a few bars later. It is given what the fuller
+ * scene is given, so the part is one level from its first bar. (A four-bar phrase is a scene of its own.)
+ */
+const HEAD_BARS = 3;
 /** The line moves between two scenes over this long (beats): up before the bar line (the full scene starts at its level), down after it. */
 const RAMP_BEATS = 1;
 
@@ -60,7 +68,8 @@ export function barThickness(tracks: readonly (readonly Note[])[], beatsPerBar: 
 /**
  * The song's scenes and what each comes down by: bars of about one thickness together, the thickness measured
  * against the full bars' (the 90th percentile), the thinnest scene down by `depthDb` and the others in between (in
- * 0.5 dB steps; scenes that end on the same value are one).
+ * 0.5 dB steps; scenes that end on the same value are one). A scene within 10% of the full ones is full, and the
+ * few bars a part starts with before all its tracks are in (HEAD_BARS) go with the part.
  */
 export function scenes(thickness: readonly number[], depthDb: number): Scene[] {
   const sounding = thickness.filter((x) => x > 0).sort((a, b) => a - b);
@@ -95,18 +104,22 @@ export function scenes(thickness: readonly number[], depthDb: number): Scene[] {
   }
   // (A scene is as thick as its middle bar: a one-bar break that joined it does not pull the whole scene down.)
   const median = (p: { from: number; to: number }) => level.slice(p.from, p.to).sort((a, b) => a - b)[(p.to - p.from) >> 1];
-  const thinnest = Math.min(...parts.map(median));
+  const own = parts.map(median);
+  const thinnest = Math.min(...own);
   const floor = Math.min(THIN_MOST, Math.max(THIN_LEAST, thinnest));
+  // (Not a head: a scene thin enough to take the whole depth, and the step before a head — a climb of several steps keeps its lower ones.)
+  const head = parts.map((p, k) => k > 0 && k < parts.length - 1 && p.to - p.from <= HEAD_BARS && own[k] > floor && own[k - 1] < own[k] && own[k] < own[k + 1]);
   const out: Scene[] = [];
-  for (const p of parts) {
-    const l = median(p);
+  parts.forEach((p, k) => {
+    const mine = head[k] && !head[k + 1] ? own[k + 1] : own[k];
+    const l = mine >= FULL_FROM ? 1 : mine;
     const db = thinnest > THIN_MOST ? 0 : -Math.round(2 * depthDb * Math.min(1, Math.max(0, (1 - l) / (1 - floor)))) / 2 || 0;
     const last = out[out.length - 1];
     if (last && last.db === db) {
       last.level = (last.level * (last.to - last.from) + l * (p.to - p.from)) / (p.to - last.from);
       last.to = p.to;
     } else out.push({ from: p.from, to: p.to, level: l, db });
-  }
+  });
   return out;
 }
 

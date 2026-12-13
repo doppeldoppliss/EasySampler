@@ -1353,6 +1353,10 @@ body.keys-pinned {
   border: 1px solid var(--line);
   border-radius: 8px;
 }
+/* (A muted — or not soloed — instrument: its row dimmed but for the M and S buttons.) */
+.kit-row.unheard > :not(.toggle) {
+  opacity: 0.5;
+}
 .kit-row.own {
   border-color: var(--accent);
 }

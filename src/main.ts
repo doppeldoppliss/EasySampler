@@ -74,7 +74,7 @@ import { evenStems, type RenderTrack } from "./daw/songRender";
 import { renderOff } from "./daw/renderClient";
 import { installAutoMix } from "./daw/autoMixRun";
 import { writeMidi } from "./daw/midiWrite";
-import { COMMON_KEYS, detectOnset, guessKey, hitFx, isShaped, KEY_FAMILIES, newSlot, SHAPE_DEFAULT, SHAPE_RANGE, shapeFor, slotFor, soundKey, type Kit, type KitSlot, type ShapeKnob } from "./daw/kit";
+import { COMMON_KEYS, detectOnset, guessKey, hitFx, isShaped, KEY_FAMILIES, kitHears, toggleKitKey, newSlot, SHAPE_DEFAULT, SHAPE_RANGE, shapeFor, slotFor, soundKey, type Kit, type KitSlot, type ShapeKnob } from "./daw/kit";
 import { bakeHit, bakeHits, hitSignature, usualHit, type HitAudio } from "./daw/kitBake";
 import { hitLevelDb } from "./daw/kitBalance";
 import type { HitSet } from "./song/sounds";
@@ -2500,6 +2500,23 @@ kitOneInput.addEventListener("change", () => {
 const kitStatus = el("p", { className: "fine", role: "status" });
 const kitList = el("div", { className: "kit-list" });
 const kitAddKey = el("select", { ariaLabel: "鍵を追加" });
+/** 使っていない楽器を隠す (design.md 87): kept in the browser, for every project. */
+const KIT_HIDE_KEY = "easysampler.kitHideUnused";
+const kitHideUnused = el("input", { type: "checkbox", ariaLabel: "使っていない楽器を隠す" });
+kitHideUnused.checked = safeStorage(KIT_HIDE_KEY) === "1";
+kitHideUnused.addEventListener("change", () => {
+  safeStorage(KIT_HIDE_KEY, kitHideUnused.checked ? "1" : null);
+  renderKitPanel();
+});
+const kitHiddenNote = el("span", { className: "fine" });
+/** ミュート・ソロを解除: every instrument sounds again. */
+const kitSilence = button("ミュート・ソロを解除", "small", () =>
+  rollPanel.updateKit((k) => {
+    delete k.mute;
+    delete k.solo;
+  }),
+);
+kitSilence.hidden = true;
 const GM_RANGE = Array.from({ length: 47 }, (_, i) => 35 + i);
 
 /**
@@ -2803,7 +2820,15 @@ function renderKitPanel(): void {
   const kit = rollPanel.kit;
   // (The keys the song's drums use are listed too: a MIDI file's snare may be on 40, not 38.)
   const used = rollPanel.drumKeyCounts();
-  const keys = [...new Set([...COMMON_KEYS, ...kit.slots.map((s) => s.key), ...used.keys()])].sort((a, b) => a - b);
+  const every = [...new Set([...COMMON_KEYS, ...kit.slots.map((s) => s.key), ...used.keys()])].sort((a, b) => a - b);
+  // 使っていない楽器を隠す (design.md 87): a key the song does not strike, with no sound or 音作り of its own and no
+  // mute or solo on it, is left out of the list (「鍵を追加」 still offers it).
+  const inUse = (key: number) => used.has(key) || !!slotFor(kit, key) || !!kit.mute?.includes(key) || !!kit.solo?.includes(key);
+  const keys = kitHideUnused.checked ? every.filter(inUse) : every;
+  const hidden = every.length - keys.length;
+  kitHiddenNote.textContent = hidden ? `(${hidden} 個を隠しています)` : "";
+  const soloing = !!kit.solo?.length;
+  kitSilence.hidden = !soloing && !kit.mute?.length;
   const ms = (v: number) => String(Math.round(v * 1000));
   const rows = keys.map((key) => {
     const slot = slotFor(kit, key);
@@ -2825,11 +2850,24 @@ function renderKitPanel(): void {
       kitFileKey = key;
       kitOneInput.click();
     });
+    // ミュート・ソロ (design.md 87): this instrument's notes in the song (▶ and the keyboard still sound it).
+    const muted = !!kit.mute?.includes(key);
+    const soloed = !!kit.solo?.includes(key);
+    const mute = button("M", `small toggle${muted ? " on" : ""}`, () => rollPanel.updateKit((k) => toggleKitKey(k, "mute", key)));
+    mute.title = "ミュート: 曲の中でこの楽器だけ鳴らしません(▶ と鍵盤では鳴ります)";
+    mute.ariaLabel = `${pitchLabel(key)} ${drumName(key)}をミュート`;
+    mute.ariaPressed = String(muted);
+    const solo = button("S", `small toggle${soloed ? " on" : ""}`, () => rollPanel.updateKit((k) => toggleKitKey(k, "solo", key)));
+    solo.title = "ソロ: ドラムの中で、ソロにした楽器だけ鳴らします(ほかのトラックはそのまま)";
+    solo.ariaLabel = `${pitchLabel(key)} ${drumName(key)}をソロ`;
+    solo.ariaPressed = String(soloed);
     const parts: HTMLElement[] = [
       el("span", { className: "kit-key num", textContent: `${pitchLabel(key)}` }),
       el("strong", { className: "kit-drum", textContent: drumName(key) }),
       el("span", { className: "fine kit-name", textContent: kitSoundText(key, slot?.sample ? `${slot.name}(${lengthSec.toFixed(2)} 秒)` : null, used) }),
       play,
+      mute,
+      solo,
       choose,
     ];
     if (slot?.sample && audio) {
@@ -2880,7 +2918,7 @@ function renderKitPanel(): void {
     }
     // (The effects panel, while it shows this drum's own, sits under its row.)
     if (fxTarget === "drum" && fxDrum === key && view === "kit") parts.push(fxPanel);
-    const row = el("div", { className: `kit-row${slot?.sample ? " own" : ""}` }, parts);
+    const row = el("div", { className: `kit-row${slot?.sample ? " own" : ""}${kitHears(kit, key) ? "" : " unheard"}` }, parts);
     // A file dropped on a row goes to that key.
     row.addEventListener("dragover", (e) => {
       e.preventDefault();
@@ -3031,6 +3069,11 @@ const kitPanel = el("section", { className: "panel kit-panel" }, [
     className: "fine help",
     textContent: "鍵(GM ドラムの配置)ごとに 1 つの音を、録音どおりに 1 回鳴らします。ファイル名(kick・snare・hihat・clap・crash など)から鍵を自動で決めます。行にファイルをドロップするとその鍵に入ります。素材の画面で波形を選んで「ドラムキットへ」でも送れます。音のない鍵は簡易ドラムで鳴り、「種類」で音の系統(タイト、ファット、808 風など)を選べます。選ぶと「音作り」のつまみがまとめて変わり、そこから手で直せます。入れた音は「響き」で鳴り方(太く、胴鳴りを足す、タイトなど)を選べます。どの鍵も「音作り」で、高さ・長さ・アタック・明るさ・太さ・歪み・パン・逆再生を楽器ごとに変えられます(簡易ドラムは音色のつまみと音量も。入れた音は、頭の音程の落ち方と、決めた高さで鳴り続ける「共鳴」も)。「強さで音色」は音符の強さで音色も変え、「揺らぎ」は連打を毎回少し違う音にします。「音作り」の中の「FX」で、EQ・コンプ・ディレイ・リバーブなどもその楽器だけにかけられます。ドラムトラックの FX は、その後ろに全体へかかります。この画面では鍵盤がキットを鳴らします。",
   }),
+  el("div", { className: "row" }, [
+    el("label", { className: "inline fine", title: "曲で鳴らしておらず、自分の音も音作りも入れていない楽器を一覧から外します(下の「鍵を追加」でいつでも出せます)。この設定はブラウザに残り、どのプロジェクトにも効きます" }, [kitHideUnused, " 使っていない楽器を隠す"]),
+    kitHiddenNote,
+    kitSilence,
+  ]),
   kitList,
   el("div", { className: "row" }, [
     el("label", { className: "inline fine" }, ["鍵を追加 ", kitAddKey]),
@@ -4037,7 +4080,8 @@ function songTracks(project: ReturnType<typeof rollPanel.snapshot>, only: string
     }
     // (音階セット: no portamento — a slide cannot go from one recording to another.)
     const glide = t.instrument === CHOP ? 0 : t.glide;
-    const all = toSeqNotes(t.kind === "melodic" ? withHarmony(t.notes, t.harmony, glide) : t.notes, project, t.kind !== "drum" && glide > 0, t.kind === "melodic" ? seqExprOf(t) : undefined);
+    // (A drum track: without the notes of the kit's muted — or not soloed — instruments, as it plays on the page.)
+    const all = toSeqNotes(t.kind === "melodic" ? withHarmony(t.notes, t.harmony, glide) : t.notes.filter((n) => kitHears(project.kit, n.pitch)), project, t.kind !== "drum" && glide > 0, t.kind === "melodic" ? seqExprOf(t) : undefined);
     const notes = range ? loopNotes(all, range.startSec, range.lengthSec) : all;
     if (t.kind === "drum") {
       // The kit: each key its sound (as the engine has it), or the plain drum sound.

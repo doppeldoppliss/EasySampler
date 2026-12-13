@@ -118,6 +118,24 @@ export function isShaped(slot: KitSlot): boolean {
 
 export interface Kit {
   slots: KitSlot[];
+  /** Keys that do not sound in the song (design.md 87); the kit view's ▶ and the keyboard still play them. */
+  mute?: number[];
+  /** With any here, only these keys sound in the song (a muted one stays silent). */
+  solo?: number[];
+}
+
+/** Whether a key's notes sound in the song: not muted, and — when any key is soloed — one of those. */
+export function kitHears(kit: Kit, key: number): boolean {
+  if (kit.mute?.includes(key)) return false;
+  return !kit.solo?.length || kit.solo.includes(key);
+}
+
+/** A key's mute or solo switched (the list kept in order, dropped when empty). */
+export function toggleKitKey(kit: Kit, what: "mute" | "solo", key: number): void {
+  const now = kit[what] ?? [];
+  const next = now.includes(key) ? now.filter((k) => k !== key) : [...now, key].sort((a, b) => a - b);
+  if (next.length) kit[what] = next;
+  else delete kit[what];
 }
 
 /** The keys a kit shows first: the common GM drums, kick up. */
@@ -233,7 +251,8 @@ export function keyLabel(kit: Kit, key: number): string {
 }
 
 export function sanitizeKit(raw: unknown): Kit {
-  const r = (raw && typeof raw === "object" ? raw : {}) as { slots?: unknown };
+  const r = (raw && typeof raw === "object" ? raw : {}) as { slots?: unknown; mute?: unknown; solo?: unknown };
+  const keyList = (v: unknown) => (Array.isArray(v) ? [...new Set(v.filter((k): k is number => Number.isInteger(k) && k >= 0 && k <= 127))].sort((a, b) => a - b) : []);
   if (!Array.isArray(r.slots)) return emptyKit();
   const num = (v: unknown, d: number, lo: number, hi: number) => (typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d);
   const seen = new Set<number>();
@@ -271,7 +290,9 @@ export function sanitizeKit(raw: unknown): Kit {
       ...(typeof o.balanced === "number" && Number.isFinite(o.balanced) ? { balanced: o.balanced } : {}),
     });
   }
-  return { slots: slots.sort((a, b) => a.key - b.key) };
+  const mute = keyList(r.mute);
+  const solo = keyList(r.solo);
+  return { slots: slots.sort((a, b) => a.key - b.key), ...(mute.length ? { mute } : {}), ...(solo.length ? { solo } : {}) };
 }
 
 /**

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { remapMaterials } from "../audio/projects";
-import { drumRows, guessKey, isShaped, keyLabel, newSlot, sanitizeKit, shapeFor, soundKey } from "./kit";
+import { drumRows, guessKey, isShaped, keyLabel, kitHears, newSlot, sanitizeKit, shapeFor, soundKey, toggleKitKey, type Kit } from "./kit";
 import { bakeHit } from "./kitBake";
 
 describe("drum kit", () => {
@@ -93,5 +93,32 @@ describe("a key without its own sound plays its partner's", () => {
     expect(soundKey(hats, 44)).toBeNull();
     expect(soundKey(kit, 36)).toBeNull();
     expect(soundKey(kit, 40, (k) => k !== 38)).toBeNull();
+  });
+});
+
+describe("the kit's mute and solo (design.md 87)", () => {
+  it("a muted key does not sound; with a solo, only the soloed ones do, and a muted one stays silent", () => {
+    const kit = { slots: [] } as Kit;
+    expect(kitHears(kit, 36)).toBe(true);
+    toggleKitKey(kit, "mute", 38);
+    expect(kitHears(kit, 38)).toBe(false);
+    expect(kitHears(kit, 36)).toBe(true);
+    toggleKitKey(kit, "solo", 42);
+    toggleKitKey(kit, "solo", 36);
+    expect(kit.solo).toEqual([36, 42]);
+    expect([36, 38, 42, 46].map((k) => kitHears(kit, k))).toEqual([true, false, true, false]);
+    toggleKitKey(kit, "solo", 38);
+    expect(kitHears(kit, 38)).toBe(false); // muted and soloed: silent
+    for (const k of [36, 38, 42]) toggleKitKey(kit, "solo", k);
+    toggleKitKey(kit, "mute", 38);
+    expect(kit).toEqual({ slots: [] }); // the empty lists are dropped: a kit nobody muted is saved as it was
+  });
+
+  it("is kept with the project, cleaned of what is not a key", () => {
+    const kept = sanitizeKit({ slots: [], mute: [38, 38, "x", 200, 36.5], solo: [42, 36] });
+    expect(kept.mute).toEqual([38]);
+    expect(kept.solo).toEqual([36, 42]);
+    expect(sanitizeKit({ slots: [] })).toEqual({ slots: [] });
+    expect(sanitizeKit({ slots: [], mute: [], solo: "all" })).toEqual({ slots: [] });
   });
 });

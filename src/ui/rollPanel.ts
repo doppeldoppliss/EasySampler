@@ -81,7 +81,7 @@ import type { MixSettings } from "../song/player";
 import { DEFAULT_FX, FADE_BEATS, TRACK_FADE_MAX_SEC, fadeBeatsText, fadeSec, type AmpOver, type FxSettings, type NoteFades, type PlayOver } from "../instrument/types";
 import { MidiParseError, parseMidi } from "../song/midi";
 import { songParts } from "../song/parts";
-import { drumRows, keyLabel, soundKey, type Kit } from "../daw/kit";
+import { drumRows, keyLabel, kitHears, soundKey, type Kit } from "../daw/kit";
 import { arrange, type ArrangeKind } from "../daw/arrange";
 import { armOnce, el } from "./dom";
 import { barThickness, sceneLine, scenes } from "../daw/dynamics";
@@ -1436,7 +1436,7 @@ export class RollPanel {
     this.renderTracks();
     this.showRoot();
     this.showFades();
-    if (this.track.kind === "drum") this.roll.setRows(this.rowKeys.map((k) => keyLabel(this.project.kit, k)));
+    if (this.track.kind === "drum") this.roll.setRows(this.rowKeys.map((k) => this.rowLabel(k)));
   }
 
   private applyProject(): void {
@@ -1781,7 +1781,7 @@ export class RollPanel {
     if (t.kind === "drum") {
       // The roll works in rows; the song keeps GM keys (changed() maps them back).
       this.rowKeys = drumRows(this.project.kit, t.notes);
-      this.roll.setRows(this.rowKeys.map((k) => keyLabel(this.project.kit, k)));
+      this.roll.setRows(this.rowKeys.map((k) => this.rowLabel(k)));
       this.roll.pitchToKey = (row) => this.rowKeys[row] ?? row;
       this.roll.keyToPitch = (key) => {
         const row = this.rowKeys.indexOf(key);
@@ -3262,7 +3262,7 @@ export class RollPanel {
     if (this.track.kind === "drum") {
       const rows = drumRows(this.project.kit, this.track.notes);
       // Same rows: only their names change (the roll keeps its history and selection); others: shown again.
-      if (rows.join() === this.rowKeys.join()) this.roll.setRows(rows.map((k) => keyLabel(this.project.kit, k)));
+      if (rows.join() === this.rowKeys.join()) this.roll.setRows(rows.map((k) => this.rowLabel(k)));
       else this.showTrackInRoll();
     }
     this.onKitChange();
@@ -3280,6 +3280,11 @@ export class RollPanel {
   }
 
   /** How many notes the song's drum tracks have on each GM key. */
+  /** A drum row's name in the roll: the key's sound, marked when the kit has it muted (or another soloed). */
+  private rowLabel(key: number): string {
+    return `${kitHears(this.project.kit, key) ? "" : "(M) "}${keyLabel(this.project.kit, key)}`;
+  }
+
   drumKeyCounts(): Map<number, number> {
     const counts = new Map<number, number>();
     for (const t of this.project.tracks) if (t.kind === "drum") for (const n of t.notes) counts.set(n.pitch, (counts.get(n.pitch) ?? 0) + 1);
@@ -3622,7 +3627,8 @@ export class RollPanel {
         chop: set ? { slots: [...t.chop.slots], fill: t.chop.fill } : undefined,
         samples: t.kind === "drum" ? kit.samples : undefined,
         drumKeys: t.kind === "drum" ? kit.keys : undefined,
-        notes: toSeqNotes(t.kind === "melodic" ? withHarmony(t.notes, t.harmony, glide) : t.notes, this.project, glide > 0, t.kind === "melodic" ? seqExprOf(t) : undefined),
+        // (A drum track: without the notes of the kit's muted — or not soloed — instruments.)
+        notes: toSeqNotes(t.kind === "melodic" ? withHarmony(t.notes, t.harmony, glide) : t.notes.filter((n) => kitHears(this.project.kit, n.pitch)), this.project, glide > 0, t.kind === "melodic" ? seqExprOf(t) : undefined),
         glide,
         ...playOf(t),
         vibrato: t.kind === "melodic" ? longVibratoOf(t, this.project.bpm) : null,

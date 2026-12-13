@@ -74,7 +74,7 @@ import { evenStems, type RenderTrack } from "./daw/songRender";
 import { renderOff } from "./daw/renderClient";
 import { installAutoMix } from "./daw/autoMixRun";
 import { writeMidi } from "./daw/midiWrite";
-import { COMMON_KEYS, detectOnset, guessKey, hitFx, isShaped, KEY_FAMILIES, kitHears, toggleKitKey, newSlot, SHAPE_DEFAULT, SHAPE_RANGE, shapeFor, slotFor, soundKey, type Kit, type KitSlot, type ShapeKnob } from "./daw/kit";
+import { COMMON_KEYS, detectOnset, GM_KEYS, guessKey, hitFx, isShaped, KEY_FAMILIES, kitHears, toggleKitKey, newSlot, SHAPE_DEFAULT, SHAPE_RANGE, shapeFor, slotFor, soundKey, type Kit, type KitSlot, type ShapeKnob } from "./daw/kit";
 import { asRecording, bakeHit, bakeHits, hitSignature, usualHit, type HitAudio } from "./daw/kitBake";
 import { hitLevelDb } from "./daw/kitBalance";
 import type { HitSet } from "./song/sounds";
@@ -2517,7 +2517,7 @@ const kitSilence = button("ミュート・ソロを解除", "small", () =>
   }),
 );
 kitSilence.hidden = true;
-const GM_RANGE = Array.from({ length: 47 }, (_, i) => 35 + i);
+const GM_RANGE = GM_KEYS;
 
 /**
  * A kit sound's waveform with where it starts and ends: drag to move the start

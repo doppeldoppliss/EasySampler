@@ -82,7 +82,8 @@ import type { MixSettings } from "../song/player";
 import { DEFAULT_FX, FADE_BEATS, TRACK_FADE_MAX_SEC, fadeBeatsText, fadeSec, type AmpOver, type FxSettings, type NoteFades, type PlayOver } from "../instrument/types";
 import { MidiParseError, parseMidi } from "../song/midi";
 import { songParts } from "../song/parts";
-import { drumRows, keyLabel, kitHears, soundKey, type Kit } from "../daw/kit";
+import { drumRows, GM_KEYS, keyCopies, keyLabel, kitHears, soundKey, type Kit } from "../daw/kit";
+import { drumName } from "../song/parts";
 import { arrange, type ArrangeKind } from "../daw/arrange";
 import { armOnce, el } from "./dom";
 import { barThickness, sceneLine, scenes } from "../daw/dynamics";
@@ -387,6 +388,12 @@ export class RollPanel {
     octUp: button("1 オクターブ上げる", "small", () => this.transposeTrack(12)),
     dup: button("トラックを複製", "small", () => this.duplicateTrack(), "選んだトラックを、音符・FX・音量ごと複製します"),
   };
+  // 鍵の音符を複製 (design.md 91): a drum track's notes of one key, onto another key — in the track or a new one.
+  private readonly keyCopyFrom = el("select", { ariaLabel: "複製する鍵", title: "このトラックで音符のある鍵" });
+  private readonly keyCopyTo = el("select", { ariaLabel: "複製先の鍵", title: "音符を置く鍵" }, GM_KEYS.map((k) => el("option", { value: String(k), textContent: `${pitchLabel(k)} ${drumName(k)}` })));
+  private readonly keyCopyWhere = el("select", { ariaLabel: "複製先のトラック" }, [el("option", { value: "same", textContent: "このトラックに" }), el("option", { value: "new", textContent: "新しいドラムトラックに" })]);
+  private readonly keyCopyButton = button("複製", "small", () => this.copyKey(), "選んだ鍵の音符を、複製先の鍵に同じ位置・同じ強さで置きます(元の音符はそのまま)。「新しいドラムトラックに」は、このトラックの FX・音量ごと、その鍵の音符だけのトラックを作ります");
+  private readonly keyCopyRow = el("div", { className: "row track-ops key-copy" }, [el("span", { className: "fine", textContent: "鍵の音符を複製:" }), this.keyCopyFrom, el("span", { className: "fine", textContent: "→" }), this.keyCopyTo, this.keyCopyWhere, this.keyCopyButton]);
   private readonly markerList = el("div", { className: "row tempo-list marker-list" });
   // 原曲・伴奏: a long recording on an audio track of its own (the page decodes and keeps it).
   private readonly longInput = el("input", { type: "file", accept: "audio/*,video/*", className: "visually-hidden" });
@@ -970,6 +977,7 @@ export class RollPanel {
       this.markerList,
       this.trackList,
       el("div", { className: "row track-ops" }, [el("span", { className: "fine", textContent: "選んだトラックを:" }), ...Object.values(this.trackOpButtons)]),
+      this.keyCopyRow,
       el("div", { className: "row" }, [button("＋ トラックを追加", "small", () => this.addTrack("melodic")), button("＋ ドラムトラックを追加", "small", () => this.addTrack("drum")), button("＋ 音声トラックを追加", "small", () => this.addTrack("audio"), "素材の録音を、高さも速さも変えずにそのまま並べるトラック(声ネタ・効果音・ループ素材)"), button("＋ 原曲・伴奏を置く", "small", () => this.longInput.click(), "長い音声(原曲・オフボーカルなど)を、曲の頭から鳴る音声トラックとして置きます(音程の解析はしません)"), this.longInput]),
       this.longList,
       this.padList,
@@ -1468,6 +1476,7 @@ export class RollPanel {
     this.reload();
     this.scheduleSave();
     this.renderTracks();
+    this.refreshTrackOps();
     this.commit();
   }
 
@@ -2943,6 +2952,56 @@ export class RollPanel {
     const t = this.track;
     const melodic = t.kind === "melodic" && t.notes.length > 0;
     for (const x of [this.trackOpButtons.down, this.trackOpButtons.up, this.trackOpButtons.octDown, this.trackOpButtons.octUp]) x.disabled = !melodic;
+    // 鍵の音符を複製: a drum track's own keys (those with notes), the one chosen kept while it has notes.
+    this.keyCopyRow.hidden = t.kind !== "drum";
+    if (t.kind !== "drum") return;
+    const counts = new Map<number, number>();
+    for (const n of t.notes) counts.set(n.pitch, (counts.get(n.pitch) ?? 0) + 1);
+    const keys = [...counts.keys()].sort((a, b) => a - b);
+    const chosen = this.keyCopyFrom.value;
+    this.keyCopyFrom.replaceChildren(...(keys.length ? keys.map((k) => el("option", { value: String(k), textContent: `${pitchLabel(k)} ${drumName(k)}(${counts.get(k)} 個)` })) : [el("option", { value: "", textContent: "(音符がありません)" })]));
+    if (keys.some((k) => String(k) === chosen)) this.keyCopyFrom.value = chosen;
+    this.keyCopyButton.disabled = !keys.length;
+  }
+
+  /**
+   * 鍵の音符を複製 (design.md 91): the selected drum track's notes of one key put on another key as well — in the
+   * track itself, or in a new drum track that is this one (its FX, its mixer) with those notes alone.
+   */
+  private copyKey(): void {
+    const t = this.track;
+    if (t.kind !== "drum" || !this.keyCopyFrom.value) return;
+    const from = Number(this.keyCopyFrom.value);
+    const to = Number(this.keyCopyTo.value);
+    const fresh = this.keyCopyWhere.value === "new";
+    const all = t.notes.filter((n) => n.pitch === from).length;
+    const copies = keyCopies(t.notes, from, to, fresh ? [] : t.notes).map((n) => ({ ...n, id: newId() }));
+    const label = (k: number) => `${drumName(k)}(${pitchLabel(k)})`;
+    if (!copies.length) {
+      this.info.textContent = from === to ? "複製する鍵と複製先の鍵が同じです。別の鍵を選ぶか、「新しいドラムトラックに」を選んでください。" : `${label(to)}には、同じ位置にもう音符があります(置くものがありません)。`;
+      return;
+    }
+    if (fresh) {
+      const copy: Track = { ...structuredClone(t), id: newTrackId(), name: `${t.name} ${drumName(to)}`.slice(0, 30), notes: copies, solo: false };
+      this.project.tracks.splice(this.selected + 1, 0, copy);
+      this.selected++;
+    } else {
+      t.notes.push(...copies);
+    }
+    this.showTrackInRoll();
+    this.reload();
+    this.renderTracks();
+    this.showRoot();
+    this.refreshButtons();
+    if (fresh) this.onTrackChange();
+    this.scheduleSave();
+    this.commit();
+    const skipped = all - copies.length;
+    this.info.textContent =
+      `${label(from)}の音符 ${copies.length} 個を、${fresh ? `新しいトラック「${this.track.name}」の` : ""}${label(to)}に複製しました。` +
+      (skipped ? `(${skipped} 個は、同じ位置にもう音符があるので置いていません)` : "") +
+      (fresh && from === to ? "同じ鍵なので、元のトラックと重なって鳴ります(どちらかをミュートするか、鍵を変えてください)。" : "") +
+      "「元に戻す」(Ctrl + Z)で戻せます。";
   }
 
   private renderTracks(): void {

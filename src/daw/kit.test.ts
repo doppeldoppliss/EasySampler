@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { remapMaterials } from "../audio/projects";
-import { drumRows, guessKey, isShaped, keyLabel, kitHears, newSlot, sanitizeKit, shapeFor, soundKey, toggleKitKey, type Kit } from "./kit";
+import { drumRows, guessKey, isShaped, keyLabel, kitHears, newSlot, sanitizeKit, shapeFor, soundKey, toggleKitKey, type Kit, keyCopies } from "./kit";
 import { bakeHit } from "./kitBake";
 
 describe("drum kit", () => {
@@ -120,5 +120,28 @@ describe("the kit's mute and solo (design.md 87)", () => {
     expect(kept.solo).toEqual([36, 42]);
     expect(sanitizeKit({ slots: [] })).toEqual({ slots: [] });
     expect(sanitizeKit({ slots: [], mute: [], solo: "all" })).toEqual({ slots: [] });
+  });
+});
+
+describe("keyCopies (one key's notes of a drum track on another key: design.md 91)", () => {
+  const notes = [
+    { id: 1, start: 0, length: 0.25, pitch: 36, velocity: 0.9 },
+    { id: 2, start: 1, length: 0.25, pitch: 36, velocity: 0.5 },
+    { id: 3, start: 1, length: 0.25, pitch: 38, velocity: 0.7 },
+    { id: 4, start: 2.5, length: 0.25, pitch: 36, velocity: 0.8 },
+  ];
+  it("the key's notes, each as it is but for its key; the others and the originals untouched", () => {
+    const copies = keyCopies(notes, 36, 39, notes);
+    expect(copies.map((n) => [n.start, n.pitch, n.velocity, n.length])).toEqual([[0, 39, 0.9, 0.25], [1, 39, 0.5, 0.25], [2.5, 39, 0.8, 0.25]]);
+    expect(notes.map((n) => n.pitch)).toEqual([36, 36, 38, 36]);
+  });
+  it("a hit is not put twice: where the key they go to has a note at the same start, none is made", () => {
+    expect(keyCopies(notes, 36, 38, notes).map((n) => n.start)).toEqual([0, 2.5]);
+    // (Its own key in its own track: nothing. In a track of its own — nothing there yet — all of them.)
+    expect(keyCopies(notes, 36, 36, notes)).toEqual([]);
+    expect(keyCopies(notes, 36, 36, [])).toHaveLength(3);
+    // (Done twice, the second makes none.)
+    const once = keyCopies(notes, 36, 39, notes);
+    expect(keyCopies([...notes, ...once], 36, 39, [...notes, ...once])).toEqual([]);
   });
 });

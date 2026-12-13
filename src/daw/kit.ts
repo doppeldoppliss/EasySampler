@@ -180,6 +180,19 @@ export function guessKey(name: string, taken: ReadonlySet<number>): number {
 }
 
 /** A drum track's rows (GM keys, top to bottom): the core drums, the kit's keys, and the keys its notes use. */
+/** The drum keys of General MIDI (B1–A5): the keys a kit has rows for. */
+export const GM_KEYS: readonly number[] = Array.from({ length: 47 }, (_, i) => 35 + i);
+
+/**
+ * One key's notes of a drum track as notes on another key (design.md 91): each note of `from` in `notes`, on `to`
+ * — but for those that would land where `there` (the notes they go among) already has a note of `to` at the same
+ * start: a hit is not put twice. (Without ids: the caller numbers them.)
+ */
+export function keyCopies<N extends { start: number; pitch: number }>(notes: readonly N[], from: number, to: number, there: readonly { start: number; pitch: number }[]): N[] {
+  const taken = new Set(there.filter((n) => n.pitch === to).map((n) => Math.round(n.start * 960)));
+  return notes.filter((n) => n.pitch === from && !taken.has(Math.round(n.start * 960))).map((n) => ({ ...structuredClone(n), pitch: to }));
+}
+
 export function drumRows(kit: Kit, notes: readonly { pitch: number }[]): number[] {
   const keys = new Set<number>([...COMMON_KEYS.slice(0, 7), ...kit.slots.map((s) => s.key), ...notes.map((n) => n.pitch)]);
   return [...keys].sort((a, b) => a - b);

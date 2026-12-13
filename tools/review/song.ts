@@ -56,6 +56,8 @@ export interface SongReview {
   lufs: number;
   truePeakDb: number;
   plr: number;
+  /** The true peak over the loudness of the full scenes (the louder half of the three-second stretches). */
+  fullPlr: number;
   /** Samples at full scale (clipped), and the DC offset (dBFS). */
   clipped: number;
   dcDb: number;
@@ -102,6 +104,10 @@ export function reviewSong(channels: Float32Array[], sr: number, stepSec = 4): S
   const short: number[] = [];
   for (let at = 0; at + win <= n; at += sr) short.push(integratedLoudness(l.subarray(at, at + win), r.subarray(at, at + win), sr));
   const sounding = short.filter((x) => Number.isFinite(x) && x > lufs - 20);
+  // The full scenes: the louder half of the three-second stretches, their mean power. A song with quiet scenes has
+  // a lower loudness over the whole of it and so a wider gap to its peak, though its full scenes are as dense.
+  const upper = [...sounding].sort((a, b) => b - a).slice(0, Math.max(1, Math.ceil(sounding.length / 2)));
+  const fullLufs = upper.length ? 10 * Math.log10(upper.reduce((a, x) => a + 10 ** (x / 10), 0) / upper.length) : lufs;
   const timeline: number[] = [];
   const stepN = Math.round(stepSec * sr);
   for (let at = 0; at < n; at += stepN) {
@@ -144,7 +150,7 @@ export function reviewSong(channels: Float32Array[], sr: number, stepSec = 4): S
   let end = 0;
   for (let i = Math.max(0, n - Math.round(0.02 * sr)); i < n; i++) end = Math.max(end, Math.abs(l[i]), Math.abs(r[i]));
   return {
-    seconds: n / sr, lufs, truePeakDb: tp, plr: tp - lufs, clipped, dcDb: dB(Math.abs(dc / (2 * n))),
+    seconds: n / sr, lufs, truePeakDb: tp, plr: tp - lufs, fullPlr: tp - fullLufs, clipped, dcDb: dB(Math.abs(dc / (2 * n))),
     shortMax: Math.max(...sounding), shortRange: pct(sounding, 0.95) - pct(sounding, 0.1), timeline, stepSec,
     style, regions, ...image, lowSideDb: ss > 0 ? 10 * Math.log10(ss / mm) : -Infinity,
     monoLossLu: integratedLoudness(mono, mono, sr) - lufs, punchDb: lowPunchDb(l, r, sr),
@@ -158,7 +164,7 @@ export function verdicts(v: SongReview): [string, string, boolean][] {
   const off = v.regions.filter(([, d]) => Math.abs(d) > 3);
   return [
     ["天井", `トゥルーピーク ${f(v.truePeakDb)} dBTP(−1 以下ならどの変換でも割れない)・フルスケールのサンプル ${v.clipped} 個`, v.truePeakDb <= -0.9 && v.clipped === 0],
-    ["密度", `ピークと聞こえの大きさの差 ${f(v.plr)} dB(仕上がった曲は 8〜12。14 を超えると薄い、8 未満は潰れ気味)`, v.plr >= 8 && v.plr <= 12.5],
+    ["密度", `厚い場面でのピークと聞こえの大きさの差 ${f(v.fullPlr)} dB(曲全体では ${f(v.plr)} dB。仕上がった曲は 8〜12。14 を超えると薄い、8 未満は潰れ気味)`, v.fullPlr >= 8 && v.fullPlr <= 12.5],
     ["音域", `「${v.style}」の形との差: ${v.regions.map(([n, d]) => `${n} ${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(1)}`).join("・")} dB(±3 以内が目安)`, off.length === 0],
     ["キック", `低音の立ち上がり ${f(v.punchDb)} dB(仕上がった曲は 6.6〜10.7、目安 8 以上)`, v.punchDb >= 7.5],
     ["広がり", `中高域の横の成分 ${f(v.sideUpDb)} dB(仕上がった曲は −3.5〜−10.5)・左右の相関 ${f(v.correlation, 2)}・左右の差 ${v.balanceDb >= 0 ? "左" : "右"}に ${f(Math.abs(v.balanceDb))} dB(1 以内)`, v.sideUpDb >= -10.5 && v.sideUpDb <= -3.5 && Math.abs(v.balanceDb) <= 1],

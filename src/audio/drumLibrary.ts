@@ -11,7 +11,11 @@ export interface DrumSound {
   /** Its id in the library (its recording, when it has one, is kept as audio:<id>). */
   id: string;
   name: string;
-  /** The key's settings as saved: `key` is the GM key it was saved from (where it goes back by default), `sample` its own id or null (a plain drum). */
+  /**
+   * The sound's settings: `sample` its own id or null (a plain drum). A library sound has no key to the user (design.md
+   * 90): `key` says only which drum a plain drum's synthesis is (and which 響き list a recording's knobs were chosen
+   * from) — never where it goes.
+   */
   slot: KitSlot;
   /** Its recording's length (seconds), 0 for a plain drum. */
   seconds: number;

@@ -49,6 +49,23 @@ export const TAKES: readonly { tune: number; brightDb: number; levelDb: number; 
 /** A recording to cut the hit from, or null for the plain drum. */
 export type HitAudio = { channels: readonly Float32Array[]; sampleRate: number } | null;
 
+/** A recording's hit comes in over this long (seconds): a cut in the middle of a wave does not click. */
+const RECORDING_FADE_IN_SEC = 0.002;
+
+/**
+ * A hit as a recording to put on a key (design.md 89): the same samples behind as much silence as a recording's
+ * fade-in takes, so that the fade falls on the silence and the hit sounds as it was — 2 ms later. With the slot's
+ * フェード at 0 and nothing else set, the key then plays exactly this hit.
+ */
+export function asRecording(hit: readonly Float32Array[], sampleRate: number): Float32Array[] {
+  const pad = Math.round(RECORDING_FADE_IN_SEC * sampleRate);
+  return hit.map((c) => {
+    const out = new Float32Array(pad + c.length);
+    out.set(c, pad);
+    return out;
+  });
+}
+
 /** A slot's settings as one string: the hit is made again when it changes. */
 export function hitSignature(key: number, shape: KitSlot | undefined, audio: HitAudio, outRate: number, bpm = 120): string {
   const s = shape;
@@ -116,7 +133,7 @@ export function bakeHit(key: number, shape: KitSlot | undefined, audio: HitAudio
       scale(chans, after > 0 ? before / after : 0);
     }
   }
-  const fadeIn = audio ? Math.min(length, Math.round(0.002 * outRate)) : 0;
+  const fadeIn = audio ? Math.min(length, Math.round(RECORDING_FADE_IN_SEC * outRate)) : 0;
   const fadeOut = audio ? Math.min(length, Math.round(shape.fade * outRate)) : 0;
   const rack = hitFx(shape);
   for (const c of chans) {

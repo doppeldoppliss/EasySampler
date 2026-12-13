@@ -75,7 +75,7 @@ import { renderOff } from "./daw/renderClient";
 import { installAutoMix } from "./daw/autoMixRun";
 import { writeMidi } from "./daw/midiWrite";
 import { COMMON_KEYS, detectOnset, guessKey, hitFx, isShaped, KEY_FAMILIES, kitHears, toggleKitKey, newSlot, SHAPE_DEFAULT, SHAPE_RANGE, shapeFor, slotFor, soundKey, type Kit, type KitSlot, type ShapeKnob } from "./daw/kit";
-import { bakeHit, bakeHits, hitSignature, usualHit, type HitAudio } from "./daw/kitBake";
+import { asRecording, bakeHit, bakeHits, hitSignature, usualHit, type HitAudio } from "./daw/kitBake";
 import { hitLevelDb } from "./daw/kitBalance";
 import type { HitSet } from "./song/sounds";
 import { drumKindOf, TONE_KNOBS, TONE_RANGE, toneOf } from "./song/drumSynth";
@@ -2807,7 +2807,16 @@ function closeDrumFx(redraw = true): void {
   if (redraw && view === "kit") renderKitPanel();
 }
 
+/** (The library is read once, when the kit is first shown: its sounds are offered on every row.) */
+let drumLibraryAsked = false;
+
 function renderKitPanel(): void {
+  if (!drumLibraryAsked) {
+    drumLibraryAsked = true;
+    void openDrumLibrary().then(() => {
+      if (drumLibraryList().length) renderKitPanel();
+    });
+  }
   kitFxMarks.clear();
   // (The drum whose effects were open lost its slot — its 音作り taken back: the panel goes back to the mix.)
   if (fxTarget === "drum" && !slotFor(rollPanel.kit, fxDrum)) closeDrumFx(false);
@@ -2870,6 +2879,7 @@ function renderKitPanel(): void {
       solo,
       choose,
     ];
+    if (drumLibraryList().length) parts.push(kitLibrarySelect(key));
     if (slot?.sample && audio) {
       const gain = el("input", { type: "range", min: "0", max: "2", step: "0.05", value: String(slot.gain), ariaLabel: "音量" });
       gain.dataset.kitField = `${key}:音量`;
@@ -2968,33 +2978,112 @@ async function saveDrumSound(key: number): Promise<void> {
   const sound = await addDrumSound(newMaterialId(), slot, drumSoundName(key, slot, !!audio), audio ? { name: audio.name, sampleRate: audio.sampleRate, channels: audio.channels } : null);
   askToPersist();
   kitStatus.textContent = `${drumName(key)}の音を「${sound.name}」としてドラムの音ライブラリに入れました。上の「＋ ドラムの音ライブラリ」から、ほかのプロジェクトやほかの鍵に置けます。`;
-  if (!drumLibraryBox.hidden) renderDrumLibrary();
+  drumLibraryChanged();
 }
 
-/** A library sound onto a key (replacing what the key had): the kit gets its own copy of the recording and the settings. */
+/** The library's sounds changed: its own list, and the rows' 「ライブラリから」. */
+function drumLibraryChanged(): void {
+  if (!drumLibraryBox.hidden) renderDrumLibrary();
+  if (view === "kit") renderKitPanel();
+}
+
+/**
+ * Whether a plain drum sounds on `key` as on the key it was saved from: the two hits made and compared (a plain
+ * drum's sound is the key's own — a kick's knobs on a hi-hat's key make another sound: design.md 89).
+ */
+function samePlainDrum(slot: KitSlot, key: number): boolean {
+  if (key === slot.key) return true;
+  const a = bakeHit(slot.key, slot, null, client.sampleRate, resample, rollPanel.bpm);
+  const b = bakeHit(key, { ...slot, key }, null, client.sampleRate, resample, rollPanel.bpm);
+  if (a.length !== b.length || a[0].length !== b[0].length) return false;
+  for (let c = 0; c < a.length; c++) for (let i = 0; i < a[c].length; i++) if (Math.abs(a[c][i] - b[c][i]) > 1e-6) return false;
+  return true;
+}
+
+/**
+ * A library sound onto a key (replacing what the key had): the kit gets its own copy of the recording and the
+ * settings. A plain drum going to a key whose plain drum is another sound is put there as a recording of its hit —
+ * the sound it was saved as, on any key.
+ */
 async function placeDrumSound(sound: DrumSound, key: number): Promise<void> {
   const audio = await drumSoundAudio(sound);
   if (sound.slot.sample && !audio) {
     kitStatus.textContent = `「${sound.name}」の録音が見つかりません(ライブラリから削除して、入れ直してください)。`;
     return;
   }
-  const id = audio ? newMaterialId() : null;
-  if (audio && id) {
-    const copy = { name: sound.name, sampleRate: audio.sampleRate, channels: audio.channels.map((c) => c.slice()) };
+  const baked = !sound.slot.sample && !samePlainDrum(sound.slot, key);
+  const id = audio || baked ? newMaterialId() : null;
+  if (id) {
+    const copy = audio
+      ? { name: sound.name, sampleRate: audio.sampleRate, channels: audio.channels.map((c) => c.slice()) }
+      : { name: sound.name, sampleRate: client.sampleRate, channels: asRecording(usualHit(bakeHits(sound.slot.key, sound.slot, null, client.sampleRate, resample, rollPanel.bpm)), client.sampleRate) };
     kitAudio.set(id, copy);
     await keep(`audio:${id}`, copy);
   }
   const old = slotFor(rollPanel.kit, key)?.sample ?? null;
-  const fresh = placed(sound, key, id);
+  // (The hit recorded has the saved 音作り and FX in it already: the key gets it as it is.)
+  const fresh = baked ? { ...newSlot(key, id, sound.name), fade: 0 } : placed(sound, key, id);
   rollPanel.updateKit((kit) => {
     kit.slots = kit.slots.filter((s) => s.key !== key);
     kit.slots.push(fresh);
     kit.slots.sort((a, b) => a.key - b.key);
   });
   forgetKitAudioIfUnused(old);
-  kitStatus.textContent = `「${sound.name}」を${drumName(key)}(${pitchLabel(key)})に置きました。ここで変えても、ライブラリの音は入れたときのままです。`;
+  kitStatus.textContent = `「${sound.name}」を${drumName(key)}(${pitchLabel(key)})に置きました。${baked ? "簡易ドラムの音は鍵ごとに違うので、同じ音になるよう 1 打の録音として置いています(「種類」と音色のつまみは使えません)。" : ""}ここで変えても、ライブラリの音は入れたときのままです。`;
   client.kitHit(key);
   renderDrumLibrary();
+}
+
+/**
+ * Files straight into the library (design.md 89): each a recording with nothing set but where its hit begins,
+ * without going through a key of this project's kit. The key its name says is only where it is offered first.
+ */
+async function registerDrumFiles(files: readonly File[]): Promise<void> {
+  const done: string[] = [];
+  const failed: string[] = [];
+  for (const file of files) {
+    try {
+      const { channels: whole, sampleRate } = await decode(file);
+      const name = stripExtension(file.name);
+      const channels = whole.map((c) => c.slice(0, Math.min(c.length, Math.round(KIT_MAX_SEC * sampleRate))));
+      const slot = { ...newSlot(guessKey(name, new Set()), null, name), start: detectOnset(channels, sampleRate) };
+      const sound = await addDrumSound(newMaterialId(), slot, name, { name, sampleRate, channels });
+      done.push(sound.name);
+    } catch (error) {
+      failed.push(`${file.name}(${error instanceof Error ? error.message : error})`);
+    }
+  }
+  if (done.length) askToPersist();
+  kitStatus.textContent = (done.length ? `ライブラリに登録しました: ${done.join("、")}。各行の「ライブラリから」か、ライブラリの「この鍵に置く」で、どの鍵にも置けます。` : "") + (failed.length ? ` 読み込めなかったもの: ${failed.join("、")}` : "");
+  drumLibraryChanged();
+}
+const drumLibraryFileInput = el("input", { type: "file", accept: "audio/*,video/*", multiple: true, className: "visually-hidden" });
+drumLibraryFileInput.addEventListener("change", () => {
+  const files = [...(drumLibraryFileInput.files ?? [])];
+  drumLibraryFileInput.value = "";
+  if (files.length) void registerDrumFiles(files);
+});
+
+/**
+ * ライブラリから (design.md 89): on a key's row, the library's sounds — choosing one puts it on this key, whatever
+ * key it was saved from. Over a sound or a 音作り of the key's own it asks first (the choice arms a button).
+ */
+function kitLibrarySelect(key: number): HTMLElement {
+  const sounds = drumLibraryList();
+  const select = el("select", { className: "kit-from-library", ariaLabel: `${pitchLabel(key)} ${drumName(key)}にライブラリの音を置く`, title: "ドラムの音ライブラリの音を、この鍵に置きます(どの鍵から入れた音でも置けます)" }, [
+    el("option", { value: "", textContent: "ライブラリから…" }),
+    ...sounds.map((s) => el("option", { value: s.id, textContent: s.name })),
+  ]);
+  const act = el("span", {});
+  select.addEventListener("change", () => {
+    const sound = sounds.find((s) => s.id === select.value);
+    act.replaceChildren();
+    if (!sound) return;
+    const there = slotFor(rollPanel.kit, key);
+    if (!there || (!there.sample && !isShaped(there))) return void placeDrumSound(sound, key);
+    act.replaceChildren(armedButton("置き換える", "もう一度押すと置き換える", "small", () => void placeDrumSound(sound, key), `${drumName(key)}には今「${there.sample ? there.name : "音作りした簡易ドラム"}」があります。置くと、その音と音作りは「${sound.name}」に置き換わります(元に戻せません)`));
+  });
+  return el("span", { className: "row tight" }, [select, act]);
 }
 
 /** A library sound heard as it is (its hit made as the kit would make it), without putting it on a key. */
@@ -3013,7 +3102,7 @@ function renderDrumLibrary(): void {
     const type = typeOf(sound.slot.key, sound.slot, recorded);
     const what = recorded ? `録音 ${sound.seconds.toFixed(2)} 秒${type ? `・響き: ${typeName(type)}` : isShaped({ ...sound.slot, gain: 1 }) ? "・音作りあり" : ""}` : `簡易ドラム${type ? `・種類: ${typeName(type)}` : "・手で調整"}`;
     const name = el("input", { type: "text", value: sound.name, ariaLabel: "ライブラリの音の名前", className: "project-name drum-library-name" });
-    name.addEventListener("change", () => void renameDrumSound(sound.id, name.value).then(renderDrumLibrary));
+    name.addEventListener("change", () => void renameDrumSound(sound.id, name.value).then(drumLibraryChanged));
     const keySelect = el("select", { ariaLabel: "置く鍵" }, GM_RANGE.map((k) => el("option", { value: String(k), textContent: `${pitchLabel(k)} ${drumName(k)}` })));
     keySelect.value = String(sound.slot.key);
     const act = el("span", {});
@@ -3032,7 +3121,7 @@ function renderDrumLibrary(): void {
     showAct();
     const hear = button("▶", "small", () => void hearDrumSound(sound));
     hear.title = "この音を聴く(鍵には置きません)";
-    const remove = armedButton("削除", "もう一度押すと削除", "small", () => void removeDrumSound(sound.id).then(renderDrumLibrary), `「${sound.name}」をライブラリから消します(元に戻せません)。すでに鍵に置いたものは、そのプロジェクトに残ります`);
+    const remove = armedButton("削除", "もう一度押すと削除", "small", () => void removeDrumSound(sound.id).then(drumLibraryChanged), `「${sound.name}」をライブラリから消します(元に戻せません)。すでに鍵に置いたものは、そのプロジェクトに残ります`);
     return el("div", { className: "project-row" }, [
       name,
       el("span", { className: "fine", textContent: `${drumName(sound.slot.key)}・${what}` }),
@@ -3040,9 +3129,9 @@ function renderDrumLibrary(): void {
     ]);
   });
   drumLibraryBox.replaceChildren(
-    el("div", { className: "row" }, [el("span", { className: "control-label", textContent: "ドラムの音ライブラリ" }), el("span", { className: "spacer" }), button("閉じる", "small", () => (drumLibraryBox.hidden = true))]),
-    el("p", { className: "fine", textContent: "鍵の音(録音・音作り・FX)を、すべてのプロジェクトで使えるように取っておく場所です。各行の「ライブラリへ」で入れ、ここから鍵に置きます。置いた音はそのプロジェクトのコピーなので、置いた先で変えてもライブラリの音やほかのプロジェクトは変わりません。" }),
-    el("div", { className: "project-list" }, rows.length ? rows : [el("p", { className: "fine", textContent: "まだ音がありません。ドラムキットの行の「ライブラリへ」で入れます(録音を入れた鍵か、音作りをした簡易ドラム)。" })]),
+    el("div", { className: "row" }, [el("span", { className: "control-label", textContent: "ドラムの音ライブラリ" }), button("ファイルから登録(複数可)", "small primary", () => drumLibraryFileInput.click()), drumLibraryFileInput, el("span", { className: "spacer" }), button("閉じる", "small", () => (drumLibraryBox.hidden = true))]),
+    el("p", { className: "fine", textContent: "鍵の音(録音・音作り・FX)を、すべてのプロジェクトで使えるように取っておく場所です。「ファイルから登録」で音のファイルを直接入れるか、各行の「ライブラリへ」で入れます。置くときは、ここで鍵を選ぶか、ドラムキットの各行の「ライブラリから」で選びます(どの鍵から入れた音でも、どの鍵にも置けます)。置いた音はそのプロジェクトのコピーなので、置いた先で変えてもライブラリの音やほかのプロジェクトは変わりません。" }),
+    el("div", { className: "project-list" }, rows.length ? rows : [el("p", { className: "fine", textContent: "まだ音がありません。上の「ファイルから登録」で音のファイルを入れるか、ドラムキットの行の「ライブラリへ」で入れます(録音を入れた鍵か、音作りをした簡易ドラム)。" })]),
   );
 }
 

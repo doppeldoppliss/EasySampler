@@ -4,7 +4,7 @@ import { renderDrum } from "../song/drumSynth";
 import { DEFAULT_FX, type FxSettings } from "../instrument/types";
 import { hitFx, isShaped, newSlot, sanitizeKit } from "./kit";
 import { DEFAULT_VELOCITY } from "./model";
-import { bakeHit, bakeHits, hitSignature, TAKES, USUAL_VELOCITY, usualHit, VELOCITY_LAYERS } from "./kitBake";
+import { asRecording, bakeHit, bakeHits, hitSignature, TAKES, USUAL_VELOCITY, usualHit, VELOCITY_LAYERS } from "./kitBake";
 
 const SR = 48000;
 const peak = (x: Float32Array) => x.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
@@ -368,5 +368,23 @@ describe("a recording's 響き: 太さ, 音程の落ち方, 共鳴 (design.md 70
     expect(l.length).toBe(r.length);
     const after = [x.length, x.length + 2400] as const;
     expect(rms(r, ...after) / rms(l, ...after)).toBeCloseTo(0.5, 2);
+  });
+});
+
+describe("a plain drum kept as a recording of its hit (design.md 89)", () => {
+  it("sounds on another key as it did on its own: a shaped plain kick put on the hi-hat's key", () => {
+    const kick = { ...newSlot(36, null, "kick"), tune: -3, decay: 1.6, drive: 0.4, gain: 0.8 };
+    const saved = usualHit(bakeHits(36, kick, null, SR, resample));
+    // On the hi-hat's key the same knobs make another sound: the plain drum is the key's own.
+    const onHat = bakeHit(42, { ...kick, key: 42 }, null, SR, resample);
+    expect(Math.abs(onHat[0].length - saved[0].length) > 100 || rms(onHat[0]) < rms(saved[0]) * 0.7 || rms(onHat[0]) > rms(saved[0]) * 1.4).toBe(true);
+    // Its hit as a recording on that key, with nothing set but no fade at its end: the kick again, 2 ms later.
+    const placed = bakeHit(42, { ...newSlot(42, "x", "kick"), fade: 0 }, { channels: asRecording(saved, SR), sampleRate: SR }, SR, resample);
+    const pad = placed[0].length - saved[0].length;
+    expect(pad).toBe(Math.round(0.002 * SR));
+    let worst = 0;
+    for (let i = 0; i < saved[0].length; i++) worst = Math.max(worst, Math.abs(placed[0][pad + i] - saved[0][i]));
+    expect(worst).toBeLessThan(1e-6);
+    expect(peak(placed[0].subarray(0, pad))).toBe(0);
   });
 });

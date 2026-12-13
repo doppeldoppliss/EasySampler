@@ -2041,3 +2041,13 @@ button.mix-auto {
   flex: 1 1 10em;
   max-width: 22em;
 }
+/* 音符を複製 (design.md 92): folded on a kit row, as 音作り is. */
+.kit-notes-copy {
+  flex: 1 1 100%;
+}
+.kit-notes-copy > summary {
+  cursor: pointer;
+}
+.kit-notes-copy > .row {
+  margin-top: 0.3em;
+}

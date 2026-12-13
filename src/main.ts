@@ -2807,6 +2807,41 @@ function closeDrumFx(redraw = true): void {
   if (redraw && view === "kit") renderKitPanel();
 }
 
+/**
+ * 音符を複製 (design.md 92), on the row of a key the song strikes: the key to put its notes on as well, and where —
+ * each in its own drum track, or all in one new drum track. Folded: the row is long enough.
+ */
+let kitUndo: HTMLElement | null = null;
+function kitNotesCopy(key: number, count: number): HTMLElement {
+  const to = el("select", { ariaLabel: `${pitchLabel(key)} ${drumName(key)}の音符の複製先の鍵`, title: "音符を置く鍵" }, GM_RANGE.map((k) => el("option", { value: String(k), textContent: `${pitchLabel(k)} ${drumName(k)}` })));
+  to.value = String(key);
+  const where = el("select", { ariaLabel: `${pitchLabel(key)} ${drumName(key)}の音符の複製先のトラック` }, [el("option", { value: "same", textContent: "同じトラックに" }), el("option", { value: "new", textContent: "新しいドラムトラックに" })]);
+  const go = button("複製", "small", () => {
+    const { done, text } = rollPanel.copyKitKey(key, Number(to.value), where.value === "new");
+    if (!done) {
+      // (Nothing changed: the step before keeps its 元に戻す.)
+      kitStatus.textContent = text;
+      if (kitUndo) kitStatus.append(" ", kitUndo);
+      return;
+    }
+    renderKitPanel();
+    kitStatus.textContent = text;
+    // 元に戻す, here: the kit's view has no undo of its own. (It is this step's only until the kit is drawn again.)
+    kitUndo = button("元に戻す", "small", () => {
+      rollPanel.undo();
+      renderKitPanel();
+      kitStatus.textContent = "音符の複製を元に戻しました。";
+    });
+    kitUndo.title = "今の複製を取り消します(曲の画面の「元に戻す」と同じ)";
+    kitStatus.append(" ", kitUndo);
+  });
+  go.title = "この楽器の音符を、複製先の鍵に同じ位置・同じ強さで置きます(元の音符はそのまま)。複製先の鍵に別の音を置けば、同じ打ち込みで音を重ねられます";
+  return el("details", { className: "kit-notes-copy" }, [
+    el("summary", { className: "fine", textContent: `音符を複製(${count} 個)` }),
+    el("div", { className: "row tight" }, [el("span", { className: "fine", textContent: "→" }), to, where, go]),
+  ]);
+}
+
 /** (The library is read once, when the kit is first shown: its sounds are offered on every row.) */
 let drumLibraryAsked = false;
 
@@ -2818,6 +2853,9 @@ function renderKitPanel(): void {
     });
   }
   kitFxMarks.clear();
+  // (音符を複製's 元に戻す is for the step just done: anything since, and it is gone.)
+  kitUndo?.remove();
+  kitUndo = null;
   // (The drum whose effects were open lost its slot — its 音作り taken back: the panel goes back to the mix.)
   if (fxTarget === "drum" && !slotFor(rollPanel.kit, fxDrum)) closeDrumFx(false);
   // (The list is drawn again after each change: the field being typed in gets the focus back.)
@@ -2926,6 +2964,8 @@ function renderKitPanel(): void {
       save.title = "この鍵の音(録音・音作り・FX)をドラムの音ライブラリに入れます。ほかのプロジェクトや、ほかの鍵で使えます";
       parts.push(save);
     }
+    // 音符を複製 (design.md 92): the song's notes of this key onto another key as well, from the kit's side.
+    if (used.has(key)) parts.push(kitNotesCopy(key, used.get(key)!));
     // (The effects panel, while it shows this drum's own, sits under its row.)
     if (fxTarget === "drum" && fxDrum === key && view === "kit") parts.push(fxPanel);
     const row = el("div", { className: `kit-row${slot?.sample ? " own" : ""}${kitHears(kit, key) ? "" : " unheard"}` }, parts);

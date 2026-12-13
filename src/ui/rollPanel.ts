@@ -2965,6 +2965,52 @@ export class RollPanel {
   }
 
   /**
+   * 鍵の音符を複製 from the drum kit (design.md 92): the key's notes of every drum track put on another key as well
+   * — each in its own track, or all of them in one new drum track (the first of those tracks — its FX, its mixer
+   * — with these notes alone, right after it; the selected track stays the selected one). A hit is not put twice:
+   * none is made where a drum track already has a note of that key at the same start. Says what it did (`done`: whether
+   * anything was put — one undo step).
+   */
+  copyKitKey(from: number, to: number, fresh: boolean): { done: boolean; text: string } {
+    const label = (k: number) => `${drumName(k)}(${pitchLabel(k)})`;
+    const sources = this.project.tracks.filter((t) => t.kind === "drum" && t.notes.some((n) => n.pitch === from));
+    const all = sources.reduce((sum, t) => sum + t.notes.filter((n) => n.pitch === from).length, 0);
+    if (!all) return { done: false, text: `${label(from)}の音符は曲にありません。` };
+    const there: Note[] = fresh ? [] : this.project.tracks.filter((t) => t.kind === "drum").flatMap((t) => t.notes);
+    const made = sources.map((t) => {
+      const copies = keyCopies(t.notes, from, to, there).map((n) => ({ ...n, id: newId() }));
+      there.push(...copies);
+      return copies;
+    });
+    const count = made.reduce((sum, c) => sum + c.length, 0);
+    if (!count) return { done: false, text: from === to ? "複製元と複製先が同じ鍵です。別の鍵を選ぶか、「新しいドラムトラックに」を選んでください。" : `${label(to)}には、同じ位置にもう音符があります(置くものがありません)。` };
+    let where = sources.map((t) => `「${t.name}」`).join("");
+    if (fresh) {
+      const first = sources[0];
+      const copy: Track = { ...structuredClone(first), id: newTrackId(), name: `${first.name} ${drumName(to)}`.slice(0, 30), notes: made.flat(), solo: false };
+      const at = this.project.tracks.indexOf(first) + 1;
+      this.project.tracks.splice(at, 0, copy);
+      if (at <= this.selected) this.selected++;
+      where = `新しいトラック「${copy.name}」`;
+    } else {
+      sources.forEach((t, i) => t.notes.push(...made[i]));
+    }
+    this.showTrackInRoll();
+    this.reload();
+    this.renderTracks();
+    this.refreshButtons();
+    if (fresh) this.onTrackChange();
+    this.scheduleSave();
+    this.commit();
+    const skipped = all - count;
+    const text =
+      `${label(from)}の音符 ${count} 個を、${where}の${label(to)}に複製しました。` +
+      (skipped ? `(${skipped} 個は、同じ位置にもう音符があるので置いていません)` : "") +
+      (fresh && from === to ? "同じ鍵なので、元のトラックと重なって鳴ります(どちらかをミュートするか、鍵を変えてください)。" : "");
+    return { done: true, text };
+  }
+
+  /**
    * 鍵の音符を複製 (design.md 91): the selected drum track's notes of one key put on another key as well — in the
    * track itself, or in a new drum track that is this one (its FX, its mixer) with those notes alone.
    */

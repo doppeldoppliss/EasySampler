@@ -267,6 +267,37 @@ function ringOn(chans: Float32Array[], sampleRate: number, amount: number, hz: n
   });
 }
 
+/**
+ * A sound laid under a key (design.md 93) as the slot its hit is made from: its own, with the key's 音量 over its
+ * own and the key's パン added to its own — the key's volume and place move the whole instrument.
+ */
+export function layerShape(layer: KitSlot, host: KitSlot | undefined): KitSlot {
+  return { ...layer, gain: layer.gain * (host?.gain ?? 1), pan: Math.max(-1, Math.min(1, layer.pan + (host?.pan ?? 0))) };
+}
+
+/**
+ * A key's hits with the sounds laid under it (design.md 93): each of `under` (a hit: its channels) added to every
+ * hit of the set from the first sample on — as long as the longest, two channels when any has two. (The key's
+ * 強さで音色 and 揺らぎ move its own sound; what lies under is the same each time.)
+ */
+export function withLayers(base: HitSet, under: readonly (readonly Float32Array[])[]): HitSet {
+  if (!under.length) return base;
+  const add = (hit: readonly Float32Array[]): Float32Array[] => {
+    const all = [hit, ...under];
+    const length = Math.max(...all.map((h) => h[0].length));
+    const wide = all.some((h) => h.length > 1);
+    return Array.from({ length: wide ? 2 : 1 }, (_, c) => {
+      const out = new Float32Array(length);
+      for (const h of all) {
+        const x = h[c] ?? h[0];
+        for (let i = 0; i < x.length; i++) out[i] += x[i];
+      }
+      return out;
+    });
+  };
+  return { ...base, hits: base.hits.map((takes) => takes.map(add)) };
+}
+
 /** The hit as shaped among a key's hits: the usual strength's layer, its first take. */
 export function usualHit(set: HitSet): Float32Array[] {
   const at = set.velocities.indexOf(USUAL_VELOCITY);

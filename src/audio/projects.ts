@@ -92,7 +92,9 @@ export async function chooseProject(id: string): Promise<void> {
 function ownedIds(data: unknown): string[] {
   const d = data as { materials?: unknown; kit?: { slots?: unknown } } | undefined;
   const materials = Array.isArray(d?.materials) ? d.materials.filter((m) => (m as { long?: unknown })?.long === true).map((m) => (m as { id?: unknown })?.id) : [];
-  const kit = Array.isArray(d?.kit?.slots) ? d.kit.slots.map((s) => (s as { sample?: unknown })?.sample) : [];
+  // (A key's own recording, and those laid under it: design.md 93.)
+  const layersOf = (s: unknown): unknown[] => (Array.isArray((s as { layers?: unknown })?.layers) ? ((s as { layers: unknown[] }).layers) : []);
+  const kit = Array.isArray(d?.kit?.slots) ? d.kit.slots.flatMap((s) => [s, ...layersOf(s)]).map((s) => (s as { sample?: unknown })?.sample) : [];
   return [...new Set([...materials, ...kit].filter((id): id is string => typeof id === "string"))];
 }
 
@@ -110,7 +112,11 @@ export function remapMaterials(data: unknown, map: ReadonlyMap<string, string>):
   if (Array.isArray(copy.materials)) for (const m of copy.materials as Record<string, unknown>[]) if (typeof m.id === "string" && map.has(m.id)) m.id = map.get(m.id);
   if (typeof copy.editing === "string" && map.has(copy.editing)) copy.editing = map.get(copy.editing);
   const kit = copy.kit as { slots?: Record<string, unknown>[] } | undefined;
-  if (Array.isArray(kit?.slots)) for (const s of kit.slots) if (typeof s.sample === "string" && map.has(s.sample)) s.sample = map.get(s.sample);
+  if (Array.isArray(kit?.slots)) {
+    for (const s of kit.slots.flatMap((x) => [x, ...(Array.isArray(x?.layers) ? (x.layers as Record<string, unknown>[]) : [])])) {
+      if (s && typeof s.sample === "string" && map.has(s.sample)) s.sample = map.get(s.sample);
+    }
+  }
   if (Array.isArray(copy.tracks)) {
     for (const t of copy.tracks as Record<string, unknown>[]) {
       t.instrument = moved(t.instrument);

@@ -74,8 +74,8 @@ import { evenStems, type RenderTrack } from "./daw/songRender";
 import { renderOff } from "./daw/renderClient";
 import { installAutoMix } from "./daw/autoMixRun";
 import { writeMidi } from "./daw/midiWrite";
-import { COMMON_KEYS, detectOnset, GM_KEYS, guessKey, hitFx, isShaped, KEY_FAMILIES, kitHears, toggleKitKey, newSlot, SHAPE_DEFAULT, SHAPE_RANGE, shapeFor, slotFor, soundKey, type Kit, type KitSlot, type ShapeKnob } from "./daw/kit";
-import { asRecording, bakeHit, bakeHits, hitSignature, usualHit, type HitAudio } from "./daw/kitBake";
+import { clearOwnSound, COMMON_KEYS, detectOnset, guessKey, kitSampleIds, LAYERS_MAX, hitFx, isShaped, KEY_FAMILIES, kitHears, toggleKitKey, newSlot, SHAPE_DEFAULT, SHAPE_RANGE, shapeFor, slotFor, soundKey, type Kit, type KitSlot, type ShapeKnob } from "./daw/kit";
+import { asRecording, bakeHit, bakeHits, hitSignature, layerShape, usualHit, withLayers, type HitAudio } from "./daw/kitBake";
 import { hitLevelDb } from "./daw/kitBalance";
 import type { HitSet } from "./song/sounds";
 import { drumKindOf, TONE_KNOBS, TONE_RANGE, toneOf } from "./song/drumSynth";
@@ -2080,9 +2080,9 @@ async function saveProjectFile(): Promise<void> {
   }));
   for (const [id, x] of longAudio) materials.push({ id, name: x.name, sampleRate: x.sampleRate, channels: x.channels, settings: null });
   // The kit's recordings travel as materials without settings (the song's kit lists them; they never join the material list).
-  for (const slot of rollPanel.kit.slots) {
-    const audio = slot.sample ? kitAudio.get(slot.sample) : undefined;
-    if (slot.sample && audio && !materials.some((m) => m.id === slot.sample)) materials.push({ id: slot.sample, name: audio.name, sampleRate: audio.sampleRate, channels: audio.channels, settings: null });
+  for (const id of kitSampleIds(rollPanel.kit)) {
+    const audio = kitAudio.get(id);
+    if (audio && !materials.some((m) => m.id === id)) materials.push({ id, name: audio.name, sampleRate: audio.sampleRate, channels: audio.channels, settings: null });
   }
   const bytes = buildProjectFile({ name, project: rollPanel.snapshot(), materials });
   const fileName = `${safeBaseName(name)}${PROJECT_FILE_EXTENSION}`;
@@ -2259,18 +2259,47 @@ const kitAudio = new Map<string, { name: string; sampleRate: number; channels: F
 const kitBuilt = new Map<number, string>();
 const kitBuffers = new Map<number, HitSet>();
 
-/** What a kit plays on a key: whose hit (`from`: the key itself, or the partner whose recording it plays), from what, and its signature. */
-function hitPlan(kit: Kit, key: number, bpm: number): { from: number; shape: KitSlot | undefined; audio: { channels: Float32Array[]; sampleRate: number } | null; sig: string } {
+/** A sound laid under a key, as its hit is made: the drum its synthesis is (a plain one), its slot with the key's 音量 and パン on it, its recording. */
+type UnderPlan = { key: number; shape: KitSlot; audio: HitAudio };
+/**
+ * What a kit plays on a key: whose hit (`from`: the key itself, or the partner whose recording it plays), made as
+ * which drum (`as`) from what, with what laid under it (design.md 93), and its signature.
+ */
+type HitPlan = { from: number; as: number; shape: KitSlot | undefined; audio: { channels: Float32Array[]; sampleRate: number } | null; under: UnderPlan[]; sig: string };
+function hitPlan(kit: Kit, key: number, bpm: number): HitPlan {
   const loaded = (k: number) => {
     const sample = slotFor(kit, k)?.sample;
     return !!sample && kitAudio.has(sample);
   };
   const own = slotFor(kit, key);
+  // (A layer whose recording is not here — not loaded yet, or lost — is left out: the rest of the key still sounds.)
+  const underOf = (host: KitSlot | undefined): UnderPlan[] =>
+    (host?.layers ?? [])
+      .map((layer) => ({ key: layer.key, shape: layerShape(layer, host), audio: (layer.sample ? kitAudio.get(layer.sample) : undefined) ?? null }))
+      .filter((u) => !u.shape.sample || u.audio);
+  const signed = (plan: Omit<HitPlan, "sig">, base: string): HitPlan => ({
+    ...plan,
+    sig: plan.under.length ? JSON.stringify([base, plan.under.map((u) => hitSignature(u.key, u.shape, u.audio, client.sampleRate, bpm))]) : base,
+  });
   const audio = (own?.sample ? kitAudio.get(own.sample) : undefined) ?? null;
   const partner = audio ? null : soundKey(kit, key, loaded);
-  if (partner !== null) return hitPlan(kit, partner, bpm);
+  if (partner !== null) {
+    const theirs = hitPlan(kit, partner, bpm);
+    // (With sounds of its own under it, the key has a hit of its own: its partner's, and these.)
+    const under = underOf(own);
+    return under.length ? signed({ ...theirs, from: key, under: [...theirs.under, ...under] }, hitSignature(theirs.as, theirs.shape, theirs.audio, client.sampleRate, bpm)) : theirs;
+  }
+  // (A key shaped by its partner's slot — the electric snare by the snare's — has what lies under that one too.)
   const shape = audio ? own : shapeFor(kit, key);
-  return { from: key, shape, audio, sig: hitSignature(key, shape, audio, client.sampleRate, bpm) };
+  return signed({ from: key, as: key, shape, audio, under: underOf(shape) }, hitSignature(key, shape, audio, client.sampleRate, bpm));
+}
+/** The hits of a plan: the key's own, and each sound under it added to them. */
+function bakePlan(plan: HitPlan, bpm: number): HitSet {
+  const rate = client.sampleRate;
+  return withLayers(
+    bakeHits(plan.as, plan.shape, plan.audio, rate, resample, bpm),
+    plan.under.map((u) => bakeHit(u.key, u.shape, u.audio, rate, resample, bpm)),
+  );
 }
 
 /** Hits of a kit that is not the one the engine plays (a snapshot the automatic mixing tries a setting on), by signature. */
@@ -2282,11 +2311,12 @@ const triedHits = new Map<string, HitSet>();
  */
 function drumHits(project: { kit: Kit; bpm: number }, key: number): HitSet | null {
   if (!GM_RANGE.includes(key)) return null;
-  const { from, shape, audio, sig } = hitPlan(project.kit, key, project.bpm);
+  const plan = hitPlan(project.kit, key, project.bpm);
+  const { from, sig } = plan;
   if (kitBuilt.get(from) === sig) return kitBuffers.get(from) ?? null;
   let made = triedHits.get(sig);
   if (!made) {
-    made = bakeHits(from, shape, audio, client.sampleRate, resample, project.bpm);
+    made = bakePlan(plan, project.bpm);
     if (triedHits.size >= 32) triedHits.delete(triedHits.keys().next().value!);
     triedHits.set(sig, made);
   }
@@ -2305,16 +2335,15 @@ function drumHit(project: { kit: Kit; bpm: number }, key: number): Float32Array[
  */
 function rebuildKit(force = false): void {
   if (force) kitBuilt.clear();
-  const rate = client.sampleRate;
   const kit = rollPanel.kit;
   const live = new Set<number>();
   for (const key of GM_RANGE) {
     const plan = hitPlan(kit, key, rollPanel.bpm);
     if (plan.from !== key) continue;
-    const { shape, audio, sig } = plan;
+    const { sig } = plan;
     live.add(key);
     if (kitBuilt.get(key) === sig) continue;
-    const buffers = bakeHits(key, shape, audio, rate, resample, rollPanel.bpm);
+    const buffers = bakePlan(plan, rollPanel.bpm);
     kitBuffers.set(key, buffers);
     kitBuilt.set(key, sig);
     client.setSample(`kit:${key}`, buffers);
@@ -2358,10 +2387,10 @@ rollPanel.onChopUse = useChopCandidate;
 
 /** The kit's recordings back from the store (at start). */
 async function loadKitAudio(): Promise<void> {
-  for (const slot of rollPanel.kit.slots) {
-    if (!slot.sample || kitAudio.has(slot.sample)) continue;
-    const audio = (await kept(`audio:${slot.sample}`)) as { name: string; sampleRate: number; channels: Float32Array[] } | undefined;
-    if (audio?.channels?.length) kitAudio.set(slot.sample, audio);
+  for (const id of kitSampleIds(rollPanel.kit)) {
+    if (kitAudio.has(id)) continue;
+    const audio = (await kept(`audio:${id}`)) as { name: string; sampleRate: number; channels: Float32Array[] } | undefined;
+    if (audio?.channels?.length) kitAudio.set(id, audio);
   }
 }
 
@@ -2382,7 +2411,7 @@ async function addKitSound(key: number, name: string, channels: Float32Array[], 
 }
 
 function forgetKitAudioIfUnused(id: string | null): void {
-  if (!id || rollPanel.kit.slots.some((s) => s.sample === id)) return;
+  if (!id || kitSampleIds(rollPanel.kit).includes(id)) return;
   kitAudio.delete(id);
   // The song that no longer lists it is saved first, so a page ended in between never points at missing audio.
   void rollPanel.flush().then(() => whenSaved()).then(() => forget(`audio:${id}`));
@@ -2517,7 +2546,7 @@ const kitSilence = button("ミュート・ソロを解除", "small", () =>
   }),
 );
 kitSilence.hidden = true;
-const GM_RANGE = GM_KEYS;
+const GM_RANGE = Array.from({ length: 47 }, (_, i) => 35 + i);
 
 /**
  * A kit sound's waveform with where it starts and ends: drag to move the start
@@ -2711,7 +2740,7 @@ function kitShapeFold(key: number, own: KitSlot | undefined, plain: boolean): HT
       const target = slotFor(k, key);
       if (!target) return;
       // (A plain drum's slot is only its 音作り: it goes. A recording's keeps its sound and its cut.)
-      if (!target.sample) k.slots = k.slots.filter((x) => x.key !== key);
+      if (!target.sample) clearOwnSound(k, key);
       else {
         delete target.fx;
         Object.assign(target, { ...newSlot(key, target.sample, target.name), start: target.start, end: target.end, fade: target.fade, gain: target.gain });
@@ -2807,39 +2836,163 @@ function closeDrumFx(redraw = true): void {
   if (redraw && view === "kit") renderKitPanel();
 }
 
-/**
- * 音符を複製 (design.md 92), on the row of a key the song strikes: the key to put its notes on as well, and where —
- * each in its own drum track, or all in one new drum track. Folded: the row is long enough.
- */
-let kitUndo: HTMLElement | null = null;
-function kitNotesCopy(key: number, count: number): HTMLElement {
-  const to = el("select", { ariaLabel: `${pitchLabel(key)} ${drumName(key)}の音符の複製先の鍵`, title: "音符を置く鍵" }, GM_RANGE.map((k) => el("option", { value: String(k), textContent: `${pitchLabel(k)} ${drumName(k)}` })));
-  to.value = String(key);
-  const where = el("select", { ariaLabel: `${pitchLabel(key)} ${drumName(key)}の音符の複製先のトラック` }, [el("option", { value: "same", textContent: "同じトラックに" }), el("option", { value: "new", textContent: "新しいドラムトラックに" })]);
-  const go = button("複製", "small", () => {
-    const { done, text } = rollPanel.copyKitKey(key, Number(to.value), where.value === "new");
-    if (!done) {
-      // (Nothing changed: the step before keeps its 元に戻す.)
-      kitStatus.textContent = text;
-      if (kitUndo) kitStatus.append(" ", kitUndo);
-      return;
-    }
-    renderKitPanel();
-    kitStatus.textContent = text;
-    // 元に戻す, here: the kit's view has no undo of its own. (It is this step's only until the kit is drawn again.)
-    kitUndo = button("元に戻す", "small", () => {
-      rollPanel.undo();
-      renderKitPanel();
-      kitStatus.textContent = "音符の複製を元に戻しました。";
-    });
-    kitUndo.title = "今の複製を取り消します(曲の画面の「元に戻す」と同じ)";
-    kitStatus.append(" ", kitUndo);
+// ---- 重ねる音 (design.md 93): sounds laid under a key, struck with it every time.
+
+/** The folds left open (the list is drawn again after each change). */
+const kitLayersOpen = new Set<number>();
+
+/** A key's own slot to lay sounds under, made when it has none: the plain drum as the key sounds now (its partner's settings, when it takes those). */
+function slotToLayer(kit: Kit, key: number): KitSlot {
+  let slot = slotFor(kit, key);
+  if (!slot) {
+    const like = soundKey(kit, key) === null ? shapeFor(kit, key) : undefined;
+    slot = like ? { ...structuredClone(like), key, sample: null, name: drumName(key) } : newSlot(key, null, drumName(key));
+    kit.slots.push(slot);
+  }
+  return slot;
+}
+
+/** A sound laid under a key (the last of them; the key's own slot made if need be). */
+function addKitLayer(key: number, layer: KitSlot): boolean {
+  if ((slotFor(rollPanel.kit, key)?.layers?.length ?? 0) >= LAYERS_MAX) {
+    kitStatus.textContent = `重ねられるのは ${LAYERS_MAX} 個までです。`;
+    return false;
+  }
+  kitLayersOpen.add(key);
+  rollPanel.updateKit((kit) => {
+    const slot = slotToLayer(kit, key);
+    slot.layers = [...(slot.layers ?? []), layer];
   });
-  go.title = "この楽器の音符を、複製先の鍵に同じ位置・同じ強さで置きます(元の音符はそのまま)。複製先の鍵に別の音を置けば、同じ打ち込みで音を重ねられます";
-  return el("details", { className: "kit-notes-copy" }, [
-    el("summary", { className: "fine", textContent: `音符を複製(${count} 個)` }),
-    el("div", { className: "row tight" }, [el("span", { className: "fine", textContent: "→" }), to, where, go]),
+  client.kitHit(key);
+  return true;
+}
+
+/** A file under a key: its recording kept with the project, from where its hit begins. */
+async function layerKitFile(file: File, key: number): Promise<void> {
+  try {
+    const { channels: whole, sampleRate } = await decode(file);
+    const name = stripExtension(file.name);
+    const channels = whole.map((c) => c.slice(0, Math.min(c.length, Math.round(KIT_MAX_SEC * sampleRate))));
+    const id = newMaterialId();
+    kitAudio.set(id, { name, sampleRate, channels });
+    await keep(`audio:${id}`, { name, sampleRate, channels });
+    if (addKitLayer(key, { ...newSlot(key, id, name), start: detectOnset(channels, sampleRate) })) kitStatus.textContent = `「${name}」を${drumName(key)}に重ねました。鍵を叩くたびに一緒に鳴ります。`;
+    else forgetKitAudioIfUnused(id);
+  } catch (error) {
+    kitStatus.textContent = `読み込めませんでした: ${file.name}(${error instanceof Error ? error.message : error})`;
+  }
+}
+let kitLayerKey: number | null = null;
+const kitLayerInput = el("input", { type: "file", accept: "audio/*,video/*", className: "visually-hidden" });
+kitLayerInput.addEventListener("change", () => {
+  const file = kitLayerInput.files?.[0];
+  kitLayerInput.value = "";
+  if (file && kitLayerKey !== null) void layerKitFile(file, kitLayerKey);
+});
+
+/** A library sound under a key: the kit's own copy of its recording, its 音作り and FX as saved (a plain drum stays the drum it is). */
+async function layerDrumSound(sound: DrumSound, key: number): Promise<void> {
+  const audio = await drumSoundAudio(sound);
+  if (sound.slot.sample && !audio) {
+    kitStatus.textContent = `「${sound.name}」の録音が見つかりません(ライブラリから削除して、入れ直してください)。`;
+    return;
+  }
+  const id = audio ? newMaterialId() : null;
+  if (audio && id) {
+    const copy = { name: sound.name, sampleRate: audio.sampleRate, channels: audio.channels.map((c) => c.slice()) };
+    kitAudio.set(id, copy);
+    await keep(`audio:${id}`, copy);
+  }
+  if (addKitLayer(key, placed(sound, sound.slot.key, id))) kitStatus.textContent = `「${sound.name}」を${drumName(key)}に重ねました。鍵を叩くたびに一緒に鳴ります。`;
+  else forgetKitAudioIfUnused(id);
+}
+
+/** One sound under a key heard alone, as it sounds there (the key's 音量 and パン on it). */
+function hearKitLayer(key: number, index: number): void {
+  const host = slotFor(rollPanel.kit, key);
+  const layer = host?.layers?.[index];
+  if (!layer) return;
+  const audio = (layer.sample ? kitAudio.get(layer.sample) : undefined) ?? null;
+  if (layer.sample && !audio) return;
+  client.playBuffer(bakeHit(layer.key, layerShape(layer, host), audio, client.sampleRate, resample, rollPanel.bpm), client.sampleRate);
+}
+
+/**
+ * 重ねる音, folded under a key's row: each sound laid under it — heard alone, its 音量, taken off — and the ways to
+ * lay another: a file, or one of the library's sounds.
+ */
+function kitLayersFold(key: number): HTMLElement {
+  const host = slotFor(rollPanel.kit, key);
+  const layers = host?.layers ?? [];
+  const rows = layers.map((layer, i) => {
+    const hear = button("▶", "small", () => hearKitLayer(key, i));
+    hear.title = "重ねた音だけを聴く";
+    const gain = el("input", { type: "range", min: "0", max: "2", step: "0.05", value: String(layer.gain), ariaLabel: `${pitchLabel(key)} ${drumName(key)}に重ねた「${layer.name}」の音量`, title: "重ねた音の音量(ダブルクリックで 100%)" });
+    gain.dataset.kitField = `${key}:重ね${i}`;
+    const set = (v: number) => {
+      rollPanel.updateKit((kit) => {
+        const target = slotFor(kit, key)?.layers?.[i];
+        if (target) target.gain = v;
+      });
+      client.kitHit(key);
+    };
+    gain.addEventListener("change", () => set(Number(gain.value)));
+    gain.addEventListener("dblclick", () => set(1));
+    const remove = armedButton(
+      "×",
+      "もう一度押すと外す",
+      "small",
+      () => {
+        rollPanel.updateKit((kit) => {
+          const slot = slotFor(kit, key);
+          if (!slot?.layers) return;
+          slot.layers = slot.layers.filter((_, at) => at !== i);
+          if (slot.layers.length) return;
+          delete slot.layers;
+          // (A slot that was only there to hold them goes with the last.)
+          if (!slot.sample && !isShaped(slot)) kit.slots = kit.slots.filter((s) => s.key !== key);
+        });
+        forgetKitAudioIfUnused(layer.sample);
+      },
+      `重ねた音「${layer.name}」を外します(元に戻せません)`,
+    );
+    remove.ariaLabel = `${pitchLabel(key)} ${drumName(key)}に重ねた「${layer.name}」を外す`;
+    return el("div", { className: "row tight kit-layer" }, [hear, el("span", { className: "fine kit-layer-name", textContent: `${layer.name}${layer.sample ? "" : "(簡易ドラム)"}` }), el("label", { className: "inline fine" }, [`音量 ${Math.round(layer.gain * 100)}% `, gain]), remove]);
+  });
+  const add: HTMLElement[] = [];
+  if (layers.length < LAYERS_MAX) {
+    const file = button("ファイルを重ねる", "small", () => {
+      kitLayerKey = key;
+      kitLayerInput.click();
+    });
+    file.title = "音のファイルを、この鍵の音の下に重ねます";
+    file.ariaLabel = `${pitchLabel(key)} ${drumName(key)}にファイルを重ねる`;
+    add.push(file);
+    const sounds = drumLibraryList();
+    if (sounds.length) {
+      const select = el("select", { className: "kit-from-library", ariaLabel: `${pitchLabel(key)} ${drumName(key)}にライブラリの音を重ねる`, title: "ドラムの音ライブラリの音を、この鍵の音の下に重ねます" }, [
+        el("option", { value: "", textContent: "ライブラリから重ねる…" }),
+        ...sounds.map((s) => el("option", { value: s.id, textContent: s.name })),
+      ]);
+      select.addEventListener("change", () => {
+        const sound = sounds.find((s) => s.id === select.value);
+        if (sound) void layerDrumSound(sound, key);
+      });
+      add.push(select);
+    }
+  }
+  const fold = el("details", { className: "kit-layers" }, [
+    el("summary", { className: "fine", textContent: layers.length ? `重ねる音 ●(${layers.length} 個)` : "重ねる音" }),
+    ...rows,
+    el("div", { className: "row tight" }, add),
+    el("p", { className: "fine", textContent: `この鍵を叩くたびに、鍵の音と一緒に鳴る音です(${LAYERS_MAX} 個まで)。鍵の音量とパンは重ねた音にも掛かり、音作りと FX は鍵の音だけに掛かります。` }),
   ]);
+  fold.open = kitLayersOpen.has(key);
+  fold.addEventListener("toggle", () => {
+    if (fold.open) kitLayersOpen.add(key);
+    else kitLayersOpen.delete(key);
+  });
+  return fold;
 }
 
 /** (The library is read once, when the kit is first shown: its sounds are offered on every row.) */
@@ -2853,9 +3006,6 @@ function renderKitPanel(): void {
     });
   }
   kitFxMarks.clear();
-  // (音符を複製's 元に戻す is for the step just done: anything since, and it is gone.)
-  kitUndo?.remove();
-  kitUndo = null;
   // (The drum whose effects were open lost its slot — its 音作り taken back: the panel goes back to the mix.)
   if (fxTarget === "drum" && !slotFor(rollPanel.kit, fxDrum)) closeDrumFx(false);
   // (The list is drawn again after each change: the field being typed in gets the focus back.)
@@ -2939,16 +3089,14 @@ function renderKitPanel(): void {
           "small",
           () => {
             const old = slot.sample;
-            rollPanel.updateKit((k) => {
-              k.slots = k.slots.filter((x) => x.key !== key);
-            });
+            rollPanel.updateKit((k) => clearOwnSound(k, key));
             forgetKitAudioIfUnused(old);
           },
           `${drumName(key)}の音「${slot.name}」を外します(簡易ドラムに戻ります。元に戻せません)`,
         ),
       );
-    } else if (slot) {
-      const remove = button("×", "small", () => rollPanel.updateKit((k) => (k.slots = k.slots.filter((x) => x.key !== key))));
+    } else if (slot && (isShaped(slot) || !slot.layers?.length)) {
+      const remove = button("×", "small", () => rollPanel.updateKit((k) => clearOwnSound(k, key)));
       remove.title = isShaped(slot) ? "この鍵の音作りを消して、元の簡易ドラムに戻します" : "この行を外します";
       parts.push(remove);
     }
@@ -2958,14 +3106,14 @@ function renderKitPanel(): void {
     else if (slot && audio) parts.push(kitTypeSelect(key, slot, audio));
     // 音作り: for a key that plays its own recording or the plain drum (one on its partner's recording follows that).
     if (audio || soundKey(kit, key) === null) parts.push(kitShapeFold(key, slot, !audio));
+    // 重ねる音 (design.md 93): sounds struck with the key's own.
+    parts.push(kitLayersFold(key));
     // ライブラリへ: the key's own sound — a recording, or a plain drum made into something — kept for every project.
     if (slot && (audio || (soundKey(kit, key) === null && isShaped(slot)))) {
       const save = button("ライブラリへ", "small", () => void saveDrumSound(key));
-      save.title = "この鍵の音(録音・音作り・FX)をドラムの音ライブラリに入れます。ほかのプロジェクトや、ほかの鍵で使えます";
+      save.title = "この鍵の音(録音・音作り・FX)をドラムの音ライブラリに入れます。ほかのプロジェクトや、ほかの鍵で使えます(重ねた音は入りません。1 つずつが別の音です)";
       parts.push(save);
     }
-    // 音符を複製 (design.md 92): the song's notes of this key onto another key as well, from the kit's side.
-    if (used.has(key)) parts.push(kitNotesCopy(key, used.get(key)!));
     // (The effects panel, while it shows this drum's own, sits under its row.)
     if (fxTarget === "drum" && fxDrum === key && view === "kit") parts.push(fxPanel);
     const row = el("div", { className: `kit-row${slot?.sample ? " own" : ""}${kitHears(kit, key) ? "" : " unheard"}` }, parts);
@@ -3064,8 +3212,10 @@ async function placeDrumSound(sound: DrumSound, key: number): Promise<void> {
   // (The hit recorded has the saved 音作り and FX in it already: the key gets it as it is.)
   const fresh = baked ? { ...newSlot(key, id, sound.name), fade: 0 } : placed(sound, key, id);
   rollPanel.updateKit((kit) => {
+    // (What lies under the key stays under the sound put on it: design.md 93.)
+    const layers = slotFor(kit, key)?.layers;
     kit.slots = kit.slots.filter((s) => s.key !== key);
-    kit.slots.push(fresh);
+    kit.slots.push(layers?.length ? { ...fresh, layers } : fresh);
     kit.slots.sort((a, b) => a.key - b.key);
   });
   forgetKitAudioIfUnused(old);
@@ -3179,6 +3329,7 @@ const kitPanel = el("section", { className: "panel kit-panel" }, [
     button("＋ ドラムの音ライブラリ", "small", () => void toggleDrumLibrary()),
     kitFileInput,
     kitOneInput,
+    kitLayerInput,
   ]),
   drumLibraryBox,
   el("p", {

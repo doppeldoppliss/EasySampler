@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { remapMaterials } from "../audio/projects";
-import { drumRows, guessKey, isShaped, keyLabel, kitHears, newSlot, sanitizeKit, shapeFor, soundKey, toggleKitKey, type Kit, keyCopies } from "./kit";
+import { clearOwnSound, drumRows, guessKey, isShaped, keyLabel, kitHears, kitSampleIds, newSlot, rowName, sanitizeKit, shapeFor, soundKey, toggleKitKey, type Kit } from "./kit";
 import { bakeHit } from "./kitBake";
 
 describe("drum kit", () => {
@@ -123,25 +123,44 @@ describe("the kit's mute and solo (design.md 87)", () => {
   });
 });
 
-describe("keyCopies (one key's notes of a drum track on another key: design.md 91)", () => {
-  const notes = [
-    { id: 1, start: 0, length: 0.25, pitch: 36, velocity: 0.9 },
-    { id: 2, start: 1, length: 0.25, pitch: 36, velocity: 0.5 },
-    { id: 3, start: 1, length: 0.25, pitch: 38, velocity: 0.7 },
-    { id: 4, start: 2.5, length: 0.25, pitch: 36, velocity: 0.8 },
-  ];
-  it("the key's notes, each as it is but for its key; the others and the originals untouched", () => {
-    const copies = keyCopies(notes, 36, 39, notes);
-    expect(copies.map((n) => [n.start, n.pitch, n.velocity, n.length])).toEqual([[0, 39, 0.9, 0.25], [1, 39, 0.5, 0.25], [2.5, 39, 0.8, 0.25]]);
-    expect(notes.map((n) => n.pitch)).toEqual([36, 36, 38, 36]);
+describe("重ねる音: sounds laid under a key (design.md 93)", () => {
+  const layered = (): Kit => ({
+    slots: [
+      { ...newSlot(38, "s1", "snare1"), gain: 0.8, layers: [{ ...newSlot(38, "s2", "snare2"), gain: 0.5 }, { ...newSlot(36, null, "キック(808 風)"), tune: -2 }] },
+      newSlot(36, "k1", "kick"),
+    ],
   });
-  it("a hit is not put twice: where the key they go to has a note at the same start, none is made", () => {
-    expect(keyCopies(notes, 36, 38, notes).map((n) => n.start)).toEqual([0, 2.5]);
-    // (Its own key in its own track: nothing. In a track of its own — nothing there yet — all of them.)
-    expect(keyCopies(notes, 36, 36, notes)).toEqual([]);
-    expect(keyCopies(notes, 36, 36, [])).toHaveLength(3);
-    // (Done twice, the second makes none.)
-    const once = keyCopies(notes, 36, 39, notes);
-    expect(keyCopies([...notes, ...once], 36, 39, [...notes, ...once])).toEqual([]);
+  it("a stored kit keeps them — at most three, none with layers of its own — and a kit without them is as it was", () => {
+    const kit = sanitizeKit(layered());
+    expect(kit.slots.find((s) => s.key === 38)!.layers!.map((l) => [l.key, l.sample, l.name, l.gain, l.tune])).toEqual([[38, "s2", "snare2", 0.5, 0], [36, null, "キック(808 風)", 1, -2]]);
+    expect("layers" in kit.slots.find((s) => s.key === 36)!).toBe(false);
+    const deep = { slots: [{ ...newSlot(38, null, "x"), layers: Array.from({ length: 5 }, (_, i) => ({ ...newSlot(38, `l${i}`, `l${i}`), layers: [newSlot(38, "inner", "inner")], balanced: 0.5 })) }] };
+    const held = sanitizeKit(deep).slots[0].layers!;
+    expect(held.map((l) => l.sample)).toEqual(["l0", "l1", "l2"]);
+    expect(held.every((l) => !("layers" in l) && !("balanced" in l))).toBe(true);
+    // (Two layers on the same drum's key are two layers: only a kit's own slots are one per key.)
+    expect(sanitizeKit({ slots: [{ ...newSlot(38, null, "x"), layers: [newSlot(38, "a", "a"), newSlot(38, "b", "b")] }] }).slots[0].layers).toHaveLength(2);
+  });
+  it("every recording the kit plays: its keys' own and those under them, each once", () => {
+    const kit = layered();
+    kit.slots[1].layers = [newSlot(36, "s2", "snare2 again")];
+    expect(kitSampleIds(kit)).toEqual(["s1", "s2", "k1"]);
+  });
+  it("the key's own sound taken off: what lies under it stays, under the plain drum; without any the slot goes", () => {
+    const kit = layered();
+    clearOwnSound(kit, 38);
+    const snare = kit.slots.find((s) => s.key === 38)!;
+    expect([snare.sample, snare.gain, snare.name, snare.layers!.length]).toEqual([null, 1, "スネア", 2]);
+    clearOwnSound(kit, 36);
+    expect(kit.slots.map((s) => s.key)).toEqual([38]);
+  });
+  it("the row says how many: 「… ＋2」", () => {
+    expect(rowName(layered(), 38)).toBe(`${keyLabel(layered(), 38)} ＋2`);
+    expect(rowName(layered(), 36)).toBe(keyLabel(layered(), 36));
+  });
+  it("a copied project's kit points at the copied sounds under its keys too", () => {
+    const out = remapMaterials({ materials: [], kit: layered() }, new Map([["s2", "S2"], ["s1", "S1"]])) as Kit;
+    const kit = (out as unknown as { kit: Kit }).kit;
+    expect([kit.slots[0].sample, kit.slots[0].layers![0].sample, kit.slots[0].layers![1].sample, kit.slots[1].sample]).toEqual(["S1", "S2", null, "k1"]);
   });
 });

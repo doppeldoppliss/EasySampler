@@ -2041,13 +2041,18 @@ button.mix-auto {
   flex: 1 1 10em;
   max-width: 22em;
 }
-/* 音符を複製 (design.md 92): folded on a kit row, as 音作り is. */
-.kit-notes-copy {
-  flex: 1 1 100%;
+/* 重ねる音 (design.md 93): the sounds under a key, folded under its row as 音作り is. */
+.kit-layers {
+  flex-basis: 100%;
 }
-.kit-notes-copy > summary {
+.kit-layers > summary {
   cursor: pointer;
+  width: fit-content;
 }
-.kit-notes-copy > .row {
-  margin-top: 0.3em;
+.kit-layers > .row {
+  margin-top: 6px;
+}
+.kit-layer-name {
+  flex: 1 1 8em;
+  overflow-wrap: anywhere;
 }

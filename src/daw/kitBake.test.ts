@@ -4,7 +4,7 @@ import { renderDrum } from "../song/drumSynth";
 import { DEFAULT_FX, type FxSettings } from "../instrument/types";
 import { hitFx, isShaped, newSlot, sanitizeKit } from "./kit";
 import { DEFAULT_VELOCITY } from "./model";
-import { asRecording, bakeHit, bakeHits, hitSignature, TAKES, USUAL_VELOCITY, usualHit, VELOCITY_LAYERS } from "./kitBake";
+import { asRecording, bakeHit, bakeHits, hitSignature, layerShape, TAKES, USUAL_VELOCITY, usualHit, VELOCITY_LAYERS, withLayers } from "./kitBake";
 
 const SR = 48000;
 const peak = (x: Float32Array) => x.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
@@ -386,5 +386,58 @@ describe("a plain drum kept as a recording of its hit (design.md 89)", () => {
     for (let i = 0; i < saved[0].length; i++) worst = Math.max(worst, Math.abs(placed[0][pad + i] - saved[0][i]));
     expect(worst).toBeLessThan(1e-6);
     expect(peak(placed[0].subarray(0, pad))).toBe(0);
+  });
+});
+
+describe("重ねる音: a key's hit with the sounds under it (design.md 93)", () => {
+  it("each sound under it is added to every hit of the key, from the first sample on, as long as the longest", () => {
+    const base = bakeHits(38, { ...newSlot(38, null, "snare"), velTone: 1, vary: 1 }, null, SR, resample);
+    // (The takes are not all as long: 揺らぎ moves a plain drum's length.)
+    const longest = Math.max(...base.hits.flat().map((h) => h[0].length));
+    const first = base.hits[0][0][0].slice();
+    const long = Float32Array.from({ length: longest + 1000 }, (_, i) => 0.1 * Math.sin(i / 20));
+    const short = Float32Array.from({ length: 500 }, () => 0.05);
+    const out = withLayers(base, [[long], [short]]);
+    expect(out.velocities).toEqual(base.velocities);
+    expect(out.hits.length).toBe(VELOCITY_LAYERS.length);
+    expect(out.hits[0].length).toBe(TAKES.length);
+    for (const [v, takes] of out.hits.entries()) {
+      for (const [t, hit] of takes.entries()) {
+        const own = base.hits[v][t][0];
+        expect(hit).toHaveLength(1);
+        expect(hit[0].length).toBe(long.length);
+        for (const i of [0, 100, 499, 500, own.length - 1, own.length + 500]) expect(hit[0][i]).toBeCloseTo((own[i] ?? 0) + long[i] + (i < 500 ? 0.05 : 0), 6);
+      }
+    }
+    // (The key's own hits are not changed in place.)
+    expect(base.hits[0][0][0]).toEqual(first);
+    // None under it: the set itself.
+    expect(withLayers(base, [])).toBe(base);
+  });
+  it("two channels when any of them has two: a one-channel sound is on both sides", () => {
+    const base = bakeHits(36, undefined, null, SR, resample);
+    const left = new Float32Array(100).fill(0.2);
+    const right = new Float32Array(100).fill(-0.2);
+    const [l, r] = withLayers(base, [[left, right]]).hits[0][0];
+    const own = base.hits[0][0][0];
+    expect(l[50]).toBeCloseTo(own[50] + 0.2, 6);
+    expect(r[50]).toBeCloseTo(own[50] - 0.2, 6);
+    expect(r[own.length - 1]).toBeCloseTo(own[own.length - 1], 6);
+  });
+  it("the key's 音量 and パン are on what lies under it: its own times the key's, its place moved by the key's", () => {
+    const layer = { ...newSlot(38, "s2", "snare2"), gain: 0.5, pan: 0.25 };
+    expect(layerShape(layer, { ...newSlot(38, "s1", "snare1"), gain: 0.8, pan: -0.5, tune: 7, drive: 0.6 })).toEqual({ ...layer, gain: 0.4, pan: -0.25 });
+    expect(layerShape(layer, { ...newSlot(38, null, "x"), pan: 1 }).pan).toBe(1);
+    expect(layerShape(layer, undefined)).toEqual(layer);
+    // Half the volume on the key: the whole hit — its own sound and the one under it — is half.
+    const under = audio();
+    const whole = (gain: number) => {
+      const host = { ...newSlot(38, null, "snare"), gain };
+      return withLayers(bakeHits(38, host, null, SR, resample), [bakeHit(38, layerShape(layer, host), under, SR, resample)]).hits[0][0];
+    };
+    const full = whole(1);
+    const half = whole(0.5);
+    expect(half.length).toBe(full.length);
+    for (const i of [10, 1000, 5000]) for (const c of [0, 1]) expect(half[c][i]).toBeCloseTo(full[c][i] / 2, 6);
   });
 });

@@ -58,3 +58,13 @@ describe("the drum sound library (design.md 79)", () => {
     expect(freeName("スネア", ["スネア", "スネア 2", "キック"])).toBe("スネア 3");
   });
 });
+
+describe("the drum library and 重ねる音 (design.md 93)", () => {
+  it("a key's sound into the library is the key's own: what lies under it is not part of it", () => {
+    const slot = { ...newSlot(38, "s1", "snare1"), drive: 0.2, layers: [newSlot(38, "s2", "snare2")] };
+    const sound = soundOf(slot, "スネア", "lib1");
+    expect("layers" in sound).toBe(false);
+    expect(sound).toMatchObject({ sample: "lib1", drive: 0.2, name: "スネア" });
+    expect(slot.layers).toHaveLength(1);
+  });
+});

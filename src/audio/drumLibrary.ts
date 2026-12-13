@@ -36,6 +36,8 @@ export function soundOf(slot: KitSlot, name: string, id: string | null): KitSlot
   const out = structuredClone(slot);
   if (out.balanced !== undefined && Math.abs(out.gain - out.balanced) < 1e-6) out.gain = 1;
   delete out.balanced;
+  // (The sounds laid under a key are sounds of their own: a library sound is one sound — design.md 93.)
+  delete out.layers;
   if (out.fx?.transient.auto) out.fx.transient = { ...DEFAULT_FX.transient };
   if (out.fx && !Object.values(out.fx).some((group) => (group as { on?: boolean }).on)) delete out.fx;
   return { ...out, name, sample: id };

@@ -76,6 +76,34 @@ export interface KitSlot {
    * moved from 100% — the balance may set it again; one moved by hand since is left alone.
    */
   balanced?: number;
+  /**
+   * 重ねる音 (design.md 93): sounds struck with the key's own, every time — a second snare under the snare. Each is
+   * a sound of its own (a recording with its cut and shape, or a plain drum: its `key` says only which drum's
+   * synthesis, as a library sound's does) with its own 音量; the key's 音量 and パン move them with it, its 音作り and
+   * FX do not. One hit is made of all of them ahead (kitBake.ts), so the song has one row and one note for it.
+   * (A layer has no layers of its own.)
+   */
+  layers?: KitSlot[];
+}
+
+/** How many sounds a key can have under its own. */
+export const LAYERS_MAX = 3;
+
+/** Every recording a kit plays (sample ids): its keys' own, and those laid under them. */
+export function kitSampleIds(kit: Kit): string[] {
+  const ids = kit.slots.flatMap((s) => [s.sample, ...(s.layers ?? []).map((l) => l.sample)]);
+  return [...new Set(ids.filter((id): id is string => typeof id === "string"))];
+}
+
+/**
+ * A key's own sound and 音作り taken off: its slot goes — unless sounds are laid under it, which stay, under the
+ * plain drum as it is.
+ */
+export function clearOwnSound(kit: Kit, key: number): void {
+  const slot = slotFor(kit, key);
+  if (!slot) return;
+  if (!slot.layers?.length) kit.slots = kit.slots.filter((s) => s.key !== key);
+  else kit.slots = kit.slots.map((s) => (s === slot ? { ...newSlot(key, null, drumName(key)), layers: slot.layers } : s));
 }
 
 /** The effects one hit cannot take: they keep to the song's beats, or listen to another track (a drum track's own do those). */
@@ -180,19 +208,6 @@ export function guessKey(name: string, taken: ReadonlySet<number>): number {
 }
 
 /** A drum track's rows (GM keys, top to bottom): the core drums, the kit's keys, and the keys its notes use. */
-/** The drum keys of General MIDI (B1–A5): the keys a kit has rows for. */
-export const GM_KEYS: readonly number[] = Array.from({ length: 47 }, (_, i) => 35 + i);
-
-/**
- * One key's notes of a drum track as notes on another key (design.md 91): each note of `from` in `notes`, on `to`
- * — but for those that would land where `there` (the notes they go among) already has a note of `to` at the same
- * start: a hit is not put twice. (Without ids: the caller numbers them.)
- */
-export function keyCopies<N extends { start: number; pitch: number }>(notes: readonly N[], from: number, to: number, there: readonly { start: number; pitch: number }[]): N[] {
-  const taken = new Set(there.filter((n) => n.pitch === to).map((n) => Math.round(n.start * 960)));
-  return notes.filter((n) => n.pitch === from && !taken.has(Math.round(n.start * 960))).map((n) => ({ ...structuredClone(n), pitch: to }));
-}
-
 export function drumRows(kit: Kit, notes: readonly { pitch: number }[]): number[] {
   const keys = new Set<number>([...COMMON_KEYS.slice(0, 7), ...kit.slots.map((s) => s.key), ...notes.map((n) => n.pitch)]);
   return [...keys].sort((a, b) => a - b);
@@ -263,6 +278,12 @@ export function keyLabel(kit: Kit, key: number): string {
   return from === key ? `${drumName(key)}: ${name}` : `${drumName(key)}: ${name}(${drumName(from)}の音)`;
 }
 
+/** A row's label with the sounds laid under the key counted: 「スネア: snare1 ＋1」. */
+export function rowName(kit: Kit, key: number): string {
+  const layers = slotFor(kit, key)?.layers?.length ?? 0;
+  return `${keyLabel(kit, key)}${layers ? ` ＋${layers}` : ""}`;
+}
+
 export function sanitizeKit(raw: unknown): Kit {
   const r = (raw && typeof raw === "object" ? raw : {}) as { slots?: unknown; mute?: unknown; solo?: unknown };
   const keyList = (v: unknown) => (Array.isArray(v) ? [...new Set(v.filter((k): k is number => Number.isInteger(k) && k >= 0 && k <= 127))].sort((a, b) => a - b) : []);
@@ -270,13 +291,14 @@ export function sanitizeKit(raw: unknown): Kit {
   const num = (v: unknown, d: number, lo: number, hi: number) => (typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d);
   const seen = new Set<number>();
   const slots: KitSlot[] = [];
-  for (const s of r.slots) {
-    if (!s || typeof s !== "object") continue;
+  // (A layer is a slot without layers of its own: `layer` true.)
+  const slotOf = (s: unknown, layer: boolean): KitSlot | null => {
+    if (!s || typeof s !== "object") return null;
     const o = s as Record<string, unknown>;
     const key = Math.round(num(o.key, -1, -1, 127));
-    if (key < 0 || seen.has(key)) continue;
-    seen.add(key);
-    slots.push({
+    if (key < 0) return null;
+    const layers = layer || !Array.isArray(o.layers) ? [] : o.layers.map((l) => slotOf(l, true)).filter((l): l is KitSlot => l !== null).slice(0, LAYERS_MAX);
+    return {
       key,
       sample: typeof o.sample === "string" ? o.sample : null,
       name: typeof o.name === "string" ? o.name : drumName(key),
@@ -300,8 +322,15 @@ export function sanitizeKit(raw: unknown): Kit {
       velTone: num(o.velTone, 0, SHAPE_RANGE.velTone.min, SHAPE_RANGE.velTone.max),
       vary: num(o.vary, 0, SHAPE_RANGE.vary.min, SHAPE_RANGE.vary.max),
       ...(o.fx && typeof o.fx === "object" ? { fx: sanitizeFx(o.fx) } : {}),
-      ...(typeof o.balanced === "number" && Number.isFinite(o.balanced) ? { balanced: o.balanced } : {}),
-    });
+      ...(!layer && typeof o.balanced === "number" && Number.isFinite(o.balanced) ? { balanced: o.balanced } : {}),
+      ...(layers.length ? { layers } : {}),
+    };
+  };
+  for (const s of r.slots) {
+    const slot = slotOf(s, false);
+    if (!slot || seen.has(slot.key)) continue;
+    seen.add(slot.key);
+    slots.push(slot);
   }
   const mute = keyList(r.mute);
   const solo = keyList(r.solo);

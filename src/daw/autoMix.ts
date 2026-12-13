@@ -222,15 +222,16 @@ export function thickClip(found: { thresholdDb: number; beforePlr: number; after
 }
 
 /**
- * The tracks without what the later steps put in — 広げる's chorus and 厚みを出す's rounding: what the clean-up EQ
+ * The tracks without what the later steps put in — 広げる's chorus, the melody's delay and 厚みを出す's rounding: what the clean-up EQ
  * measures (it is set first, and they are set again from the sound it leaves).
  */
 export function withoutLaterAutos<T extends { fx: FxSettings }>(tracks: readonly T[]): T[] {
   return tracks.map((t) => {
     const clip = t.fx.clip.on && !!t.fx.clip.auto;
     const chorus = t.fx.chorus.on && !!t.fx.chorus.auto;
-    if (!clip && !chorus) return t;
-    return { ...t, fx: { ...t.fx, ...(clip ? { clip: { on: false, thresholdDb: t.fx.clip.thresholdDb } } : {}), ...(chorus ? { chorus: withoutAuto(t.fx.chorus) } : {}) } };
+    const delay = t.fx.delay.on && !!t.fx.delay.auto;
+    if (!clip && !chorus && !delay) return t;
+    return { ...t, fx: { ...withoutAutoDelay(t.fx), ...(clip ? { clip: { on: false, thresholdDb: t.fx.clip.thresholdDb } } : {}), ...(chorus ? { chorus: withoutAuto(t.fx.chorus) } : {}) } };
   });
 }
 
@@ -277,6 +278,64 @@ export function chorusMixFor(aimDb: number, sideAtRefDb: number): number | null 
 }
 
 const withoutAuto = (c: FxSettings["chorus"]): FxSettings["chorus"] => ({ on: false, rateHz: c.rateHz, depthMs: c.depthMs, mix: c.mix });
+
+// ------------------------------------------------------------ a delay on a fast melody (design.md 83)
+
+/**
+ * A melody too fast for a room (残響 gives none to notes under a sixteenth: it would only blur them) gets a delay
+ * instead: an eighth note, darkened, crossing from side to side, its amount fitted so that the echoes stand
+ * `sideDb` under the voice (measured as the part's side against its mid from 400 Hz up: with the part in the
+ * middle, the side is the echoes alone). Which — or none — is the song's setting (`Project.echo`).
+ */
+export type Echo = "off" | "light" | "strong";
+export const ECHO: Record<Exclude<Echo, "off">, { sideDb: number }> = { light: { sideDb: -20 }, strong: { sideDb: -15 } };
+export const ECHO_REF_MIX = DEFAULT_FX.delay.mix;
+const ECHO_MIX_LEAST = 0.05;
+/** (No more than 自分で入れた FX も整える leaves a delay at.) */
+const ECHO_MIX_MOST = 0.3;
+
+/**
+ * Whether the melody's delay may go on this track: "kind" — not a melody of notes; "room" — slow enough for a room
+ * (残響 sees to it); "own" — the user gave it a delay or a room themself; "yes".
+ */
+export function echoable(role: Role, kind: "melodic" | "drum" | "audio", fx: FxSettings, lengthBeats: number): "yes" | "kind" | "room" | "own" {
+  if (kind !== "melodic" || role !== "lead") return "kind";
+  if ((fx.delay.on && !fx.delay.auto) || (fx.reverb.on && !fx.reverb.auto)) return "own";
+  return lengthBeats < SHORT_BEATS ? "yes" : "room";
+}
+
+/** The delay the step measures with and sets (`mix` is what it fits). */
+export function echoDelay(mix: number): FxSettings["delay"] {
+  return { on: true, auto: true, beats: 0.5, feedback: 0.25, highCutHz: 4000, pingPong: true, mix };
+}
+
+/** The delay amount that brings the echoes to `aimDb` under the voice, from the side measured with the reference amount. */
+export function echoMixFor(aimDb: number, sideAtRefDb: number): number | null {
+  if (!Number.isFinite(sideAtRefDb)) return null;
+  const mix = ECHO_REF_MIX * 10 ** ((aimDb - sideAtRefDb) / 20);
+  return Math.round(Math.min(ECHO_MIX_MOST, Math.max(ECHO_MIX_LEAST, mix)) * 100) / 100;
+}
+
+/**
+ * The track as the delay's fit measures it: in the middle at volume 1 (bareTrack), with the reference delay, and
+ * without anything else that gives a mono voice a side — a chorus, モノラルを広げる, an auto-pan, a room — so the
+ * side that is measured is the echoes. (ステレオ幅 stays: it scales the echoes that are heard.)
+ */
+export function bareForEcho<T extends BareTrack>(t: T, sharedRoom: boolean): T {
+  const bare = bareTrack(t, sharedRoom);
+  const fx = bare.fx;
+  return {
+    ...bare,
+    fx: { ...fx, chorus: { ...fx.chorus, on: false }, spread: { ...fx.spread, on: false }, pan: { ...fx.pan, on: false }, reverb: { ...fx.reverb, on: false }, delay: echoDelay(ECHO_REF_MIX) },
+  };
+}
+
+/** A track's effects with the delay the automatic mixing put in taken out (its settings kept). */
+export function withoutAutoDelay(fx: FxSettings): FxSettings {
+  if (!(fx.delay.on && fx.delay.auto)) return fx;
+  const { auto: _auto, ...rest } = fx.delay;
+  return { ...fx, delay: { ...rest, on: false } };
+}
 
 /** A track's effects with the chorus 広げる put in taken out (its other settings kept). */
 export function withoutAutoChorus(fx: FxSettings): FxSettings {

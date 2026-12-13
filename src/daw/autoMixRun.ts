@@ -7,7 +7,7 @@ import { DEFAULT_FX, type FxSettings } from "../instrument/types";
 import { fitBalance, nearestStyle, type BalanceChoice } from "../fx/balance";
 import type { AutoPoint } from "../song/player";
 import type { RollPanel } from "../ui/rollPanel";
-import { balanceGains, EMPHASIS_DB, cleanEq, lowCutFor, madeByAuto, maskingDip, PUNCH_DB, PUNCH_STEPS, punchAttack, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_NEAR_DB, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus } from "./autoMix";
+import { balanceGains, EMPHASIS_DB, cleanEq, lowCutFor, madeByAuto, maskingDip, PUNCH_DB, PUNCH_STEPS, punchAttack, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_NEAR_DB, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus, bareForEcho, ECHO, echoable, echoDelay, echoMixFor, medianLength, withoutAutoDelay } from "./autoMix";
 import { KICK_KEYS } from "../song/player";
 import { BACKING, MAX_TRACK_GAIN, roomOf, tempoMapSec, withHarmony, type Tempo } from "./model";
 import { renderOff, type RenderMeasure } from "./renderClient";
@@ -396,6 +396,59 @@ export function installAutoMix(deps: AutoMixDeps): void {
   rollPanel.onWiden = () => void widen();
 
   /**
+   * メロディにディレイ (design.md 83): a melody too fast for a room, measured alone with the reference delay
+   * (bareForEcho), gets a delay whose echoes stand as far under the voice as the song's ディレイ setting says. One
+   * step to undo. (ディレイ: なし — the delays it put in before come out.)
+   */
+  async function echo(): Promise<void> {
+    if (lock.busy) return;
+    const project = rollPanel.snapshot();
+    const had = project.tracks.filter((t) => t.fx.delay.on && t.fx.delay.auto).length;
+    const takeOut = (keep: (i: number) => boolean) => project.tracks.map((t, i) => (t.fx.delay.on && t.fx.delay.auto && !keep(i) ? withoutAutoDelay(structuredClone(t.fx)) : null));
+    if (project.echo === "off") {
+      rollPanel.applyTrackFx(takeOut(() => false), `「ディレイ」が「なし」なので、メロディにディレイは入れていません${had ? `(前に自動で入れたディレイを ${had} 本から外しました)` : ""}。`);
+      return;
+    }
+    const aim = ECHO[project.echo].sideDb;
+    const roles = rollPanel.roles();
+    const heard = heardTracks(project);
+    const may = (i: number) => echoable(roles[i], project.tracks[i].kind, project.tracks[i].fx, medianLength(project.tracks[i].notes));
+    const can = heard.filter((i) => may(i) === "yes");
+    const slow = heard.filter((i) => may(i) === "room").length;
+    const own = heard.filter((i) => may(i) === "own").length;
+    const rest = `${slow ? `16 分音符より長い音が中心のメロディ ${slow} 本は、残響の段が受け持ちます。` : ""}${own ? `自分でディレイやリバーブを入れてあるメロディ ${own} 本はそのままにしました。` : ""}`;
+    if (!can.length) {
+      // (A delay put in before on a melody that is no longer one, or no longer fast, comes out.)
+      rollPanel.applyTrackFx(takeOut(() => false), `ディレイを入れるメロディ(16 分音符以下の短い音が中心で、残響の付かないもの)がありませんでした。${rest}`);
+      return;
+    }
+    lock.busy = true;
+    try {
+      const shared = roomOf(project) !== null;
+      const later = withoutLaterAutos(project.tracks);
+      const bare = project.tracks.map((t, i) => (can.includes(i) ? bareForEcho(later[i], shared) : t));
+      const ref = await measureTracks({ ...project, tracks: bare }, can, "ディレイの効き方を測っています");
+      const done: string[] = [];
+      const fxs = project.tracks.map((t, i) => {
+        if (!can.includes(i)) return t.fx.delay.on && t.fx.delay.auto ? withoutAutoDelay(structuredClone(t.fx)) : null;
+        const mix = echoMixFor(aim, ref.get(i)!.sideUpDb);
+        if (mix === null) return t.fx.delay.on ? withoutAutoDelay(structuredClone(t.fx)) : null;
+        done.push(`「${t.name}」${Math.round(mix * 100)}%`);
+        return t.fx.delay.on && t.fx.delay.mix === mix ? null : { ...structuredClone(t.fx), delay: echoDelay(mix) };
+      });
+      rollPanel.applyTrackFx(
+        fxs,
+        done.length
+          ? `速いメロディにディレイを入れました(8 分音符・左右に行き来・混ぜる量。こだまが声の ${Math.abs(aim)} dB 下になる量): ${done.join("、")}。${rest}再生して、こだまが邪魔なら「ディレイ」を控えめ・なしにしてください。「元に戻す」で戻せます。`
+          : `ディレイを入れるメロディはありませんでした。${rest}`,
+      );
+    } finally {
+      lock.busy = false;
+    }
+  }
+  rollPanel.onEcho = () => void echo();
+
+  /**
    * 厚みを出す (design.md 81): each part of notes measured alone at its rounding (bareForClip), and the track's
    * ピークを丸める set where its peak comes down to the aim of the song's 厚み setting — the peaks rounded, the
    * level's movement left as it is. One step to undo. (厚み: なし — the roundings it put in before come out.)
@@ -626,6 +679,9 @@ export function installAutoMix(deps: AutoMixDeps): void {
     // (Before 厚みを出す: the chorus comes before the rounding in the chain and changes the peaks it rounds.)
     await widen();
     note("広がり(和音・伴奏)");
+    // (After 残響, which says which melodies get a room; before 厚みを出す, for the same reason as the chorus.)
+    await echo();
+    note("ディレイ(メロディ)");
     // (After the EQ, which changes the peaks it rounds; before the volumes, which then measure the part as it sounds.)
     await thicken();
     note("厚み");

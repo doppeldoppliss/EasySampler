@@ -280,7 +280,8 @@ export interface FxSettings {
   /** Auto-pan: depth 0–1. */
   pan: { on: boolean; depth: number; beats: FxBeats };
   /** Delay: time in beats, feedback 0–0.9, the repeats darkened above highCutHz, ping-pong between the sides, dry/wet. */
-  delay: { on: boolean; beats: DelayBeats; feedback: number; highCutHz: number; pingPong: boolean; mix: number };
+  /** (`auto`: put on a fast melody by the automatic mixing in place of a room (design.md 83); editing it by hand clears it.) */
+  delay: { on: boolean; auto?: boolean; beats: DelayBeats; feedback: number; highCutHz: number; pingPong: boolean; mix: number };
   /** Reverb (a room): size 0–1, damping 0–1 (darker tail), pre-delay (ms), dry/wet. */
   reverb: { on: boolean; auto?: boolean; size: number; damping: number; preDelayMs: number; mix: number };
   /**

@@ -264,6 +264,7 @@ export function sanitizeFx(raw: unknown): FxSettings {
       highCutHz: clamp(num(de.highCutHz, d.delay.highCutHz), 500, 20000),
       pingPong: typeof de.pingPong === "boolean" ? de.pingPong : d.delay.pingPong,
       mix: clamp(num(de.mix, d.delay.mix), 0, 1),
+      ...(de.auto === true ? { auto: true } : {}),
     },
     reverb: {
       on: on(rv),

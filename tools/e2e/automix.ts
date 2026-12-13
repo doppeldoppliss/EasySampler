@@ -88,7 +88,7 @@ try {
       return {
         said: r.info.textContent as string,
         seconds: (performance.now() - t0) / 1000,
-        tracks: p.tracks.map((t: any) => ({ wide: t.fx.chorus.on && t.fx.chorus.auto ? t.fx.chorus.mix : null, thick: t.fx.clip.on && t.fx.clip.auto ? t.fx.clip.thresholdDb : null, name: t.name, db: 20 * Math.log10(t.gain), pan: t.pan, eq: t.fx.eq.on ? `${t.fx.eq.lowCutHz}/${t.fx.eq.midDb}@${Math.round(t.fx.eq.midHz)}` : "off", duck: t.fx.duck.on ? t.fx.duck.depthDb : 0, room: t.fx.reverb.on ? t.fx.reverb.mix : 0, attack: t.fx.transient.on ? t.fx.transient.attackDb : 0 })),
+        tracks: p.tracks.map((t: any) => ({ echo: t.fx.delay.on && t.fx.delay.auto ? t.fx.delay.mix : null, wide: t.fx.chorus.on && t.fx.chorus.auto ? t.fx.chorus.mix : null, thick: t.fx.clip.on && t.fx.clip.auto ? t.fx.clip.thresholdDb : null, name: t.name, db: 20 * Math.log10(t.gain), pan: t.pan, eq: t.fx.eq.on ? `${t.fx.eq.lowCutHz}/${t.fx.eq.midDb}@${Math.round(t.fx.eq.midHz)}` : "off", duck: t.fx.duck.on ? t.fx.duck.depthDb : 0, room: t.fx.reverb.on ? t.fx.reverb.mix : 0, attack: t.fx.transient.on ? t.fx.transient.attackDb : 0 })),
         kit: p.kit.slots.map((k: any) => `${k.key} ×${k.gain}${k.fx?.transient.on ? ` attack +${k.fx.transient.attackDb}${k.fx.transient.auto ? " (auto)" : ""}` : ""}`).join(", "),
         master: { eq: `${p.masterFx.eq.lowDb}@${p.masterFx.eq.lowHz}/${p.masterFx.eq.midDb}@${Math.round(p.masterFx.eq.midHz)}/${p.masterFx.eq.highDb}`, width: p.masterFx.width.on ? p.masterFx.width.side : 1, clip: p.masterFx.clip.on ? p.masterFx.clip.thresholdDb : null },
       };
@@ -123,6 +123,15 @@ try {
   if (widened.map((t) => t.name).join() !== "和音") fail(`the chorus went on: ${widened.map((t) => t.name).join(", ") || "nothing"} (meant: the chords alone) — "${wideSaid}"`);
   if (!(widened[0].wide! >= 0.1 && widened[0].wide! <= 0.6)) fail(`the chorus amount is out of range: ${widened[0].wide}`);
   console.log(`✓ 広げる: ${widened.map((t) => `${t.name} chorus ${Math.round(t.wide! * 100)}%`).join(", ")}`);
+  // The melody's delay (design.md 83): this melody is slow enough for a room, so it gets the room and no delay.
+  const echoSaid = step("ディレイ\\(メロディ\\)");
+  if (!echoSaid) fail("the delay step said nothing");
+  const echoed = (once.tracks as { name: string; echo: number | null; room: number }[]).filter((t) => t.echo !== null);
+  const lead = (once.tracks as { name: string; echo: number | null; room: number }[]).find((t) => t.name === "メロディ")!;
+  if (echoed.some((t) => t.name !== "メロディ")) fail(`a delay went on a part that is not the melody: ${echoed.map((t) => t.name).join(", ")}`);
+  if (lead.room && lead.echo !== null) fail("the melody got both a room and a delay");
+  if (!lead.room && lead.echo === null) fail(`the melody got neither a room nor a delay: "${echoSaid}"`);
+  console.log(`✓ the melody's space: ${lead.room ? `a room (${lead.room})` : `a delay at ${Math.round(lead.echo! * 100)}%`}`);
   // 厚み (design.md 81): the step ran, on the parts of notes only — never on the drum track.
   const thick = step("厚み");
   if (!thick) fail("the 厚み step said nothing");
@@ -148,11 +157,11 @@ try {
   // Again: nothing moves.
   const twice = await run();
   const moved: string[] = [];
-  type Row = { name: string; db: number; pan: number; eq: string; duck: number; room: number; attack: number; thick: number | null; wide: number | null };
+  type Row = { name: string; db: number; pan: number; eq: string; duck: number; room: number; attack: number; thick: number | null; wide: number | null; echo: number | null };
   (once.tracks as Row[]).forEach((a, i) => {
     const b = (twice.tracks as Row[])[i];
     if (Math.abs(a.db - b.db) > 0.05) moved.push(`${a.name} volume ${a.db.toFixed(2)} → ${b.db.toFixed(2)} dB`);
-    for (const k of ["pan", "eq", "duck", "room", "attack", "thick", "wide"] as const) if (a[k] !== b[k]) moved.push(`${a.name} ${k} ${a[k]} → ${b[k]}`);
+    for (const k of ["pan", "eq", "duck", "room", "attack", "thick", "wide", "echo"] as const) if (a[k] !== b[k]) moved.push(`${a.name} ${k} ${a[k]} → ${b[k]}`);
   });
   if (once.kit !== twice.kit) moved.push(`kit ${once.kit} → ${twice.kit}`);
   if (once.master.eq !== twice.master.eq) moved.push(`master EQ ${once.master.eq} → ${twice.master.eq}`);

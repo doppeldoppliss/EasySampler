@@ -8,7 +8,7 @@ import { DEFAULT_FX, sanitizeAmpOver, sanitizeNoteFades, type AmpOver, type FxSe
 import { DEFAULT_SYNTH, isSynthPreset, type SynthPreset } from "../song/backing";
 import { CHOP_NAMES } from "../song/chop";
 import type { Role } from "./roles";
-import type { Thick, Wide } from "./autoMix";
+import type { Echo, Thick, Wide } from "./autoMix";
 
 const ROLES: readonly Role[] = ["drum", "audio", "bass", "lead", "chords", "backing", "harmony"];
 import { PHRASE_END, PHRASE_START, type SeqNote } from "../song/parts";
@@ -523,6 +523,8 @@ export interface Project {
   thick: Thick;
   /** 広がり: how wide 広げる makes the chord and backing parts with a chorus (autoMix.ts WIDE; "off": not at all). */
   wide: Wide;
+  /** ディレイ: how loud the echoes of a fast melody's delay are (autoMix.ts ECHO; "off": none). */
+  echo: Echo;
   /** The drum kit the drum tracks and the kit view's keyboard play (design.md 13.2). */
   kit: Kit;
   /** Named places in the song (Aメロ, サビ…), sorted by beat. */
@@ -562,7 +564,7 @@ export function roomOf(project: Pick<Project, "room">): { size: number; damping:
 }
 
 export function emptyProject(): Project {
-  return { version: 1, bpm: 120, timeSig: { num: 4, den: 4 }, beatsPerBar: 4, tracks: [newTrack("トラック 1")], materials: [], editing: null, loop: { start: 0, end: 16, on: false }, tempos: [], masterFx: structuredClone(DEFAULT_FX), masterAuto: [], room: { ...DEFAULT_ROOM }, bassLevelDb: 0, chordsLevelDb: 0, thick: "light", wide: "light", kit: emptyKit(), markers: [] };
+  return { version: 1, bpm: 120, timeSig: { num: 4, den: 4 }, beatsPerBar: 4, tracks: [newTrack("トラック 1")], materials: [], editing: null, loop: { start: 0, end: 16, on: false }, tempos: [], masterFx: structuredClone(DEFAULT_FX), masterAuto: [], room: { ...DEFAULT_ROOM }, bassLevelDb: 0, chordsLevelDb: 0, thick: "light", wide: "light", echo: "light", kit: emptyKit(), markers: [] };
 }
 
 let nextId = 1;
@@ -944,6 +946,7 @@ export function sanitizeProject(raw: unknown): Project {
     chordsLevelDb: num(r.chordsLevelDb, 0, 0, 12),
     thick: (r.thick === "off" || r.thick === "strong" ? r.thick : "light") as Thick,
     wide: (r.wide === "off" || r.wide === "strong" ? r.wide : "light") as Wide,
+    echo: (r.echo === "off" || r.echo === "strong" ? r.echo : "light") as Echo,
     markers: Array.isArray(r.markers)
       ? r.markers
           .filter((q): q is Record<string, unknown> => !!q && typeof q === "object")

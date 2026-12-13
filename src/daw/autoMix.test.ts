@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { widthFor } from "./autoMixRun";
-import { balanceGains, EMPHASIS_DB, cleanEq, kickDuck, madeByAuto, together, lowCutFor, maskingDip, octaveFit, roomFor, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus } from "./autoMix";
+import { balanceGains, EMPHASIS_DB, cleanEq, kickDuck, madeByAuto, together, lowCutFor, maskingDip, octaveFit, roomFor, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus, bareForEcho, ECHO, ECHO_REF_MIX, echoable, echoDelay, echoMixFor, withoutAutoDelay } from "./autoMix";
 import { BAND_HZ } from "../fx/balance";
 import { DEFAULT_FX } from "../instrument/types";
 import type { Note } from "./model";
@@ -365,6 +365,55 @@ describe("広げる (design.md 82)", () => {
     const bare = bareTrack(t, true);
     expect([bare.gain, bare.pan, bare.volumeAuto, bare.panAuto, bare.fx.reverb.on, bare.fx.clip.on]).toEqual([1, 0, [], [], false, true]);
     expect(bareTrack(t, false).fx).toBe(t.fx);
+  });
+});
+
+describe("a delay on a fast melody (design.md 83)", () => {
+  const fx = (change: (f: typeof DEFAULT_FX) => void = () => {}) => {
+    const f = structuredClone(DEFAULT_FX);
+    change(f);
+    return f;
+  };
+
+  it("goes on a melody too fast for a room, and only there", () => {
+    expect(echoable("lead", "melodic", fx(), 0.2)).toBe("yes");
+    expect(echoable("lead", "melodic", fx(), 0.25)).toBe("room"); // a sixteenth and longer: 残響 gives it a room
+    expect(roomFor("lead", 130, DEFAULT_FX.reverb, 0.2)).toBeNull(); // (the same line the rooms draw)
+    expect(roomFor("lead", 130, DEFAULT_FX.reverb, 0.25)).not.toBeNull();
+    for (const role of ["chords", "backing", "harmony", "bass", "drum", "audio"] as const) expect(echoable(role, "melodic", fx(), 0.2)).toBe("kind");
+    expect(echoable("lead", "audio", fx(), 0.2)).toBe("kind");
+    expect(echoable("lead", "melodic", fx((f) => (f.delay.on = true)), 0.2)).toBe("own");
+    expect(echoable("lead", "melodic", fx((f) => (f.reverb.on = true)), 0.2)).toBe("own");
+    expect(echoable("lead", "melodic", fx((f) => (f.delay = echoDelay(0.1))), 0.2)).toBe("yes"); // its own from last time
+  });
+
+  it("fits the amount so the echoes stand where the setting says, within 5–30%", () => {
+    expect(echoMixFor(ECHO.light.sideDb, -20)).toBe(ECHO_REF_MIX);
+    expect(echoMixFor(ECHO.strong.sideDb, -20)).toBeCloseTo(0.3, 2); // (+5 dB would be 44%: held at 30%)
+    expect(echoMixFor(-20, -14)).toBeCloseTo(0.13, 2);
+    expect(echoMixFor(-20, 0)).toBe(0.05);
+    expect(echoMixFor(-20, -Infinity)).toBeNull();
+  });
+
+  it("measures the echoes alone: nothing else that gives a mono voice a side", () => {
+    const t = { gain: 0.5, pan: 0.2, volumeAuto: [1], panAuto: [], fx: fx((f) => { f.chorus.on = true; f.spread.on = true; f.pan.on = true; f.reverb.on = true; f.width.on = true; f.eq.on = true; }) };
+    const bare = bareForEcho(t, false);
+    expect([bare.gain, bare.pan, bare.fx.chorus.on, bare.fx.spread.on, bare.fx.pan.on, bare.fx.reverb.on]).toEqual([1, 0, false, false, false, false]);
+    expect([bare.fx.width.on, bare.fx.eq.on]).toEqual([true, true]); // the width scales the echoes that are heard
+    expect(bare.fx.delay).toEqual(echoDelay(ECHO_REF_MIX));
+    expect(t.fx.chorus.on).toBe(true);
+  });
+
+  it("its delay carries the mark; taken out, the settings stay and the mark goes; the clean-up EQ measures without it", () => {
+    const f = fx((x) => (x.delay = echoDelay(0.12)));
+    const out = withoutAutoDelay(f);
+    expect(out.delay).toEqual({ on: false, beats: 0.5, feedback: 0.25, highCutHz: 4000, pingPong: true, mix: 0.12 });
+    const own = fx((x) => (x.delay.on = true));
+    expect(withoutAutoDelay(own)).toBe(own);
+    const tracks = [{ fx: f }, { fx: own }];
+    const flat = withoutLaterAutos(tracks);
+    expect(flat[0].fx.delay.on).toBe(false);
+    expect(flat[1]).toBe(tracks[1]);
   });
 });
 

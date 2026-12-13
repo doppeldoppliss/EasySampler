@@ -441,3 +441,17 @@ describe("重ねる音: a key's hit with the sounds under it (design.md 93)", ()
     for (const i of [10, 1000, 5000]) for (const c of [0, 1]) expect(half[c][i]).toBeCloseTo(full[c][i] / 2, 6);
   });
 });
+
+describe("重ねる音: a plain drum under a key (design.md 94)", () => {
+  it("is the drum it is — a kick under the snare is the kick's own hit, in its kind — whatever key it lies under", () => {
+    const host = newSlot(38, null, "スネア");
+    const kick = { ...newSlot(36, null, "キック(808 風)"), tune: -2, decay: 2.2 };
+    const own = bakeHits(38, host, null, SR, resample);
+    const under = bakeHit(kick.key, layerShape(kick, host), null, SR, resample);
+    expect(under[0]).toEqual(renderDrum(36, SR, { tune: -2, decay: 2.2 }));
+    const hit = withLayers(own, [under]).hits[0][0][0];
+    const snare = own.hits[0][0][0];
+    expect(hit.length).toBe(Math.max(snare.length, under[0].length));
+    for (const i of [0, 200, 3000, snare.length - 1]) expect(hit[i]).toBeCloseTo(snare[i] + (under[0][i] ?? 0), 6);
+  });
+});

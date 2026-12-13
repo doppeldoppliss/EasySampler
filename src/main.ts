@@ -79,7 +79,7 @@ import { asRecording, bakeHit, bakeHits, hitSignature, layerShape, usualHit, wit
 import { hitLevelDb } from "./daw/kitBalance";
 import type { HitSet } from "./song/sounds";
 import { drumKindOf, TONE_KNOBS, TONE_RANGE, toneOf } from "./song/drumSynth";
-import { chooseType, typeOf, typesFor } from "./daw/kitTypes";
+import { applyType, chooseType, typeOf, typesFor } from "./daw/kitTypes";
 import { drumName } from "./song/parts";
 import { MidiInput } from "./audio/midiInput";
 import { autoToSec, BACKING, CHOP, cutsOf, beatsToSec, clipsToSeq, longVibratoOf, noteBendsOf, roomOf, seqExprOf, tempoMapSec, toSeqNotes, trimClips, withHarmony, type Tempo } from "./daw/model";
@@ -2957,7 +2957,7 @@ function kitLayersFold(key: number): HTMLElement {
       `重ねた音「${layer.name}」を外します(元に戻せません)`,
     );
     remove.ariaLabel = `${pitchLabel(key)} ${drumName(key)}に重ねた「${layer.name}」を外す`;
-    return el("div", { className: "row tight kit-layer" }, [hear, el("span", { className: "fine kit-layer-name", textContent: `${layer.name}${layer.sample ? "" : "(簡易ドラム)"}` }), el("label", { className: "inline fine" }, [`音量 ${Math.round(layer.gain * 100)}% `, gain]), remove]);
+    return el("div", { className: "row tight kit-layer" }, [hear, el("span", { className: "fine kit-layer-name", textContent: `${layer.sample ? "" : "簡易ドラム: "}${layer.name}` }), el("label", { className: "inline fine" }, [`音量 ${Math.round(layer.gain * 100)}% `, gain]), remove]);
   });
   const add: HTMLElement[] = [];
   if (layers.length < LAYERS_MAX) {
@@ -2980,6 +2980,23 @@ function kitLayersFold(key: number): HTMLElement {
       });
       add.push(select);
     }
+    // 簡易ドラムを重ねる (design.md 94): any plain drum, in any of its kinds — this key's own drum first.
+    // (GM has two of some drums under one name — two crashes, two rides: each name once.)
+    const drums = [key, ...COMMON_KEYS].filter((k, i, all) => all.findIndex((other) => drumName(other) === drumName(k)) === i);
+    const plain = el("select", { className: "kit-from-library", ariaLabel: `${pitchLabel(key)} ${drumName(key)}に簡易ドラムを重ねる`, title: "簡易ドラム(合成のドラム)を、この鍵の音の下に重ねます。楽器と種類を選びます" }, [
+      el("option", { value: "", textContent: "簡易ドラムを重ねる…" }),
+      ...drums.map((k) => el("optgroup", { label: drumName(k) }, typesFor(k).map((t) => el("option", { value: `${k}:${t.id}`, textContent: `${drumName(k)}・${typeName(t)}` })))),
+    ]);
+    plain.addEventListener("change", () => {
+      const [k, id] = plain.value.split(":");
+      const type = typesFor(Number(k)).find((t) => t.id === id);
+      if (!type) return;
+      const name = `${drumName(Number(k))}(${typeName(type)})`;
+      const layer = newSlot(Number(k), null, name);
+      applyType(layer, type);
+      if (addKitLayer(key, layer)) kitStatus.textContent = `簡易ドラムの「${name}」を${drumName(key)}に重ねました。鍵を叩くたびに一緒に鳴ります。`;
+    });
+    add.push(plain);
   }
   const fold = el("details", { className: "kit-layers" }, [
     el("summary", { className: "fine", textContent: layers.length ? `重ねる音 ●(${layers.length} 個)` : "重ねる音" }),

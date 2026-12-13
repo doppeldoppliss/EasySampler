@@ -189,10 +189,21 @@ const STRENGTH = 0.5;
 const BELL_LIFT_DB = 3;
 /** Every dB asked for costs a little: of two near fits, the gentler wins. */
 const GAIN_COST = 0.03;
+/**
+ * Where the low cut may sit (design.md 84): 30 Hz, or higher where the song has more under 40 Hz than a finished
+ * one — a synth bass's sub octave under its lowest notes measured as loud at 25–40 Hz as at its fundamentals, and
+ * the shelf and the bells, an octave wide, cannot take that off without taking the bass with it. A cut the user
+ * set over these is kept.
+ */
+export const LOW_CUT_HZ = [30, 35, 40, 45, 50];
+/** The cut is chosen by the bands up to here alone (Hz). */
+const CUT_READS_TO_HZ = 70;
+/** What the cut takes from a band that has no more than the shape (the bass's own notes) counts this much more. */
+const CUT_TAKES_COST = 2;
 
 /**
- * The master EQ for `bands` (bandSpectrum of the mix before the master) toward `style`: low cut at 30 Hz (or
- * higher where it was), a low shelf, one bell and a high shelf, found by trying each part's settings in turn.
+ * The master EQ for `bands` (bandSpectrum of the mix before the master) toward `style`: a low cut at 30 Hz or a
+ * little higher (LOW_CUT_HZ), a low shelf, two bells and a high shelf, found by trying each part's settings in turn.
  */
 export function fitBalance(bands: readonly number[], style: BalanceStyle | readonly number[], sampleRate: number, current: FxSettings["eq"]): BalanceResult {
   // (Both read an octave at a time: the mix, and a reference song's own bands — bandSpectrum of it, a target as it
@@ -202,11 +213,29 @@ export function fitBalance(bands: readonly number[], style: BalanceStyle | reado
   const before = deviation(measured, target);
   const want = before.map((d) => -STRENGTH * d);
   const weights = BAND_HZ.map(weightOf);
-  const lowCutHz = Math.max(30, current.lowCutHz);
+  // (A cut over the fit's own steps is the user's: nothing under it is tried.)
+  const cutChoices = current.lowCutHz > LOW_CUT_HZ[LOW_CUT_HZ.length - 1] ? [current.lowCutHz] : LOW_CUT_HZ;
   const highCutHz = 20000;
   const plain: FxSettings["eq"] = { on: true, lowCutHz: 0, lowDb: 0, lowHz: 150, midDb: 0, midHz: 1000, midQ: 1, mid2Db: 0, mid2Hz: 300, mid2Q: 1, highDb: 0, highHz: 6000, highCutHz: 20000 };
   const curve = (part: Partial<FxSettings["eq"]>) => BAND_HZ.map((hz) => eqResponseDb({ ...plain, ...part }, sampleRate, hz));
-  // The low cut is fixed; its own curve, then every choice of each part, worked out once.
+  // The low cut first, by itself, from the lowest bands alone (the 25 Hz one too, which the rest of the fit does not
+  // read) — the shelf and the bells are not to chase a sub octave, which would take the kick and the bass down
+  // with it. What is over the shape down there is asked off in full, not by half: under 40 Hz nothing is left for
+  // the ear to like, it only takes the room the loudness needs (the 30 Hz cut alone is already about half, and
+  // left 6 dB too much at 25 Hz in a real song). A band not over asks for nothing, and what the cut takes from it
+  // counts double. A step up costs a little: of two near, the lower.
+  const lowCutHz = cutChoices
+    .map((hz, step) => {
+      const c = curve({ lowCutHz: hz });
+      let e = GAIN_COST * step * step;
+      BAND_HZ.forEach((band, j) => {
+        if (band >= CUT_READS_TO_HZ) return;
+        e += before[j] > 0 ? (c[j] + before[j]) ** 2 : CUT_TAKES_COST * c[j] ** 2;
+      });
+      return { hz, e };
+    })
+    .reduce((a, b) => (b.e < a.e ? b : a)).hz;
+  // Then every choice of each other part, worked out once.
   const cut = curve({ lowCutHz });
   const lows = LOW_HZ.flatMap((lowHz) => GAINS.map((lowDb) => ({ set: { lowHz, lowDb }, db: lowDb, curve: curve({ lowHz, lowDb }) })));
   const highs = HIGH_HZ.flatMap((highHz) => GAINS.map((highDb) => ({ set: { highHz, highDb }, db: highDb, curve: curve({ highHz, highDb }) })));

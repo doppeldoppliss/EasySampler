@@ -95,7 +95,7 @@ import { pitchLabel } from "../analysis/pitch";
 import { chopAssign, chopKey, chopPlays, chopShift, nameOf } from "../song/chop";
 import type { ChopSpec } from "../engine/messages";
 import { isSynthPreset, SYNTH_PRESETS } from "../song/backing";
-import { BALANCE_STYLES, BAND_HZ, type BalanceChoice, type BalanceResult, type BalanceStyle } from "../fx/balance";
+import { BALANCE_STYLES, BAND_HZ, LOW_CUT_HZ, type BalanceChoice, type BalanceResult, type BalanceStyle } from "../fx/balance";
 
 /** Where the song is kept until the page says which project is open (useStore). */
 const DEFAULT_STORE_KEY = "project";
@@ -1032,7 +1032,7 @@ export class RollPanel {
             button("広がりを寄せる", "small", () => this.onAutoWidth(), "曲を書き出して中高域(400 Hz より上)の左右の広がりを測り、狭ければマスターの「ステレオ幅」で目安(横の成分 −6.5 dB)へ寄せます(最大 180%、400 Hz から上だけ。低音は真ん中のまま。曲全体の左右の相関が 0.75 を下回るほどには広げません)。もともとある広がりを持ち上げるだけなので、ほぼモノラルの曲には効きません(パンを広げてください)。元に戻すで戻せます"),
             button("参照曲を開く", "small", () => this.referenceInput.click(), "手本にしたい仕上がった曲(WAV・MP3 など)を開くと、その曲の音域の形を「音域の目安」に選べるようになります(この端末の中で測るだけで、どこにも送りません。形だけを覚え、音は保存しません)。編成が大きく違う曲だと、こちらにない帯域を持ち上げようとするので、近い曲を選んでください"),
             this.referenceInput,
-            button("マスター EQ を目安に寄せる", "small", () => this.onBalance(this.balanceSelect.value as BalanceChoice), "曲をマスターなしで書き出して周波数の分布を測り、上の「音域の目安」の形へ半分ほど近づくよう、マスターの EQ(ローカット・低音・中音・高音)を設定します。元に戻すで戻せます"),
+            button("マスター EQ を目安に寄せる", "small", () => this.onBalance(this.balanceSelect.value as BalanceChoice), "曲をマスターなしで書き出して周波数の分布を測り、上の「音域の目安」の形へ半分ほど近づくよう、マスターの EQ(ローカット・低音・中音・高音)を設定します。40 Hz より下が目安より多い曲は、ローカットを 30 Hz から最大 50 Hz まで上げます。元に戻すで戻せます"),
           ]),
           el("p", { className: "fine", textContent: "マスター EQ: 仕上がった曲の平均は、低音から高音へなだらかに下がる形になります。その目安との差を測って半分ほど寄せます(各 ±6 dB まで)。直せるのは全体の傾きだけで、トラック同士のぶつかりは各トラックの EQ で。最後は耳で調整してください。" }),
         ]),
@@ -2520,7 +2520,7 @@ export class RollPanel {
     const toward = style === "reference" ? `参照曲「${this.reference?.name ?? ""}」` : `「${BALANCE_STYLES[style]}」`;
     // (Which style the song is nearest to as it is: said when another was chosen.)
     const hint = nearest && style !== "reference" && nearest !== style ? `この曲にいま一番近い目安は「${BALANCE_STYLES[nearest]}」です。` : "";
-    this.balanceStatus.textContent = `${toward}に寄せて、マスター EQ を ローカット ${hz(e.lowCutHz)}・低音(${hz(e.lowHz)} 以下)${signed(e.lowDb)} dB・中音(${hz(e.midHz)})${signed(e.midDb)} dB${(e.mid2Db ?? 0) !== 0 ? `・中音 2(${hz(e.mid2Hz ?? 300)})${signed(e.mid2Db ?? 0)} dB` : ""}・高音(${hz(e.highHz)} 以上)${signed(e.highDb)} dB にしました。${hint}「元に戻す」で戻せます。`;
+    this.balanceStatus.textContent = `${toward}に寄せて、マスター EQ を ローカット ${hz(e.lowCutHz)}${e.lowCutHz > 30 && LOW_CUT_HZ.includes(e.lowCutHz) ? "(40 Hz より下が目安より多いので上げました)" : ""}・低音(${hz(e.lowHz)} 以下)${signed(e.lowDb)} dB・中音(${hz(e.midHz)})${signed(e.midDb)} dB${(e.mid2Db ?? 0) !== 0 ? `・中音 2(${hz(e.mid2Hz ?? 300)})${signed(e.mid2Db ?? 0)} dB` : ""}・高音(${hz(e.highHz)} 以上)${signed(e.highDb)} dB にしました。${hint}「元に戻す」で戻せます。`;
     this.balanceShown = { result, style };
     this.drawBalance();
     // The lows still well short after the EQ (50–100 Hz, 6 dB and more under the target): the EQ cannot do it.

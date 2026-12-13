@@ -87,6 +87,32 @@ describe("master EQ toward a tonal balance", () => {
     for (const style of ["standard", "electronic", "acoustic"] as BalanceStyle[]) expect(nearestStyle(targetDb(style).map((x) => x - 30))).toBe(style);
   });
 
+  it("raises the low cut for a song with too much under 40 Hz, and only for that (design.md 84)", () => {
+    const flat = { on: false, lowCutHz: 0, lowDb: 0, lowHz: 150, midDb: 0, midHz: 1000, midQ: 1, highDb: 0, highHz: 6000, highCutHz: 20000 };
+    const t = targetDb("standard");
+    // A synth bass's sub octave: 12, 9 and 3 dB over the shape at 25, 31.5 and 40 Hz, the rest on it.
+    const subby = t.map((d, j) => d + (BAND_HZ[j] < 28 ? 12 : BAND_HZ[j] < 35 ? 9 : BAND_HZ[j] < 45 ? 3 : 0));
+    const r = fitBalance(subby, "standard", 48000, flat);
+    expect(r.eq.lowCutHz).toBeGreaterThan(30);
+    expect(r.eq.lowCutHz).toBeLessThanOrEqual(50);
+    // The bass itself is not paid for it: from 63 Hz up the result is within 1.5 dB of where it was.
+    BAND_HZ.forEach((hz, j) => {
+      if (hz >= 60 && hz <= 250) expect(Math.abs(r.after[j] - r.before[j])).toBeLessThan(1.5);
+    });
+    // The lowest bands end nearer the shape than the 30 Hz cut alone leaves them.
+    const sub = (x: number[]) => BAND_HZ.reduce((s, hz, j) => (hz < 45 ? s + Math.abs(x[j]) : s), 0);
+    const fixed = fitBalance(subby, "standard", 48000, { ...flat, lowCutHz: 0 });
+    expect(sub(r.after)).toBeLessThan(sub(r.before));
+    expect(fixed.eq.lowCutHz).toBe(r.eq.lowCutHz); // (what it was at does not matter: fitted again each time)
+    // On the shape, or thin down there: the cut stays at 30 Hz.
+    expect(fitBalance(t, "standard", 48000, flat).eq.lowCutHz).toBe(30);
+    expect(fitBalance(t.map((d, j) => d - (BAND_HZ[j] < 45 ? 8 : 0)), "standard", 48000, flat).eq.lowCutHz).toBe(30);
+    // A second fit of the same song from the first's result: the same cut.
+    expect(fitBalance(subby, "standard", 48000, r.eq).eq.lowCutHz).toBe(r.eq.lowCutHz);
+    // A cut the user set over the fit's steps is kept.
+    expect(fitBalance(subby, "standard", 48000, { ...flat, lowCutHz: 70 }).eq.lowCutHz).toBe(70);
+  });
+
   it("uses a second bell for what one cannot reach: a hole and a bump apart from each other, the hole lifted by 3 dB at most", () => {
     const flat = { on: false, lowCutHz: 0, lowDb: 0, lowHz: 150, midDb: 0, midHz: 1000, midQ: 1, highDb: 0, highHz: 6000, highCutHz: 20000 };
     // The target with a 9 dB hole around 250 Hz and a 5 dB bump around 2 kHz.

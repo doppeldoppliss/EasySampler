@@ -90,7 +90,7 @@ try {
         seconds: (performance.now() - t0) / 1000,
         tracks: p.tracks.map((t: any) => ({ echo: t.fx.delay.on && t.fx.delay.auto ? t.fx.delay.mix : null, wide: t.fx.chorus.on && t.fx.chorus.auto ? t.fx.chorus.mix : null, thick: t.fx.clip.on && t.fx.clip.auto ? t.fx.clip.thresholdDb : null, name: t.name, db: 20 * Math.log10(t.gain), pan: t.pan, eq: t.fx.eq.on ? `${t.fx.eq.lowCutHz}/${t.fx.eq.midDb}@${Math.round(t.fx.eq.midHz)}` : "off", duck: t.fx.duck.on ? t.fx.duck.depthDb : 0, room: t.fx.reverb.on ? t.fx.reverb.mix : 0, attack: t.fx.transient.on ? t.fx.transient.attackDb : 0 })),
         kit: p.kit.slots.map((k: any) => `${k.key} ×${k.gain}${k.fx?.transient.on ? ` attack +${k.fx.transient.attackDb}${k.fx.transient.auto ? " (auto)" : ""}` : ""}`).join(", "),
-        master: { eq: `${p.masterFx.eq.lowDb}@${p.masterFx.eq.lowHz}/${p.masterFx.eq.midDb}@${Math.round(p.masterFx.eq.midHz)}/${p.masterFx.eq.highDb}`, width: p.masterFx.width.on ? p.masterFx.width.side : 1, clip: p.masterFx.clip.on ? p.masterFx.clip.thresholdDb : null },
+        master: { eq: `cut ${p.masterFx.eq.lowCutHz}/${p.masterFx.eq.lowDb}@${p.masterFx.eq.lowHz}/${p.masterFx.eq.midDb}@${Math.round(p.masterFx.eq.midHz)}/${p.masterFx.eq.highDb}`, width: p.masterFx.width.on ? p.masterFx.width.side : 1, clip: p.masterFx.clip.on ? p.masterFx.clip.thresholdDb : null },
       };
     });
   const once = await run();
@@ -108,7 +108,7 @@ try {
   if (!(peak <= 0)) fail(`the song goes over full scale: ${peak} dBTP`);
   const punch = step("キックの立ち上がり");
   const reached = /→ ([\d.]+) dB、目安 8 dB 以上/.exec(punch) ?? /立ち上がりは ([\d.]+) dB で、目安/.exec(punch);
-  if (!reached || Number(reached[1]) < 8) fail(`the kick's punch was not brought to 8 dB: "${punch}"`);
+  if (!reached || Number(reached[1]) < 8) fail(`the kick's punch was not brought to 8 dB (master EQ ${once.master.eq}): "${punch}"`);
   // The kit: the snare back up (at 20% it sat 14 dB under its place), the kick's attack on the kick alone.
   const snareGain = Number(/38 ×([\d.]+)/.exec(once.kit)?.[1]);
   if (!(snareGain > 0.6 && snareGain < 1.6)) fail(`the quiet snare was not brought to its place: ${once.kit} ("${step("キットの音量")}")`);

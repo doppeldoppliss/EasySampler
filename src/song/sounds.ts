@@ -6,6 +6,7 @@ import { Engine, type LongVibrato, type NoteBends, type NoteExpr, type PreparedS
 import { BackingSynth } from "./backing";
 import { CHOP_NAMES, nameOf } from "./chop";
 import type { TrackSound } from "./player";
+import { StretchReader } from "./stretch";
 import { fadeSec, type AmpOver, type NoteFades } from "../instrument/types";
 
 /** Drum keys that cut each other off (open / closed / pedal hi-hat). */
@@ -18,16 +19,20 @@ const CHOKE: ReadonlyMap<number, number> = new Map([
 const CHOKE_FADE = 240;
 
 /** An Engine as a track's sound, remembering which instrument and source it was set up with. */
-/** A clip of an audio track: its material's recording (looked up when it starts), from offsetSec in. */
+/** A clip of an audio track: its material's recording (looked up when it starts), from offsetSec in, at `rate` times its speed (absent = 1; `tape`: its pitch going with it). */
 export interface ClipSpec {
   material: string;
   offsetSec: number;
+  rate?: number;
+  tape?: boolean;
 }
 
 const CLIP_FADE_SEC = 0.004;
+/** Samples read from a clip at a time. */
+const CLIP_BLOCK = 128;
 
 /**
- * An audio track: note i starts clip i (its recording from its offset, as recorded); the note's
+ * An audio track: note i starts clip i (its recording from its offset, at its speed); the note's
  * end stops it. `resume` starts a clip part-way (playback that starts inside it).
  */
 export class ClipSound implements TrackSound {
@@ -36,7 +41,9 @@ export class ClipSound implements TrackSound {
   /** The recordings by material id (at this sample rate), or null when not loaded. */
   private readonly lookup: (material: string) => Float32Array[] | null;
   /** (age: samples since the clip's own start; run: since this voice began; stopping of stopFrom: the fade where it is stopped.) */
-  private voices: { clip: number; channels: Float32Array[]; pos: number; gain: number; age: number; run: number; stopping: number; stopFrom: number }[] = [];
+  private voices: { clip: number; reader: StretchReader; rate: number; length: number; gain: number; age: number; run: number; stopping: number; stopFrom: number }[] = [];
+  private readonly l = new Float32Array(CLIP_BLOCK);
+  private readonly r = new Float32Array(CLIP_BLOCK);
   private readonly fade: number;
   /** The track's own fades (design.md 75): a clip's start and after its end; null = the short ones against clicks. */
   private fades: NoteFades | null = null;
@@ -70,9 +77,10 @@ export class ClipSound implements TrackSound {
     const channels = clip ? this.lookup(clip.material) : null;
     if (!clip || !channels?.length) return;
     this.stop(note);
-    const pos = Math.round((clip.offsetSec + intoSec) * this.sampleRate);
+    const rate = clip.rate ?? 1;
+    const pos = Math.round((clip.offsetSec + intoSec * rate) * this.sampleRate);
     if (pos >= channels[0].length) return;
-    this.voices.push({ clip: note, channels, pos, gain: velocity, age: Math.max(0, Math.round(intoSec * this.sampleRate)), run: 0, stopping: -1, stopFrom: 1 });
+    this.voices.push({ clip: note, reader: new StretchReader(channels, this.sampleRate, pos, rate, !clip.tape), rate, length: channels[0].length, gain: velocity, age: Math.max(0, Math.round(intoSec * this.sampleRate)), run: 0, stopping: -1, stopFrom: 1 });
   }
 
   /** The clip's end: it fades over the track's 終わり (the short fade without one). */
@@ -98,26 +106,28 @@ export class ClipSound implements TrackSound {
     right.fill(0, 0, frames);
     const fadeIn = this.fadeOf("in");
     for (const v of this.voices) {
-      const l = v.channels[0];
-      const r = v.channels[1] ?? l;
-      const n = l.length;
-      for (let i = 0; i < frames; i++) {
-        if (v.pos >= n || v.stopping === 0) {
-          v.stopping = 0;
-          break;
+      for (let at = 0; at < frames && v.stopping !== 0; at += CLIP_BLOCK) {
+        const count = Math.min(CLIP_BLOCK, frames - at);
+        let pos = v.reader.pos;
+        v.reader.read(this.l, this.r, count);
+        for (let i = 0; i < count; i++) {
+          if (pos >= v.length || v.stopping === 0) {
+            v.stopping = 0;
+            break;
+          }
+          // Short fades where it starts (also part-way) and where it is stopped or the recording ends: no clicks.
+          // (The track's 入り counts from the clip's own start: playback that starts inside it is not faded in again.)
+          let g = v.gain * Math.min(1, (v.run + 1) / this.fade, (v.age + 1) / fadeIn, (v.length - pos) / v.rate / this.fade);
+          if (v.stopping > 0) {
+            g *= v.stopping / v.stopFrom;
+            v.stopping--;
+          }
+          left[at + i] += this.l[i] * g;
+          right[at + i] += this.r[i] * g;
+          pos += v.rate;
+          v.age++;
+          v.run++;
         }
-        // Short fades where it starts (also part-way) and where it is stopped or the recording ends: no clicks.
-        // (The track's 入り counts from the clip's own start: playback that starts inside it is not faded in again.)
-        let g = v.gain * Math.min(1, (v.run + 1) / this.fade, (v.age + 1) / fadeIn, (n - v.pos) / this.fade);
-        if (v.stopping > 0) {
-          g *= v.stopping / v.stopFrom;
-          v.stopping--;
-        }
-        left[i] += l[v.pos] * g;
-        right[i] += r[v.pos] * g;
-        v.pos++;
-        v.age++;
-        v.run++;
       }
     }
     this.voices = this.voices.filter((v) => v.stopping !== 0);

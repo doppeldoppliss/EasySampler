@@ -18,12 +18,17 @@
 // each note's velocity (only the selected notes', when some are selected).
 // Or a line (automation: volume, pan) in that lane: tap = a point there, drag
 // a point = move it, double-tap / double-click / right-click a point = remove it.
+// An audio track's clips (design.md 96; `clips` set), after REAPER: one tall row of waveforms. A click on a clip puts
+// the position there (a double-click plays from there), both its edges drag — cutting it, or with Alt (or 伸縮 on)
+// stretching it —, S cuts it at the position; Shift or Ctrl during a drag = off the grid, and edges stick to each other.
 // Keys (when the roll has the focus): Delete, Ctrl+A / C / X / V / D, arrows
 // (Shift = an octave), Ctrl+Z / Y, Space = play / stop, Esc,
 // Ctrl+PageUp / PageDown = the track before / after.
 
 import { clampPitch, DEFAULT_VELOCITY, MIN_LENGTH, newId, shifted, snap, snapDown, songEnd, sortNotes, type BeatPoint, type Note } from "../daw/model";
+import type { Edge } from "../daw/clips";
 import { cssVar } from "./dom";
+import type { Peaks } from "./peaks";
 
 const KEYS_W = 44;
 const RULER_H = 24;
@@ -33,6 +38,12 @@ const EDGE_MOUSE = 6;
 const EDGE_TOUCH = 14;
 const TAP_PX = COARSE ? 10 : 4;
 const DOUBLE_TAP_MS = 350;
+/** A clip's edge sticks to another clip's within this many pixels. */
+const STICK_PX = 8;
+/** An audio track's row: as tall as there is room for, within this. */
+const CLIP_ROW_MIN = 72;
+const CLIP_ROW_MAX = 240;
+const CLIP_LABEL_H = 16;
 /** A finger held still this long opens the menu (as a right-click does). */
 const LONG_PRESS_MS = 550;
 /** The scroll bars' thickness, and the shortest a thumb gets. */
@@ -46,7 +57,7 @@ type Drag =
   | { kind: "pan"; x: number; y: number; beat: number; top: number }
   | { kind: "box"; x0: number; y0: number; x1: number; y1: number; add: Set<number> }
   | { kind: "move"; anchor: Note; x: number; y: number; orig: Map<number, Note>; moved: boolean; lastPitch: number; ctrl: boolean }
-  | { kind: "resize"; anchor: Note; orig: Map<number, Note>; ctrl: boolean }
+  | { kind: "resize"; anchor: Note; orig: Map<number, Note>; ctrl: boolean; edge: Edge; stretch: boolean; x: number; moved: boolean }
   | { kind: "ruler"; x: number; moved: boolean }
   | { kind: "velocity"; x: number; value: number }
   | { kind: "point"; index: number; moved: boolean; x: number; y: number; added: boolean }
@@ -64,6 +75,16 @@ export interface LaneLine {
   format: (value: number) => string;
 }
 
+/** What the roll asks about an audio track's clips (the panel knows the tempo and the recordings). */
+export interface ClipTools {
+  /** The clips with the held one's edge at a beat: cut, or stretched. */
+  edge(clips: readonly Note[], held: Note, edge: Edge, at: number, stretch: boolean): Note[];
+  split(clip: Note, at: number): [Note, Note] | null;
+  sec(beat: number): number;
+  /** A clip's recording as drawn, or null when it is not there. */
+  wave(clip: Note): { peaks: Peaks; sampleRate: number } | null;
+}
+
 export interface Loop {
   start: number;
   end: number;
@@ -77,6 +98,8 @@ export class PianoRoll {
   onChange: (notes: Note[]) => void = () => {};
   /** The ruler was tapped (play = double tap). */
   onSeek: (beat: number, play: boolean) => void = () => {};
+  /** A clip was clicked: the position goes there (without playing on from there). */
+  onCursor: (beat: number) => void = () => {};
   onLoopChange: (loop: Loop) => void = () => {};
   /** A pitch to sound briefly (a note placed or moved, a key on the left). */
   onPreview: (pitch: number) => void = () => {};
@@ -86,7 +109,7 @@ export class PianoRoll {
   /** Selection or history changed (for the buttons around the roll). */
   onStateChange: () => void = () => {};
   /** The menu asked for (a right-click, a long press) at a page position, on a note or on empty grid. */
-  onMenu: (clientX: number, clientY: number, note: Note | null) => void = () => {};
+  onMenu: (clientX: number, clientY: number, note: Note | null, beat: number) => void = () => {};
   /** The length or velocity for new notes changed (a note resized, or picked with the dropper). */
   onDefaultsChange: () => void = () => {};
   /** Ctrl+PageUp / PageDown: the track before / after. */
@@ -115,8 +138,12 @@ export class PianoRoll {
   private velocityLane = false;
   /** What a note tapped onto empty grid is (an audio track's clip: its material and length), or null for none there. Unset: a plain note. */
   noteFactory: ((start: number) => Partial<Note> | null) | null = null;
-  /** The right half of a note sliced at `at` (an audio clip: its recording goes on from there). */
-  splitNote: ((note: Note, at: number) => Partial<Note>) | null = null;
+  /** An audio track: its clips' tools (null: notes). */
+  clips: ClipTools | null = null;
+  /** 伸縮: a clip's edge dragged stretches it (Alt does the other of the two). */
+  stretchMode = false;
+  /** S on an audio track: cut at the position. */
+  onCutKey: () => void = () => {};
   /** A label drawn in a note (an audio clip: its material's name). */
   noteLabel: ((note: Note) => string) | null = null;
 
@@ -239,6 +266,7 @@ export class PianoRoll {
   }
 
   private get rowH(): number {
+    if (this.clips) return Math.max(CLIP_ROW_MIN, Math.min(CLIP_ROW_MAX, this.canvas.clientHeight - RULER_H - this.laneH - SCROLLBAR - 4));
     return this.rowNames ? (COARSE ? 34 : 26) : ROW_H;
   }
 
@@ -308,6 +336,11 @@ export class PianoRoll {
 
   get selectionSize(): number {
     return this.selected.size;
+  }
+
+  /** The selected notes. */
+  get picked(): readonly Note[] {
+    return this.selection();
   }
 
   /** From the first selected note's start to the last one's end (beats), or null with nothing selected. */
@@ -430,11 +463,25 @@ export class PianoRoll {
    * the beat are cut there into two. Returns how many were cut.
    */
   sliceAt(beat: number): number {
-    const targets = (this.selected.size ? this.selection() : this.notesList).filter((n) => n.start < beat - 1e-9 && n.start + n.length > beat + 1e-9);
+    const across = (n: Note) => n.start < beat - 1e-9 && n.start + n.length > beat + 1e-9;
+    let targets = (this.selected.size ? this.selection() : this.notesList).filter(across);
+    const tools = this.clips;
+    if (tools) {
+      // (Clips: what is under the position, also when something else is selected. Then the right halves are selected: the next to be moved.)
+      if (!targets.length) targets = this.notesList.filter(across);
+      const halves = targets.map((n) => tools.split(n, beat)).filter((h) => h !== null);
+      if (!halves.length) return 0;
+      this.edit(() => {
+        this.removeIds(new Set(halves.map(([a]) => a.id)));
+        this.notesList.push(...halves.flat());
+        this.selected = new Set(halves.map(([, b]) => b.id));
+      });
+      return halves.length;
+    }
     if (!targets.length) return 0;
     this.edit(() => {
       for (const n of targets) {
-        const right: Note = { ...n, id: newId(), start: beat, length: n.start + n.length - beat, ...this.splitNote?.(n, beat) };
+        const right: Note = { ...n, id: newId(), start: beat, length: n.start + n.length - beat };
         n.length = beat - n.start;
         this.notesList.push(right);
         this.selected.add(right.id);
@@ -592,7 +639,8 @@ export class PianoRoll {
 
   zoom(factor: number, atX = this.keysW + (this.width() - this.keysW) / 2): void {
     const beat = this.beatAt(atX);
-    this.pxPerBeat = Math.max(6, Math.min(400, this.pxPerBeat * factor));
+    // (Clips: in as far as a consonant.)
+    this.pxPerBeat = Math.max(6, Math.min(this.clips ? 4000 : 400, this.pxPerBeat * factor));
     this.scrollBeat = Math.max(0, beat - (atX - this.keysW) / this.pxPerBeat);
     this.draw();
   }
@@ -663,7 +711,23 @@ export class PianoRoll {
     return RULER_H + (this.topPitch - pitch) * this.rowH;
   }
 
-  private noteAt(x: number, y: number, edgeReach = EDGE_MOUSE): { note: Note; edge: boolean } | null {
+  /** The other clips' edge nearest a beat, when one is near enough to stick to. */
+  private stick(beat: number, moving: ReadonlySet<number>): number | null {
+    let best: number | null = null;
+    let reach = STICK_PX / this.pxPerBeat;
+    for (const n of this.notesList) {
+      if (moving.has(n.id)) continue;
+      for (const at of [n.start, n.start + n.length]) {
+        if (Math.abs(at - beat) < reach) {
+          reach = Math.abs(at - beat);
+          best = at;
+        }
+      }
+    }
+    return best;
+  }
+
+  private noteAt(x: number, y: number, edgeReach = EDGE_MOUSE): { note: Note; edge: Edge | null } | null {
     if (x < this.keysW || y < RULER_H || this.inLane(y)) return null;
     const pitch = this.pitchAt(y);
     for (let i = this.notesList.length - 1; i >= 0; i--) {
@@ -671,7 +735,11 @@ export class PianoRoll {
       if (n.pitch !== pitch) continue;
       const x0 = this.xOf(n.start);
       const x1 = this.xOf(n.start + n.length);
-      if (x >= x0 && x <= x1 + 2) return { note: n, edge: x1 - x0 > edgeReach * 2 && x >= x1 - edgeReach };
+      if (x < x0 || x > x1 + 2) continue;
+      if (x1 - x0 <= edgeReach * 2) return { note: n, edge: null };
+      // (A clip has both its edges; a short one's reach no further than a third of it, so it can still be moved.)
+      const reach = this.clips ? Math.min(edgeReach, (x1 - x0) / 3) : edgeReach;
+      return { note: n, edge: x >= x1 - reach ? "end" : this.clips && x <= x0 + reach ? "start" : null };
     }
     return null;
   }
@@ -788,7 +856,7 @@ export class PianoRoll {
       this.draw();
       this.onStateChange();
     }
-    this.onMenu(clientX, clientY, hit?.note ?? null);
+    this.onMenu(clientX, clientY, hit?.note ?? null, Math.max(0, this.beatAt(x)));
   }
 
   private clearLongPress(): void {
@@ -908,7 +976,7 @@ export class PianoRoll {
         this.selected = new Set(copies.map((n) => n.id));
         this.startMove(anchorCopy, x, y, true);
       } else if (hit.edge) {
-        this.drag = { kind: "resize", anchor: hit.note, orig: this.origOfSelection(), ctrl: e.ctrlKey || e.metaKey };
+        this.drag = { kind: "resize", anchor: hit.note, orig: this.origOfSelection(), ctrl: e.ctrlKey || e.metaKey, edge: hit.edge, stretch: !!this.clips && this.stretchMode !== e.altKey, x, moved: false };
       } else this.startMove(hit.note, x, y, e.ctrlKey || e.metaKey);
       this.draw();
       this.onStateChange();
@@ -939,7 +1007,7 @@ export class PianoRoll {
         const h = this.hBar();
         const v = this.vBar();
         const onBar = (x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1) || (x >= v.x0 && y >= v.y0 && y <= v.y1);
-        this.canvas.style.cursor = onBar ? "default" : y < RULER_H ? "pointer" : hit?.edge ? "ew-resize" : hit ? "move" : "default";
+        this.canvas.style.cursor = onBar ? "default" : y < RULER_H ? "pointer" : hit?.edge ? (this.clips && this.stretchMode !== e.altKey ? "col-resize" : "ew-resize") : hit ? "move" : "default";
       }
       return;
     }
@@ -978,7 +1046,16 @@ export class PianoRoll {
         this.clearLongPress();
         const anchorOrig = d.orig.get(d.anchor.id)!;
         const raw = anchorOrig.start + (x - d.x) / this.pxPerBeat;
-        let dBeat = (PianoRoll.free(e, d.ctrl) ? raw : snap(raw, this.grid)) - anchorOrig.start;
+        const free = PianoRoll.free(e, d.ctrl) || (!!this.clips && e.shiftKey);
+        let dBeat = (free ? raw : snap(raw, this.grid)) - anchorOrig.start;
+        if (this.clips && !free) {
+          // Against a neighbour: its edge rather than the grid.
+          const moving = new Set(d.orig.keys());
+          const left = this.stick(raw, moving);
+          const right = this.stick(raw + anchorOrig.length, moving);
+          if (left !== null) dBeat = left - anchorOrig.start;
+          else if (right !== null) dBeat = right - anchorOrig.length - anchorOrig.start;
+        }
         const earliest = Math.min(...[...d.orig.values()].map((n) => n.start));
         dBeat = Math.max(-earliest, dBeat);
         const dPitch = this.pitchAt(y) - this.pitchAt(d.y);
@@ -997,6 +1074,24 @@ export class PianoRoll {
       }
       case "resize": {
         const anchorOrig = d.orig.get(d.anchor.id)!;
+        if (this.clips) {
+          if (!d.moved && Math.abs(x - d.x) < TAP_PX) return;
+          d.moved = true;
+          this.clearLongPress();
+          const from = d.edge === "end" ? anchorOrig.start + anchorOrig.length : anchorOrig.start;
+          const raw = from + (x - d.x) / this.pxPerBeat;
+          const free = e.shiftKey || (!d.ctrl && (e.ctrlKey || e.metaKey));
+          const at = free ? raw : (this.stick(raw, new Set(d.orig.keys())) ?? snap(raw, this.grid));
+          const held = [...d.orig.values()];
+          const put = new Map(this.clips.edge(held, anchorOrig, d.edge, Math.max(0, at), d.stretch).map((n) => [n.id, n]));
+          for (const n of this.notesList) {
+            const now = put.get(n.id);
+            if (now) Object.assign(n, { start: now.start, length: now.length, clip: now.clip });
+          }
+          this.draw();
+          this.onStateChange();
+          return;
+        }
         const rawEnd = this.beatAt(x);
         const minLen = this.grid > 0 ? this.grid : MIN_LENGTH;
         const end = PianoRoll.free(e, d.ctrl) ? rawEnd : snap(rawEnd, this.grid);
@@ -1091,6 +1186,14 @@ export class PianoRoll {
       case "move":
       case "resize":
       case "velocity":
+        // A click on a clip: the position is there, as exactly as it was pointed at.
+        if (this.clips && d.kind !== "velocity" && !d.moved) {
+          // (Ctrl, for a copy that went nowhere.)
+          if (d.kind === "move" && d.ctrl) this.removeIds(new Set(d.orig.keys()));
+          this.onCursor(Math.max(0, this.beatAt(x)));
+          this.draw();
+          return;
+        }
         this.finishGesture();
         return;
       case "point": {
@@ -1141,6 +1244,10 @@ export class PianoRoll {
     const { x, y } = this.local(e);
     if (this.line && this.inLane(y)) return; // (a point's double-tap is seen in up())
     const hit = this.noteAt(x, y);
+    if (hit && this.clips) {
+      this.onSeek(Math.max(0, this.beatAt(x)), true);
+      return;
+    }
     if (hit && !hit.edge) this.edit(() => this.removeIds(new Set([hit.note.id])));
   }
 
@@ -1181,6 +1288,7 @@ export class PianoRoll {
     else if (mod && k === "z") this.onUndoKey(false);
     else if (k === "arrowup" || k === "arrowdown") this.transposeSelected((k === "arrowup" ? 1 : -1) * (e.shiftKey ? 12 : 1));
     else if (k === "arrowleft" || k === "arrowright") this.nudgeSelected((k === "arrowright" ? 1 : -1) * (this.grid || 0.25));
+    else if (!mod && k === "s" && this.clips) this.onCutKey();
     else if (mod && (k === "pageup" || k === "pagedown")) this.onTrackStep(k === "pageup" ? -1 : 1);
     else handled = false;
     if (handled) {
@@ -1191,6 +1299,59 @@ export class PianoRoll {
   }
 
   // ------------------------------------------------------------- drawing
+
+  /** An audio track's clip: its name (and speed) over the stretch of the recording it plays. */
+  private drawClip(g: CanvasRenderingContext2D, n: Note, x0: number, x1: number, y: number, sel: boolean, cw: number): void {
+    const tools = this.clips!;
+    const left = Math.max(this.keysW, x0);
+    const right = Math.min(cw, x1);
+    const top = y + 2;
+    const h = this.rowH - 5;
+    const color = cssVar(sel ? "--warn" : "--accent");
+    g.save();
+    g.beginPath();
+    g.rect(left, top, Math.max(2, right - left), h);
+    g.clip();
+    g.fillStyle = color;
+    g.globalAlpha = sel ? 0.24 : 0.16;
+    g.fillRect(left, top, right - left, h);
+    g.globalAlpha = 1;
+    g.fillRect(left, top, right - left, CLIP_LABEL_H);
+    const wave = tools.wave(n);
+    const middle = top + CLIP_LABEL_H + (h - CLIP_LABEL_H) / 2;
+    if (wave && n.clip) {
+      const rate = n.clip.rate ?? 1;
+      const start = tools.sec(n.start);
+      const sampleAt = (x: number) => (n.clip!.offset + (tools.sec(this.beatAt(x)) - start) * rate) * wave.sampleRate;
+      const tall = (((h - CLIP_LABEL_H) / 2 - 2) * Math.min(1, n.velocity)) / Math.max(1e-4, wave.peaks.top);
+      let a = sampleAt(Math.floor(left));
+      for (let x = Math.floor(left); x < right; x++) {
+        const b = sampleAt(x + 1);
+        const p = wave.peaks.between(a, b);
+        a = b;
+        if (p) g.fillRect(x, middle - p[1] * tall, 1, Math.max(1, (p[1] - p[0]) * tall));
+      }
+    } else {
+      g.globalAlpha = 0.5;
+      g.fillRect(left, middle, right - left, 1);
+      g.globalAlpha = 1;
+    }
+    const rate = n.clip?.rate ?? 1;
+    const speed = rate === 1 ? "" : `×${rate.toFixed(2)} `;
+    g.fillStyle = cssVar("--accent-text");
+    g.font = "11px system-ui, sans-serif";
+    if (right - left > 20) g.fillText(speed + (this.noteLabel?.(n) ?? ""), left + 4, top + CLIP_LABEL_H / 2 + 0.5);
+    g.restore();
+    // Its edges, so that pieces cut from one another show as pieces.
+    g.fillStyle = sel ? cssVar("--text") : color;
+    if (x0 >= this.keysW) g.fillRect(Math.round(x0), top, 1, h);
+    if (x1 <= cw && x1 > this.keysW) g.fillRect(Math.round(x1) - 1, top, 1, h);
+    if (sel) {
+      g.strokeStyle = cssVar("--text");
+      g.lineWidth = 1;
+      g.strokeRect(left + 0.5, top + 0.5, Math.max(2, right - left - 1), h - 1);
+    }
+  }
 
   draw(): void {
     const dpr = window.devicePixelRatio || 1;
@@ -1285,6 +1446,10 @@ export class PianoRoll {
       if (x1 < this.keysW || x0 > cw) continue;
       const y = this.yOf(n.pitch);
       const sel = this.selected.has(n.id);
+      if (this.clips) {
+        this.drawClip(g, n, x0, x1, y, sel, cw);
+        continue;
+      }
       g.globalAlpha = 0.45 + 0.55 * n.velocity;
       g.fillStyle = sel ? selectedColor : accent;
       g.fillRect(Math.max(this.keysW, x0) + 0.5, y + 1, Math.max(2, x1 - Math.max(this.keysW, x0) - 1), this.rowH - 2);
@@ -1297,16 +1462,6 @@ export class PianoRoll {
       if (!rowsMode && x1 - x0 > 28 && this.rowH >= 12) {
         g.fillStyle = cssVar("--accent-text");
         g.fillText(NAMES[n.pitch % 12] + (Math.floor(n.pitch / 12) - 1), Math.max(this.keysW, x0) + 3, y + this.rowH / 2);
-      }
-      const label = this.noteLabel?.(n);
-      if (label && x1 - Math.max(this.keysW, x0) > 24) {
-        g.save();
-        g.beginPath();
-        g.rect(Math.max(this.keysW, x0), y, x1 - Math.max(this.keysW, x0), this.rowH);
-        g.clip();
-        g.fillStyle = cssVar("--accent-text");
-        g.fillText(label, Math.max(this.keysW, x0) + 3, y + this.rowH / 2);
-        g.restore();
       }
     }
 

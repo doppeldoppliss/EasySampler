@@ -7,7 +7,7 @@
 import type { AmpOver, FxSettings, InstrumentParams, Markers, NoteFades } from "../instrument/types";
 import type { SeqNote } from "../song/parts";
 import type { AutoPoint, MixSettings, Room } from "../song/player";
-import type { DrumHits } from "../song/sounds";
+import type { ClipSpec, DrumHits } from "../song/sounds";
 import type { LongVibrato, NoteBends, PreparedSource } from "./engine";
 
 /** 音階セット: the instrument each note name plays. */
@@ -23,7 +23,7 @@ export interface TrackSpec extends MixSettings {
   /** 音階セット (design.md 71): the instrument of each note name (C = 0 … B = 11; null: none of its own), and whether a name without one plays the nearest. */
   chop?: ChopSpec;
   /** An audio track: note i plays clip i (a material's recording from an offset). */
-  clips?: { material: string; offsetSec: number }[];
+  clips?: ClipSpec[];
   notes: SeqNote[];
   /** A drum track: the one-shot (by sample id) each row plays; a note's pitch is its row. */
   samples?: (string | null)[];

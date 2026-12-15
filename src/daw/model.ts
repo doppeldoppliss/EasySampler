@@ -13,6 +13,8 @@ import type { Dynamics, Echo, Thick, Wide } from "./autoMix";
 const ROLES: readonly Role[] = ["drum", "audio", "bass", "lead", "chords", "backing", "harmony"];
 import { PHRASE_END, PHRASE_START, type SeqNote } from "../song/parts";
 import type { SongNote } from "../song/midi";
+import type { ClipSpec } from "../song/sounds";
+import { RATE_MAX, RATE_MIN } from "../song/stretch";
 import type { AutoPoint } from "../song/player";
 import type { NoteBends } from "../engine/engine";
 
@@ -27,8 +29,11 @@ export interface Note {
   pitch: number;
   /** 0–1 (an audio track's clip: its volume). */
   velocity: number;
-  /** An audio track's clip: the material it plays, from `offset` seconds into its recording (at its own speed and pitch). */
-  clip?: { material: string; offset: number };
+  /**
+   * An audio track's clip: the material it plays, from `offset` seconds into its recording. `rate` (design.md 96):
+   * how fast it plays it (absent = 1, as recorded); its pitch is kept unless `tape` (faster is then higher).
+   */
+  clip?: { material: string; offset: number; rate?: number; tape?: boolean };
 }
 
 export interface Track {
@@ -802,12 +807,19 @@ export function phraseMarks(sorted: readonly Pick<Note, "start" | "length">[], r
   return marks;
 }
 
+/** A clip as stored, put right. */
+function clipOf(c: Record<string, unknown>): NonNullable<Note["clip"]> {
+  const num = (v: unknown, fallback: number, min: number, max: number) => (typeof v === "number" && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback);
+  const rate = num(c.rate, 1, RATE_MIN, RATE_MAX);
+  return { material: c.material as string, offset: num(c.offset, 0, 0, 100_000), ...(rate !== 1 ? { rate } : {}), ...(c.tape === true ? { tape: true } : {}) };
+}
+
 /** An audio track's clips as the player takes them: note i is clip i (`clips[i]`), from its start to its end (seconds). */
-export function clipsToSeq(notes: readonly Note[], tempo: Tempo): { notes: SeqNote[]; clips: { material: string; offsetSec: number }[] } {
+export function clipsToSeq(notes: readonly Note[], tempo: Tempo): { notes: SeqNote[]; clips: ClipSpec[] } {
   const playing = notes.filter((n) => n.clip);
   return {
     notes: playing.map((n, i) => ({ start: beatsToSec(n.start, tempo), end: beatsToSec(n.start + n.length, tempo), note: i, velocity: n.velocity, drum: false })),
-    clips: playing.map((n) => ({ material: n.clip!.material, offsetSec: n.clip!.offset })),
+    clips: playing.map((n) => ({ material: n.clip!.material, offsetSec: n.clip!.offset, ...(n.clip!.rate ? { rate: n.clip!.rate } : {}), ...(n.clip!.tape ? { tape: true } : {}) })),
   };
 }
 
@@ -893,7 +905,7 @@ export function sanitizeProject(raw: unknown): Project {
                 pitch: clampPitch(oldRows ? rowKey(Math.round(num(n.pitch, 0, 0, 127))) : num(n.pitch, 60, 0, 127)),
                 velocity: num(n.velocity, DEFAULT_VELOCITY, 0.01, 1),
                 ...(tr.kind === "audio" && n.clip && typeof n.clip === "object" && typeof (n.clip as Record<string, unknown>).material === "string"
-                  ? { clip: { material: (n.clip as Record<string, unknown>).material as string, offset: num((n.clip as Record<string, unknown>).offset, 0, 0, 100_000) } }
+                  ? { clip: clipOf(n.clip as Record<string, unknown>) }
                   : {}),
               }))
           : [];
@@ -989,11 +1001,12 @@ export function trimClips(tracks: unknown, material: string, from: number, tempo
   for (const t of tracks as { notes?: unknown }[]) {
     if (!Array.isArray(t?.notes)) continue;
     const kept: unknown[] = [];
-    for (const n of t.notes as { start?: unknown; length?: unknown; clip?: { material?: unknown; offset?: unknown } }[]) {
+    for (const n of t.notes as { start?: unknown; length?: unknown; clip?: { material?: unknown; offset?: unknown; rate?: unknown } }[]) {
       kept.push(n);
       if (n?.clip?.material !== material || typeof n.clip.offset !== "number") continue;
       moved++;
-      const gone = from - n.clip.offset;
+      // (In the song's time: a clip at another speed plays that much of its recording sooner or later.)
+      const gone = (from - n.clip.offset) / (typeof n.clip.rate === "number" && n.clip.rate > 0 ? n.clip.rate : 1);
       // A clip that began in the part cut away: what it played there is gone, so it starts that much later (in the
       // song's time), from the recording's new start — it stays where its sound was. Nothing left of it: it goes.
       if (gone > 0 && tempo !== undefined && typeof n.start === "number" && typeof n.length === "number") {

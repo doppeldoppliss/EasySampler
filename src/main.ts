@@ -2417,6 +2417,7 @@ function forgetKitAudioIfUnused(id: string | null): void {
   void rollPanel.flush().then(() => whenSaved()).then(() => forget(`audio:${id}`));
 }
 rollPanel.kitSoundReady = (key) => kitBuffers.has(key);
+rollPanel.recordingOf = (id) => library.get(id)?.material ?? longAudio.get(id) ?? null;
 rollPanel.materialSeconds = (id) => {
   const m = library.get(id)?.material ?? longAudio.get(id);
   return m ? m.channels[0].length / m.sampleRate : null;
@@ -2442,6 +2443,7 @@ function registerLongAudio(id: string, name: string, channels: Float32Array[], s
   const source = longSource(channels, sampleRate);
   longAudio.set(id, { name, channels, sampleRate, source });
   client.setSource(source, id);
+  rollPanel.recordingReady();
 }
 
 /** Seconds of recordings the project holds (materials and long ones): an iPhone keeps to a limit. */
@@ -4347,12 +4349,12 @@ function songTracks(project: ReturnType<typeof rollPanel.snapshot>, only: string
     if (t.kind === "audio") {
       // Clips: their recordings (as the page has them). A loop range starting inside a clip starts it part-way.
       const seq = clipsToSeq(t.notes, project);
-      const clips = seq.clips.map((c) => ({ channels: library.get(c.material)?.material.source.channels ?? longAudio.get(c.material)?.source.channels ?? null, offsetSec: c.offsetSec }));
+      const clips = seq.clips.map(({ material, ...c }) => ({ ...c, channels: library.get(material)?.material.source.channels ?? longAudio.get(material)?.source.channels ?? null }));
       let notes = seq.notes;
       if (range) {
         notes = notes.map((n) => {
           if (!(n.start < range.startSec && n.end > range.startSec)) return n;
-          clips[n.note] = { ...clips[n.note], offsetSec: clips[n.note].offsetSec + range.startSec - n.start };
+          clips[n.note] = { ...clips[n.note], offsetSec: clips[n.note].offsetSec + (range.startSec - n.start) * (clips[n.note].rate ?? 1) };
           return { ...n, start: range.startSec };
         });
         notes = loopNotes(notes, range.startSec, range.lengthSec);
@@ -4580,6 +4582,7 @@ async function loadInBackground(id: string, name: string, channels: Float32Array
   }
   const m: Material = { id, name, channels, sampleRate, mono: mixToMono(channels), analysis, original: plain, corrections: settings?.corrections ?? [], pitchRange: settings?.pitchRange ?? null, source, exportSources: new Map([[source.sampleRate, source]]) };
   library.set(id, { material: m, settings });
+  rollPanel.recordingReady();
   client.setSource(source, id);
   checkEngineRate(id);
   for (const cut of settings?.cuts ?? []) {
@@ -4700,6 +4703,7 @@ async function load(name: string, channels: Float32Array[], sampleRate: number, 
     const id = kept?.id ?? newCutId();
     material = { id, name, channels, sampleRate, mono: mixToMono(channels), analysis, original: analysis, corrections: [], pitchRange: null, source, exportSources: new Map([[source.sampleRate, source]]) };
     library.set(id, { material, settings: null });
+    rollPanel.recordingReady();
     if (!kept) {
       void keep(`audio:${id}`, { name, sampleRate, channels });
       // (The first built-in piano is the one every song shares.)

@@ -137,4 +137,65 @@ describe("a clip's recording at another speed (design.md 96)", () => {
     // Started part-way (in the song's time).
     expect(seconds(1, 0.6)).toBeCloseTo(0.4, 1);
   });
+
+  it("a clip's stretch markers come on their time, with its pitch kept in between (design.md 97)", () => {
+    // Five hissed syllables: the vowel sets in at 0.1, 0.4, 0.7… s; the markers put them on 0.2, 0.35, 0.8…
+    let seed = 7;
+    const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+    const x = new Float32Array(SR * 2);
+    const vowels = [0.1, 0.4, 0.7, 1.0, 1.3];
+    for (const v of vowels) {
+      for (let i = 0; i < 0.06 * SR; i++) x[Math.round((v - 0.06) * SR) + i] = 0.05 * noise();
+      x.set(voice(0.16, 140), Math.round(v * SR));
+    }
+    const due = [0.2, 0.35, 0.8, 1.2, 1.35];
+    const s = new ClipSound(SR, () => [x]);
+    s.clips = [{ material: "m", offsetSec: 0, marks: vowels.map((src, i) => ({ sec: due[i], src })) }];
+    s.noteOn(0, 1);
+    const l = new Float32Array(SR * 1.6);
+    for (let at = 0; at < l.length; at += 128) s.render(l.subarray(at, at + 128), new Float32Array(128), Math.min(128, l.length - at));
+    // (The voice is louder than the hiss ever is.)
+    for (const t of due) {
+      let i = Math.round((t - 0.05) * SR);
+      while (Math.abs(l[i]) < 0.12) i++;
+      expect(Math.abs(i / SR - t)).toBeLessThan(0.004);
+    }
+    expect(Math.abs(1200 * Math.log2(pitchOf(l, Math.round(0.83 * SR)).hz / 140))).toBeLessThan(15);
+  });
+
+  it("started inside itself it goes on as it would have", () => {
+    const x = voice(2, 130);
+    const clip = { material: "m", offsetSec: 0.1, tape: true, marks: [{ sec: 0.5, src: 0.4 }], rate: 1.5, fadeOut: { from: 0.6, to: 0.9 } };
+    const play = (fromSec: number) => {
+      const s = new ClipSound(SR, () => [x]);
+      s.clips = [{ ...clip, fromSec }];
+      s.noteOn(0, 1);
+      const l = new Float32Array(SR);
+      s.render(l, new Float32Array(SR), SR);
+      return l;
+    };
+    const whole = play(0);
+    const part = play(0.3);
+    for (let i = 2000; i < 28000; i += 173) expect(part[i]).toBeCloseTo(whole[i + 0.3 * SR], 2);
+    expect(rms(whole, 0.89 * SR, 0.9 * SR)).toBeLessThan(0.05 * rms(whole, 0.4 * SR, 0.5 * SR));
+  });
+
+  it("crossing over, two clips are as loud in the middle as the one before", () => {
+    const tone = (hz: number) => new Float32Array(2 * SR).map((_, i) => 0.3 * Math.sin((2 * Math.PI * hz * i) / SR));
+    const x = tone(130);
+    const y = tone(370);
+    const s = new ClipSound(SR, (m) => [m === "x" ? x : y]);
+    s.clips = [
+      { material: "x", offsetSec: 0, fadeOut: { from: 0.5, to: 1, even: true } },
+      { material: "y", offsetSec: 0, fadeIn: { from: 0, to: 0.5, even: true } },
+    ];
+    s.noteOn(0, 1);
+    const l = new Float32Array(SR * 1.5);
+    const r = new Float32Array(SR * 1.5);
+    s.render(l, r, SR / 2);
+    s.noteOn(1, 1);
+    s.render(l.subarray(SR / 2), r, SR / 2);
+    expect(rms(l, 0.7 * SR, 0.8 * SR) / rms(l, 0.3 * SR, 0.4 * SR)).toBeGreaterThan(0.85);
+    expect(rms(l, 0.7 * SR, 0.8 * SR) / rms(l, 0.3 * SR, 0.4 * SR)).toBeLessThan(1.15);
+  });
 });

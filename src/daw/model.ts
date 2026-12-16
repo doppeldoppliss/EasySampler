@@ -14,6 +14,7 @@ const ROLES: readonly Role[] = ["drum", "audio", "bass", "lead", "chords", "back
 import { PHRASE_END, PHRASE_START, type SeqNote } from "../song/parts";
 import type { SongNote } from "../song/midi";
 import type { ClipSpec } from "../song/sounds";
+import { sourceAt, timeOf, type Warp } from "../song/warp";
 import { RATE_MAX, RATE_MIN } from "../song/stretch";
 import type { AutoPoint } from "../song/player";
 import type { NoteBends } from "../engine/engine";
@@ -32,8 +33,17 @@ export interface Note {
   /**
    * An audio track's clip: the material it plays, from `offset` seconds into its recording. `rate` (design.md 96):
    * how fast it plays it (absent = 1, as recorded); its pitch is kept unless `tape` (faster is then higher).
+   * `marks` (design.md 97): its stretch markers — the place `src` of the recording (seconds) heard `beat` beats after
+   * the clip's start — with `rate` its speed after the last. `head`: the place of the recording (seconds) that goes on
+   * the beat when the clip is moved (absent = its start). `fadeIn` / `fadeOut`: its own fades (seconds).
    */
-  clip?: { material: string; offset: number; rate?: number; tape?: boolean };
+  clip?: { material: string; offset: number; rate?: number; tape?: boolean; marks?: ClipMark[]; head?: number; fadeIn?: number; fadeOut?: number };
+}
+
+/** A stretch marker of a clip: `src` seconds into its recording is heard `beat` beats after the clip's start. */
+export interface ClipMark {
+  beat: number;
+  src: number;
 }
 
 export interface Track {
@@ -86,6 +96,8 @@ export interface Track {
   bends: TrackBends;
   /** ハモリ (a melodic track): notes added in the key, played by the same cut. */
   harmony: Harmony;
+  /** An audio track: clips that run into one another cross over (absent: both play on, as before there was a choice). */
+  crossfade?: boolean;
   /** What a note placed on this track gets: its length (beats) and velocity (0–1) (Domino's default Gate / Velocity). */
   noteLength: number;
   noteVelocity: number;
@@ -475,7 +487,7 @@ export function newTrack(name: string, instrument: string | null = null): Track 
 
 /** An audio track: clips of materials on the timeline (a new clip plays `material`). */
 export function newAudioTrack(name: string, material: string | null): Track {
-  return { ...newTrack(name, material), kind: "audio" };
+  return { ...newTrack(name, material), kind: "audio", crossfade: true };
 }
 
 /** A drum track: it plays the project's kit, its notes on GM drum keys. */
@@ -811,16 +823,73 @@ export function phraseMarks(sorted: readonly Pick<Note, "start" | "length">[], r
 function clipOf(c: Record<string, unknown>): NonNullable<Note["clip"]> {
   const num = (v: unknown, fallback: number, min: number, max: number) => (typeof v === "number" && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback);
   const rate = num(c.rate, 1, RATE_MIN, RATE_MAX);
-  return { material: c.material as string, offset: num(c.offset, 0, 0, 100_000), ...(rate !== 1 ? { rate } : {}), ...(c.tape === true ? { tape: true } : {}) };
+  const fade = (side: "fadeIn" | "fadeOut") => (typeof c[side] === "number" && (c[side] as number) > 0 ? { [side]: num(c[side], 0, 0, 600) } : {});
+  return { material: c.material as string, offset: num(c.offset, 0, 0, 100_000), ...(rate !== 1 ? { rate } : {}), ...(c.tape === true ? { tape: true } : {}), ...marksOf(c), ...(typeof c.head === "number" && c.head >= 0 ? { head: num(c.head, 0, 0, 100_000) } : {}), ...fade("fadeIn"), ...fade("fadeOut") };
 }
 
-/** An audio track's clips as the player takes them: note i is clip i (`clips[i]`), from its start to its end (seconds). */
-export function clipsToSeq(notes: readonly Note[], tempo: Tempo): { notes: SeqNote[]; clips: ClipSpec[] } {
+/** A clip's stretch markers as kept: those in order, in the song and in the recording alike. */
+function marksOf(c: Record<string, unknown>): { marks?: ClipMark[] } {
+  if (!Array.isArray(c.marks)) return {};
+  let last: ClipMark = { beat: 0, src: typeof c.offset === "number" ? c.offset : 0 };
+  const marks: ClipMark[] = [];
+  for (const m of c.marks as Partial<ClipMark>[]) {
+    if (typeof m?.beat !== "number" || typeof m.src !== "number" || !Number.isFinite(m.beat) || !Number.isFinite(m.src)) continue;
+    if (!(m.beat > last.beat) || !(m.src > last.src)) continue;
+    marks.push((last = { beat: m.beat, src: m.src }));
+  }
+  return marks.length ? { marks } : {};
+}
+
+/** A clip's way through its recording (seconds). */
+export function warpOf(n: Pick<Note, "start" | "clip">, tempo: Tempo): Warp {
+  const c = n.clip;
+  const from = beatsToSec(n.start, tempo);
+  return { offsetSec: c?.offset ?? 0, ...(c?.rate ? { rate: c.rate } : {}), ...(c?.marks?.length ? { marks: c.marks.map((m) => ({ sec: beatsToSec(n.start + m.beat, tempo) - from, src: m.src })) } : {}) };
+}
+
+/**
+ * An audio track's clips as the player takes them: note i is clip i (`clips[i]`), from its start to its end (seconds).
+ * `crossfade`: where one runs into the next they cross over (one that lies wholly inside another just plays on top).
+ */
+export function clipsToSeq(notes: readonly Note[], tempo: Tempo, crossfade = false): { notes: SeqNote[]; clips: ClipSpec[] } {
   const playing = notes.filter((n) => n.clip);
+  const spans = playing.map((n) => ({ start: beatsToSec(n.start, tempo), end: beatsToSec(n.start + n.length, tempo) }));
+  const fades = playing.map((n, i): Pick<ClipSpec, "fadeIn" | "fadeOut"> => {
+    const sec = spans[i].end - spans[i].start;
+    return {
+      ...(n.clip!.fadeIn ? { fadeIn: { from: 0, to: Math.min(sec, n.clip!.fadeIn) } } : {}),
+      ...(n.clip!.fadeOut ? { fadeOut: { from: Math.max(0, sec - n.clip!.fadeOut), to: sec } } : {}),
+    };
+  });
+  if (crossfade) {
+    for (const { a, b, from, to } of overlaps(spans)) {
+      // (The same of the same recording under both — a cut piece drawn out over its neighbour: no louder for it.)
+      const same = playing[a].clip!.material === playing[b].clip!.material && Math.abs(sourceAt(warpOf(playing[a], tempo), from - spans[a].start) - sourceAt(warpOf(playing[b], tempo), from - spans[b].start)) < 0.0005;
+      fades[a].fadeOut = { from: from - spans[a].start, to: to - spans[a].start, ...(same ? {} : { even: true }) };
+      fades[b].fadeIn = { from: from - spans[b].start, to: to - spans[b].start, ...(same ? {} : { even: true }) };
+    }
+  }
   return {
-    notes: playing.map((n, i) => ({ start: beatsToSec(n.start, tempo), end: beatsToSec(n.start + n.length, tempo), note: i, velocity: n.velocity, drum: false })),
-    clips: playing.map((n) => ({ material: n.clip!.material, offsetSec: n.clip!.offset, ...(n.clip!.rate ? { rate: n.clip!.rate } : {}), ...(n.clip!.tape ? { tape: true } : {}) })),
+    notes: playing.map((n, i) => ({ ...spans[i], note: i, velocity: n.velocity, drum: false })),
+    clips: playing.map((n, i) => ({ material: n.clip!.material, ...warpOf(n, tempo), ...(n.clip!.tape ? { tape: true } : {}), ...fades[i] }) as ClipSpec),
   };
+}
+
+/** Where clips run into one another (by their places in the list): each with the next that starts inside it and goes on past its end. */
+export function overlaps(spans: readonly { start: number; end: number }[]): { a: number; b: number; from: number; to: number }[] {
+  const order = spans.map((_, i) => i).sort((a, b) => spans[a].start - spans[b].start);
+  const out: { a: number; b: number; from: number; to: number }[] = [];
+  const entered = new Set<number>();
+  order.forEach((a, k) => {
+    for (const b of order.slice(k + 1)) {
+      if (spans[b].start >= spans[a].end - 1e-6) break;
+      if (spans[b].end <= spans[a].end + 1e-6 || spans[b].start <= spans[a].start + 1e-6 || entered.has(b)) continue;
+      entered.add(b);
+      out.push({ a, b, from: spans[b].start, to: spans[a].end });
+      break;
+    }
+  });
+  return out;
 }
 
 /** A MIDI file's part as editable notes (beats as written, whatever the file's tempo). */
@@ -932,6 +1001,7 @@ export function sanitizeProject(raw: unknown): Project {
           vibrato: sanitizeVibrato(tr.vibrato),
           bends: sanitizeBends(tr.bends),
           harmony: sanitizeHarmony(tr.harmony),
+          ...(tr.kind === "audio" && tr.crossfade === true ? { crossfade: true } : {}),
           noteLength: num(tr.noteLength, 1, MIN_LENGTH, 64),
           noteVelocity: num(tr.noteVelocity, DEFAULT_VELOCITY, 0.01, 1),
           volumeAuto: line(tr.volumeAuto, 0, VOLUME_AUTO_MAX),
@@ -1001,12 +1071,13 @@ export function trimClips(tracks: unknown, material: string, from: number, tempo
   for (const t of tracks as { notes?: unknown }[]) {
     if (!Array.isArray(t?.notes)) continue;
     const kept: unknown[] = [];
-    for (const n of t.notes as { start?: unknown; length?: unknown; clip?: { material?: unknown; offset?: unknown; rate?: unknown } }[]) {
+    for (const n of t.notes as { start?: unknown; length?: unknown; clip?: { material?: unknown; offset?: unknown; rate?: unknown; marks?: ClipMark[]; head?: number } }[]) {
       kept.push(n);
       if (n?.clip?.material !== material || typeof n.clip.offset !== "number") continue;
       moved++;
       // (In the song's time: a clip at another speed plays that much of its recording sooner or later.)
-      const gone = (from - n.clip.offset) / (typeof n.clip.rate === "number" && n.clip.rate > 0 ? n.clip.rate : 1);
+      const warp = tempo !== undefined && typeof n.start === "number" ? warpOf(n as Note, tempo) : null;
+      const gone = warp ? timeOf(warp, from) : from - n.clip.offset;
       // A clip that began in the part cut away: what it played there is gone, so it starts that much later (in the
       // song's time), from the recording's new start — it stays where its sound was. Nothing left of it: it goes.
       if (gone > 0 && tempo !== undefined && typeof n.start === "number" && typeof n.length === "number") {
@@ -1019,8 +1090,17 @@ export function trimClips(tracks: unknown, material: string, from: number, tempo
         }
         const end = n.start + n.length;
         const start = secToBeats(startSec + gone, tempo);
+        if (n.clip.marks) n.clip.marks = n.clip.marks.map((m) => ({ ...m, beat: m.beat - (start - (n.start as number)) }));
         n.start = start;
         n.length = end - start;
+      }
+      if (n.clip.marks) {
+        n.clip.marks = n.clip.marks.filter((m) => m.beat > 1e-6 && m.src > from + 1e-6).map((m) => ({ beat: m.beat, src: m.src - from }));
+        if (!n.clip.marks.length) delete n.clip.marks;
+      }
+      if (typeof n.clip.head === "number") {
+        n.clip.head -= from;
+        if (n.clip.head < 0) delete n.clip.head;
       }
       n.clip.offset = Math.max(0, n.clip.offset - from);
     }

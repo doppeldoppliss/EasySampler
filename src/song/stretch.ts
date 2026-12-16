@@ -15,6 +15,10 @@ const BURST_SEC = 0.01;
 const HOLD_SEC = 0.08;
 /** With one coming up, the reading is brought back to its place first when it is this far off (source seconds): the burst comes on time. */
 const NEAR_SEC = 0.0015;
+/** A stretch marker coming up within this many joints: the reading runs up to it at the recording's own speed, to be there on time… */
+const RUN_UP = 5;
+/** …as near as this (source seconds): what is left to fit the wave. */
+const MARK_REACH_SEC = 0.003;
 /** An onset: this short a piece of the recording ONSET times as strong as any of the pieces just before it. */
 const CELL_SEC = 0.002;
 const BEFORE_SEC = 0.016;
@@ -31,7 +35,7 @@ export const RATE_MAX = 4;
 
 export class StretchReader {
   private readonly channels: readonly Float32Array[];
-  private readonly rate: number;
+  private rate: number;
   private readonly keepPitch: boolean;
   /** Where the reading should be (source samples): what the clip has reached. */
   pos: number;
@@ -44,24 +48,42 @@ export class StretchReader {
   private from: number;
   private last = -1;
   private into = 0;
+  /** Nothing but the recording so far: at speed 1 it is copied sample for sample. */
+  private plain: boolean;
+  /** Places that have to come on time (source samples, in order): the clip's stretch markers. */
+  private readonly heads: readonly number[];
 
-  constructor(channels: readonly Float32Array[], sampleRate: number, start: number, rate: number, keepPitch: boolean) {
+  constructor(channels: readonly Float32Array[], sampleRate: number, start: number, rate: number, keepPitch: boolean, heads: readonly number[] = []) {
     this.channels = channels;
     this.sampleRate = sampleRate;
     this.compare = Math.max(8, Math.round(COMPARE_SEC * sampleRate));
     this.cell = Math.max(2, Math.round(CELL_SEC * sampleRate));
     this.rate = rate;
     this.keepPitch = keepPitch;
+    this.plain = rate === 1;
+    this.heads = heads;
     this.pos = this.from = start;
     this.hop = Math.max(8, Math.round(HOP_SEC * sampleRate));
     this.reach = Math.max(4, Math.round(REACH_SEC * sampleRate));
+  }
+
+  /** From here on at another speed, the place it should be at being `pos` (a stretch marker reached). */
+  turn(pos: number, rate: number): void {
+    if (this.plain && rate !== 1) {
+      this.plain = false;
+      this.from = Math.round(this.pos);
+      this.last = -1;
+      this.into = 0;
+    }
+    this.pos = this.plain ? Math.round(pos) : pos;
+    this.rate = rate;
   }
 
   /** Reads `frames` samples into left and right (silence past the recording's end). */
   read(left: Float32Array, right: Float32Array, frames: number): void {
     const l = this.channels[0];
     const r = this.channels[1] ?? l;
-    if (this.rate === 1) {
+    if (this.plain) {
       for (let i = 0; i < frames; i++) {
         left[i] = l[this.pos] ?? 0;
         right[i] = r[this.pos] ?? 0;
@@ -103,6 +125,7 @@ export class StretchReader {
   private next(): void {
     const natural = this.from + this.hop;
     const ideal = Math.round(this.pos);
+    if (this.runUp(natural)) return;
     const off = ideal - natural;
     const near = Math.round(NEAR_SEC * this.sampleRate);
     this.into = 0;
@@ -167,8 +190,48 @@ export class StretchReader {
     this.from = Math.max(0, best);
   }
 
+  /** With a stretch marker coming up: on from the place that reaches it just when it is due. (False: none near.) */
+  private runUp(natural: number): boolean {
+    const mark = this.heads.find((h) => h > this.pos + 1);
+    if (mark === undefined) return false;
+    const left = (mark - this.pos) / this.rate;
+    if (left < this.hop || left >= RUN_UP * this.hop) return false;
+    const to = Math.round(mark - left);
+    this.into = 0;
+    // (Not in the middle of a consonant's burst, while there is another chance.)
+    const burst = left >= 2 * this.hop && this.setsIn(natural - Math.round(BURST_SEC * this.sampleRate), natural + this.hop, false) >= 0;
+    if (burst || Math.abs(natural - to) <= NEAR_SEC * this.sampleRate) {
+      this.from = natural;
+      this.last = -1;
+      return true;
+    }
+    const reach = Math.round(MARK_REACH_SEC * this.sampleRate);
+    const span = Math.max(this.hop, Math.min(this.compare, mark - Math.max(natural, to)));
+    let best = to;
+    let score = this.alike(natural, to, span);
+    for (let d = -reach; d <= reach; d += 2) {
+      const s = this.alike(natural, to + d, span) - (FAR * Math.abs(d)) / reach;
+      if (s > score + 1e-6) {
+        score = s;
+        best = to + d;
+      }
+    }
+    this.last = natural;
+    this.from = Math.max(0, best);
+    return true;
+  }
+
   /** Where a sound sets in between a and b (source samples): the first place, or the last; -1 for nowhere. */
   private onset(a: number, b: number, last: boolean): number {
+    const heard = this.setsIn(a, b, last);
+    // (A marker is where the user says a sound begins: kept as one.)
+    const marked = this.heads.filter((h) => h >= a && h <= b);
+    if (!marked.length) return heard;
+    const at = last ? marked[marked.length - 1] : marked[0];
+    return heard < 0 ? at : last ? Math.max(heard, at) : Math.min(heard, at);
+  }
+
+  private setsIn(a: number, b: number, last: boolean): number {
     const back = Math.ceil(BEFORE_SEC / CELL_SEC);
     const from = Math.floor(a / this.cell) - back;
     const to = Math.floor(b / this.cell);

@@ -7,6 +7,7 @@ import { BackingSynth } from "./backing";
 import { CHOP_NAMES, nameOf } from "./chop";
 import type { TrackSound } from "./player";
 import { StretchReader } from "./stretch";
+import { sourceAt, stretches, type WarpMark } from "./warp";
 import { fadeSec, type AmpOver, type NoteFades } from "../instrument/types";
 
 /** Drum keys that cut each other off (open / closed / pedal hi-hat). */
@@ -25,6 +26,19 @@ export interface ClipSpec {
   offsetSec: number;
   rate?: number;
   tape?: boolean;
+  /** Its stretch markers (design.md 97); `rate` is then its speed after the last. */
+  marks?: WarpMark[];
+  /** It starts this far inside itself (seconds): a loop that begins in the middle of it. */
+  fromSec?: number;
+  fadeIn?: ClipFade;
+  fadeOut?: ClipFade;
+}
+
+/** A clip's fade (seconds from the clip's start: from where to where it runs). `even`: a crossfade between two different sounds (as loud in its middle as at its ends). */
+export interface ClipFade {
+  from: number;
+  to: number;
+  even?: boolean;
 }
 
 const CLIP_FADE_SEC = 0.004;
@@ -41,7 +55,7 @@ export class ClipSound implements TrackSound {
   /** The recordings by material id (at this sample rate), or null when not loaded. */
   private readonly lookup: (material: string) => Float32Array[] | null;
   /** (age: samples since the clip's own start; run: since this voice began; stopping of stopFrom: the fade where it is stopped.) */
-  private voices: { clip: number; reader: StretchReader; rate: number; length: number; gain: number; age: number; run: number; stopping: number; stopFrom: number }[] = [];
+  private voices: { clip: number; reader: StretchReader; rate: number; parts: { at: number; src: number; rate: number }[]; part: number; fades: { out: boolean; from: number; to: number; even: boolean }[]; length: number; gain: number; age: number; run: number; stopping: number; stopFrom: number }[] = [];
   private readonly l = new Float32Array(CLIP_BLOCK);
   private readonly r = new Float32Array(CLIP_BLOCK);
   private readonly fade: number;
@@ -71,16 +85,26 @@ export class ClipSound implements TrackSound {
     this.resume(note, 0, velocity);
   }
 
-  /** Starts clip `note` `intoSec` seconds in. */
-  resume(note: number, intoSec: number, velocity: number): void {
+  /** Starts clip `note` `into` seconds in. */
+  resume(note: number, into: number, velocity: number): void {
     const clip = this.clips[note];
     const channels = clip ? this.lookup(clip.material) : null;
     if (!clip || !channels?.length) return;
     this.stop(note);
-    const rate = clip.rate ?? 1;
-    const pos = Math.round((clip.offsetSec + intoSec * rate) * this.sampleRate);
+    const intoSec = into + (clip.fromSec ?? 0);
+    const sr = this.sampleRate;
+    const pos = Math.round(sourceAt(clip, intoSec) * sr);
     if (pos >= channels[0].length) return;
-    this.voices.push({ clip: note, reader: new StretchReader(channels, this.sampleRate, pos, rate, !clip.tape), rate, length: channels[0].length, gain: velocity, age: Math.max(0, Math.round(intoSec * this.sampleRate)), run: 0, stopping: -1, stopFrom: 1 });
+    const age = Math.max(0, Math.round(intoSec * sr));
+    const parts = stretches(clip).map((s) => ({ at: Math.round(s.sec * sr), src: s.src * sr, rate: s.rate }));
+    let part = 0;
+    while (part + 1 < parts.length && parts[part + 1].at <= age) part++;
+    const rate = parts[part].rate;
+    const fades = [
+      ...(clip.fadeIn ? [{ out: false, from: clip.fadeIn.from * sr, to: clip.fadeIn.to * sr, even: !!clip.fadeIn.even }] : []),
+      ...(clip.fadeOut ? [{ out: true, from: clip.fadeOut.from * sr, to: clip.fadeOut.to * sr, even: !!clip.fadeOut.even }] : []),
+    ].filter((f) => f.to > f.from);
+    this.voices.push({ clip: note, reader: new StretchReader(channels, sr, pos, rate, !clip.tape, (clip.marks ?? []).map((m) => Math.round(m.src * sr))), rate, parts, part, fades, length: channels[0].length, gain: velocity, age, run: 0, stopping: -1, stopFrom: 1 });
   }
 
   /** The clip's end: it fades over the track's 終わり (the short fade without one). */
@@ -106,8 +130,15 @@ export class ClipSound implements TrackSound {
     right.fill(0, 0, frames);
     const fadeIn = this.fadeOf("in");
     for (const v of this.voices) {
-      for (let at = 0; at < frames && v.stopping !== 0; at += CLIP_BLOCK) {
-        const count = Math.min(CLIP_BLOCK, frames - at);
+      for (let at = 0, count = 0; at < frames && v.stopping !== 0; at += count) {
+        count = Math.min(CLIP_BLOCK, frames - at);
+        // A stretch marker reached: on from there at the next stretch's speed.
+        while (v.part + 1 < v.parts.length && v.parts[v.part + 1].at <= v.age) {
+          const p = v.parts[++v.part];
+          v.rate = p.rate;
+          v.reader.turn(p.src + (v.age - p.at) * p.rate, p.rate);
+        }
+        if (v.part + 1 < v.parts.length) count = Math.min(count, v.parts[v.part + 1].at - v.age);
         let pos = v.reader.pos;
         v.reader.read(this.l, this.r, count);
         for (let i = 0; i < count; i++) {
@@ -118,6 +149,11 @@ export class ClipSound implements TrackSound {
           // Short fades where it starts (also part-way) and where it is stopped or the recording ends: no clicks.
           // (The track's 入り counts from the clip's own start: playback that starts inside it is not faded in again.)
           let g = v.gain * Math.min(1, (v.run + 1) / this.fade, (v.age + 1) / fadeIn, (v.length - pos) / v.rate / this.fade);
+          for (const f of v.fades) {
+            const t = Math.max(0, Math.min(1, (v.age - f.from) / (f.to - f.from)));
+            const up = f.out ? 1 - t : t;
+            if (up < 1) g *= f.even ? Math.sin((up * Math.PI) / 2) : up;
+          }
           if (v.stopping > 0) {
             g *= v.stopping / v.stopFrom;
             v.stopping--;

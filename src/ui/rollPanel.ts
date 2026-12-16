@@ -7,7 +7,9 @@
 
 import type { EngineClient } from "../audio/engineClient";
 import { keep, kept } from "../audio/store";
-import { clipRate, clipSec, splitClip, stretchClips, trimClip, withRate } from "../daw/clips";
+import { addMark, asRecorded, clipEnd, clipRate, clipSec, cutAtSounds, headBeat, markPlaces, marksToGrid, moveMark, removeMark, slideMark, splitClip, stretchClips, trimClip, withHead, withRate } from "../daw/clips";
+import { FINENESS, soundHeads, type Fineness, type SoundHead } from "../analysis/soundHeads";
+import { sourceAt, stretches } from "../song/warp";
 import { RATE_MAX, RATE_MIN } from "../song/stretch";
 import { peaksOf } from "./peaks";
 import type { TrackSpec } from "../engine/messages";
@@ -37,6 +39,7 @@ import {
   sortNotes,
   newDrumTrack,
   clipsToSeq,
+  warpOf,
   newTrack,
   sanitizeProject,
   secToBeats,
@@ -153,7 +156,10 @@ const GRIDS: [number, string][] = [
   [0.5, "1/2 拍(8 分)"],
   [0.25, "1/4 拍(16 分)"],
   [1 / 3, "1/3 拍(3 連)"],
+  [1 / 6, "1/6 拍(6 連)"],
   [0.125, "1/8 拍(32 分)"],
+  [1 / 16, "1/16 拍(64 分)"],
+  [1 / 32, "1/32 拍(128 分)"],
   [0, "吸着なし"],
 ];
 
@@ -420,6 +426,22 @@ export class RollPanel {
   private readonly keepPitchBox = el("input", { type: "checkbox", ariaLabel: "速さを変えても音程を保つ" });
   private readonly clipSays = el("span", { className: "fine num" });
   private readonly clipRow = el("div", { className: "row roll-tools clip-tools", hidden: true });
+  // 音の頭とマーカー (design.md 97).
+  private readonly soundRow = el("div", { className: "row roll-tools clip-tools", hidden: true });
+  private readonly finenessSelect = el("select", { ariaLabel: "音の頭の見つけ方", title: "音の頭をどのくらい細かく見つけるか。抜けが多いときは「細かく」、余計な所に付くときは「少なめ」" }, [
+    el("option", { value: "few", textContent: "少なめ" }),
+    el("option", { value: "usual", textContent: "標準" }),
+    el("option", { value: "many", textContent: "細かく" }),
+  ]);
+  private readonly crossfadeToggle = button("", "small toggle", () => {
+    this.track.crossfade = !this.track.crossfade;
+    if (this.roll.clips) this.roll.clips.crossfade = this.track.crossfade;
+    this.roll.draw();
+    this.refreshClips();
+    if (this.playing) this.reload();
+    this.scheduleSave();
+    this.commit();
+  }, "クリップどうしが重なった所の鳴り方。クロスフェード: 前が消えながら次が入る(セリフの継ぎ目が目立たない)/ 両方鳴らす: 重ねた音をそのまま足す");
   /** Where the next long recording chosen goes: a track and a beat, or (null) a track of its own from the song's start. */
   private longTo: { track: string; beat: number } | null = null;
   /** A material's recording as the page has it, for its outline. */
@@ -773,7 +795,7 @@ export class RollPanel {
 
     this.roll.onChange = (notes) => this.changed(notes);
     this.roll.onUndoKey = (redo) => (redo ? this.redo() : this.undo());
-    this.roll.onMenu = (x, y, note, beat) => this.openMenu(x, y, note, beat);
+    this.roll.onMenu = (x, y, note, beat, mark) => this.openMenu(x, y, note, beat, mark);
     this.roll.onCutKey = () => this.slice();
     this.roll.onCursor = (beat) => {
       // (While it plays, a click only selects.)
@@ -806,6 +828,16 @@ export class RollPanel {
         this.longInput.click();
       }, "音声・動画のファイル(セリフなど)を、このトラックの再生位置に置きます(音程の解析はしません)"),
       this.clipSays,
+    );
+    this.roll.onMarkKey = () => this.markHere(this.roll.position ?? secToBeats(this.from, this.project));
+    this.finenessSelect.value = "usual";
+    this.soundRow.append(
+      button("マーカーを打つ", "small", () => this.markHere(this.roll.position ?? secToBeats(this.from, this.project)), "再生位置に伸縮マーカーを打ちます(W)。マーカーをドラッグすると、隣のマーカー(またはクリップの端)までが伸び縮みし、ほかは動きません。Alt + クリックで消し、Ctrl + ドラッグで音を変えずに位置だけ直します"),
+      button("音の頭にマーカー", "small", () => this.markSounds(), "選んだクリップ(選んでいなければ全部)の音の頭を探して、伸縮マーカーを打ちます。子音の始まりではなく、拍に聞こえる母音の頭に打ちます。か・さ・た行などは見つけやすく、な・ま行や「ん」、母音の続きは抜けることがあります。音はまだ変わりません"),
+      button("音の頭で切る", "small", () => this.cutSounds(), "選んだクリップを 1 音ずつに切ります。子音の前で切り、母音の頭を「拍に置く点」にするので、動かすと母音が拍に合います"),
+      el("label", { className: "inline fine" }, ["見つけ方 ", this.finenessSelect]),
+      button("グリッドへ寄せる", "small", () => this.clipsToGrid(), "選んだクリップ(選んでいなければ全部)の伸縮マーカーを、それぞれいちばん近いグリッド(「吸着」の幅)へ動かします。マーカーの無いクリップは、拍に置く点(無ければ頭)がグリッドに来るように動かします"),
+      this.crossfadeToggle,
     );
     this.roll.onDefaultsChange = () => {
       this.track.noteLength = this.roll.lastLength;
@@ -1040,6 +1072,7 @@ export class RollPanel {
       ]),
       el("div", { className: "row roll-tools" }, [this.undoButton, this.redoButton, this.selectAllButton, this.copyButton, this.pasteButton, this.deleteButton, this.duplicateButton, ...this.nudgeButtons, ...this.transposeButtons, this.quantizeButton, this.sliceButton]),
       this.clipRow,
+      this.soundRow,
       el("div", { className: "row roll-tools" }, [this.laneSelect, this.onionToggle, this.selectToggle, button("−", "small", () => this.roll.zoom(1 / 1.5), "縮小"), button("+", "small", () => this.roll.zoom(1.5), "拡大")]),
       el("div", { className: "row roll-tools arrange-row" }, [this.arrangeLabel, this.insertButton, this.removeRangeButton, this.duplicateRangeButton]),
       el("div", { className: "row step-input" }, [this.stepToggle, this.stepRestButton, this.stepTieButton, this.stepBackButton, this.stepHelp]),
@@ -1843,7 +1876,7 @@ export class RollPanel {
     this.glideRow.hidden = t.kind !== "melodic";
     const audio = t.kind === "audio";
     this.roll.noteFactory = audio ? (start) => this.newClip(start) : null;
-    this.clipRow.hidden = !audio;
+    this.clipRow.hidden = this.soundRow.hidden = !audio;
     // (What sets notes is not for clips.)
     for (const b of [this.sliceButton, this.quantizeButton, ...this.transposeButtons]) b.hidden = audio;
     for (const row of this.element.querySelectorAll<HTMLElement>(".roll-defaults, .step-input")) row.hidden = audio;
@@ -1856,6 +1889,17 @@ export class RollPanel {
             return clips.map((n) => trimClip(n, edge, by, this.project, n.clip ? this.materialSeconds(n.clip.material) : null));
           },
           split: (n, at) => splitClip(n, at, this.project),
+          plays: (n) => {
+            const w = warpOf(n, this.project);
+            const from = beatsToSec(n.start, this.project);
+            return { source: (beat) => sourceAt(w, beatsToSec(beat, this.project) - from), parts: stretches(w).map((s) => ({ beat: secToBeats(from + s.sec, this.project), rate: s.rate })) };
+          },
+          moveMark: (n, index, at, slide) => (slide ? slideMark : moveMark)(n, index, at, this.project),
+          removeMark: (n, index) => removeMark(n, index, this.project),
+          addMark: (n, at) => addMark(n, at, this.project),
+          head: (n) => headBeat(n, this.project),
+          setHead: (n, at) => withHead(n, at, this.project),
+          crossfade: t.crossfade === true,
           sec: (beat) => beatsToSec(beat, this.project),
           wave: (n) => {
             const r = n.clip ? this.recordingOf(n.clip.material) : null;
@@ -2101,9 +2145,79 @@ export class RollPanel {
   private setRate(rate: number): void {
     if (!this.roll.selectionSize) return;
     const to = Math.max(RATE_MIN, Math.min(RATE_MAX, rate));
-    this.roll.changeNotes((n) => Object.assign(n, withRate(n, to, this.project)));
+    this.roll.changeNotes((n) => Object.assign(n, to === 1 ? asRecorded(n, this.project) : withRate(n, to, this.project)));
     // (Set to what it was: the field still shows what was typed.)
     this.refreshClips();
+  }
+
+  /** The clips a command is for: the selected ones, or all of them. */
+  private clipsMeant(): Note[] {
+    const picked = this.roll.picked.filter((n) => n.clip);
+    return picked.length ? picked : this.roll.notes.filter((n) => n.clip);
+  }
+
+  private markHere(at: number): void {
+    const n = this.roll.markAt(at);
+    this.info.textContent = n ? "伸縮マーカーを打ちました。ドラッグすると、隣のマーカーまでが伸び縮みします。" : "そこにはマーカーを打てません(クリップの外か、すぐ近くにもうマーカーがあります)。クリップの打ちたい所を押して再生位置を置いてください。";
+  }
+
+  /** The sounds each clip plays, where its recording is there. */
+  private soundsOf(clips: readonly Note[]): { clip: Note; sounds: SoundHead[] }[] {
+    const fineness: Fineness = this.finenessSelect.value in FINENESS ? (this.finenessSelect.value as Fineness) : "usual";
+    return clips.flatMap((clip) => {
+      const r = this.recordingOf(clip.clip!.material);
+      const sounds = r ? soundHeads(r.channels, r.sampleRate, clip.clip!.offset, clipEnd(clip, this.project), fineness) : [];
+      return sounds.length ? [{ clip, sounds }] : [];
+    });
+  }
+
+  private static readonly NO_SOUNDS = "音の頭が見つかりませんでした。「見つけ方」を「細かく」にするか、再生位置を置いて「マーカーを打つ」で打ってください。";
+
+  /** 音の頭にマーカー. */
+  private markSounds(): void {
+    const found = this.soundsOf(this.clipsMeant());
+    const marked = found.map(({ clip, sounds }) => markPlaces(clip, sounds.map((s) => s.at), this.project));
+    const count = marked.reduce((s, n, i) => s + (n.clip!.marks?.length ?? 0) - (found[i].clip.clip!.marks?.length ?? 0), 0);
+    if (count) this.roll.putClips(marked);
+    this.info.textContent = count ? `${count} か所にマーカーを打ちました(音はまだ変わっていません)。ずれた所は Ctrl + ドラッグで直し、要らないものは Alt + クリック(長押し・右クリックのメニューでも)で消せます。` : found.length ? "見つけた音の頭には、もうマーカーがあります。" : RollPanel.NO_SOUNDS;
+  }
+
+  /** 音の頭で切る. */
+  private cutSounds(): void {
+    const found = this.soundsOf(this.clipsMeant());
+    const pairs = found.map(({ clip, sounds }) => ({ was: clip, now: cutAtSounds(clip, sounds, this.project) }));
+    if (pairs.length) this.roll.replaceClips(pairs);
+    const count = pairs.reduce((s, p) => s + p.now.length, 0);
+    this.info.textContent = pairs.length ? `${count} 個に切りました。動かすと、下の三角(拍に置く点 = 母音の頭)がグリッドに合います。` : RollPanel.NO_SOUNDS;
+  }
+
+  /** グリッドへ寄せる: markers onto their nearest lines; a clip without any by its place on the beat. */
+  private clipsToGrid(): void {
+    const grid = this.roll.grid;
+    if (!(grid > 0)) {
+      this.info.textContent = "「吸着」で、寄せる幅を選んでください。";
+      return;
+    }
+    // (In the order they are heard; two that were apart do not fall onto one line.)
+    const clips = this.clipsMeant().map((n) => ({ n, head: headBeat(n, this.project) })).sort((a, b) => a.head - b.head);
+    let was = -Infinity;
+    let line = -Infinity;
+    const now = clips.map(({ n, head }) => {
+      if (n.clip!.marks?.length) return marksToGrid(n, grid, this.project);
+      const at = Math.round(head / grid) * grid;
+      line = head - was < 1e-6 ? line : at <= line + 1e-6 ? line + grid : at;
+      was = head;
+      return { ...n, start: Math.max(0, n.start + line - head) };
+    });
+    this.roll.putClips(now);
+    this.info.textContent = now.length ? `${now.length} 個のクリップをグリッドへ寄せました。` : "クリップがありません。";
+  }
+
+  /** 母音の頭を拍に置く点に: each clip's first sound. */
+  private headsToSounds(): void {
+    const found = this.soundsOf(this.clipsMeant());
+    this.roll.putClips(found.map(({ clip, sounds }) => ({ ...clip, clip: { ...clip.clip!, head: sounds[0].at } })));
+    this.info.textContent = found.length ? "最初の音の母音の頭を、拍に置く点にしました。" : RollPanel.NO_SOUNDS;
   }
 
   /** The audio track's row as the selected clips are. */
@@ -2112,13 +2226,15 @@ export class RollPanel {
     this.cutButton.disabled = this.roll.notes.length === 0;
     this.stretchToggle.textContent = `端のドラッグ: ${this.roll.stretchMode ? "伸縮(速さ)" : "切り詰め"}`;
     this.stretchToggle.classList.toggle("on", this.roll.stretchMode);
+    this.crossfadeToggle.textContent = `重なり: ${this.track.crossfade ? "クロスフェード" : "両方鳴らす"}`;
+    this.crossfadeToggle.classList.toggle("on", this.track.crossfade === true);
     const picked = this.roll.picked.filter((n) => n.clip);
     this.rateInput.disabled = this.rateReset.disabled = this.keepPitchBox.disabled = !picked.length;
-    const rates = picked.map(clipRate);
+    const rates = picked.map((n) => clipRate(n, this.project));
     const one = rates.length > 0 && rates.every((r) => Math.abs(r - rates[0]) < 1e-4);
     if (document.activeElement !== this.rateInput || !picked.length) this.rateInput.value = one ? String(+(rates[0] * 100).toFixed(1)) : "";
     this.keepPitchBox.checked = !picked.some((n) => n.clip!.tape);
-    this.rateReset.disabled ||= rates.every((r) => r === 1);
+    this.rateReset.disabled ||= picked.every((n) => !n.clip!.marks && (n.clip!.rate ?? 1) === 1);
     const sec = picked.reduce((s, n) => s + clipSec(n, this.project), 0);
     this.clipSays.textContent = picked.length ? `${picked.length === 1 ? "選んだクリップ" : `選んだ ${picked.length} 個`}: ${sec.toFixed(2)} 秒` : "クリップを押すと選べます";
   }
@@ -3223,8 +3339,8 @@ export class RollPanel {
           className: "fine",
           textContent:
             COARSE
-              ? "録音を波形で並べるトラックです(セリフ合わせ・声ネタ・効果音)。「ファイルを置く」で再生位置に置くか、空いたところをタップで「置く素材」を置きます。クリップをタップで再生位置がそこへ移り、「再生位置で切る」で 2 つに。ドラッグで移動、両端のドラッグで切り詰め、「端のドラッグ: 伸縮」にすると同じ音のまま速さが変わります。複数選んで端を伸縮すると、並びごと伸び縮みします。"
-              : "録音を波形で並べるトラックです(セリフ合わせ・声ネタ・効果音)。「ファイルを置く」で再生位置に置くか、空いたところをクリックで「置く素材」を置きます。クリップをクリックで再生位置がそこへ移り、S で切る、ダブルクリックでそこから再生。ドラッグで移動、両端のドラッグで切り詰め、Alt + 端のドラッグで伸縮(同じ音のまま速さが変わる)。複数選んで端を伸縮すると、並びごと伸び縮みします。吸着(目盛り・隣のクリップ)を外すには、ドラッグ中に Shift か Ctrl。Ctrl + ホイールで拡大。",
+              ? "録音を波形で並べるトラックです(セリフ合わせ・声ネタ・効果音)。「ファイルを置く」で再生位置に置くか、空いたところをタップで「置く素材」を置きます。クリップをタップで再生位置がそこへ移り、「再生位置で切る」で 2 つに。ドラッグで移動、両端のドラッグで切り詰め、「端のドラッグ: 伸縮」にすると同じ音のまま速さが変わります。複数選んで端を伸縮すると、並びごと伸び縮みします。くっついた 2 つの境目のドラッグは両方が動きます。「音の頭にマーカー」で母音の頭に印が付き、印をドラッグすると隣の印までだけが伸び縮みします(長押しのメニューで消せます)。「音の頭で切る」は 1 音ずつに切り、動かすと母音が拍に合います。選んだクリップの上の角の丸はフェード、下の三角は拍に置く点です。"
+              : "録音を波形で並べるトラックです(セリフ合わせ・声ネタ・効果音)。「ファイルを置く」で再生位置に置くか、空いたところをクリックで「置く素材」を置きます。クリップをクリックで再生位置がそこへ移り、S で切る、ダブルクリックでそこから再生。ドラッグで移動、両端のドラッグで切り詰め、Alt + 端のドラッグで伸縮(同じ音のまま速さが変わる)。複数選んで端を伸縮すると、並びごと伸び縮みします。吸着(目盛り・隣のクリップ)を外すには、ドラッグ中に Shift か Ctrl。Ctrl + ホイールで拡大。くっついた 2 つの境目のドラッグは両方が動く(Alt で両方を伸縮)。W で伸縮マーカー、「音の頭にマーカー」で母音の頭に自動で。マーカーのドラッグで隣のマーカーまでだけが伸び縮み、Ctrl + ドラッグで音を変えずに位置だけ直す、Alt + クリックで消す。「音の頭で切る」は 1 音ずつに切り、動かすと母音が拍に合う。選んだクリップの上の角の丸はフェード、下の三角は拍に置く点。",
         }),
       );
       return;
@@ -3505,7 +3621,7 @@ export class RollPanel {
   }
 
   /** The menu at a page position (a right-click, a long press): what can be done with the selection, or here. */
-  private openMenu(clientX: number, clientY: number, note: Note | null, beat = 0): void {
+  private openMenu(clientX: number, clientY: number, note: Note | null, beat = 0, mark: number | null = null): void {
     this.closeMenu();
     const sel = this.roll.selectionSize;
     const item = (label: string, run: () => void, enabled = true) => {
@@ -3517,7 +3633,22 @@ export class RollPanel {
       return b;
     };
     const items: HTMLElement[] = [];
-    if (note?.clip) items.push(item("ここで切る", () => this.sliceHere(beat)), item("等速に戻す", () => this.setRate(1), this.roll.picked.some((n) => clipRate(n) !== 1)), el("hr"));
+    if (note?.clip) {
+      const { fadeIn, fadeOut, marks, head } = note.clip;
+      const put = (now: Note) => this.roll.putClips([now]);
+      if (mark !== null) items.push(item("このマーカーを消す", () => put(removeMark(note, mark, this.project))), el("hr"));
+      items.push(
+        item("ここで切る", () => this.sliceHere(beat)),
+        item("ここにマーカーを打つ", () => this.markHere(beat), mark === null),
+        item("ここを拍に置く点にする", () => put(withHead(note, beat, this.project))),
+        item("母音の頭を拍に置く点にする", () => this.headsToSounds()),
+        ...(head !== undefined ? [item("拍に置く点をクリップの頭に戻す", () => put(withHead(note, note.start, this.project)))] : []),
+        item("等速に戻す(マーカーも消す)", () => this.setRate(1), this.roll.picked.some((n) => n.clip?.marks || (n.clip?.rate ?? 1) !== 1)),
+        ...(marks ? [item("マーカーを全部消す", () => put(marks.reduce((n) => removeMark(n, 0, this.project), note)))] : []),
+        ...(fadeIn || fadeOut ? [item("クリップのフェードを消す", () => put({ ...note, clip: { ...note.clip!, fadeIn: undefined, fadeOut: undefined } }))] : []),
+        el("hr"),
+      );
+    }
     else if (note) items.push(el("p", { className: "menu-note fine", textContent: `スポイト: 次に置く音符を 長さ ${+note.length.toFixed(3)} 拍・強さ ${Math.round(note.velocity * 127)} にしました` }));
     items.push(
       item("コピー", () => this.roll.copy(), sel > 0),
@@ -3769,7 +3900,7 @@ export class RollPanel {
       .filter((t) => t.kind !== "melodic" || t.instrument !== null)
       .map((t) => {
         if (t.kind === "audio") {
-          const seq = clipsToSeq(t.notes, this.project);
+          const seq = clipsToSeq(t.notes, this.project, t.crossfade);
           return { id: t.id, instrument: "audio", notes: seq.notes, clips: seq.clips, fades: fadesOf(t), ...this.mixOf(t) };
         }
         // (音階セット: a cut per note name; no portamento.)

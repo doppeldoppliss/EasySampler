@@ -4348,13 +4348,13 @@ function songTracks(project: ReturnType<typeof rollPanel.snapshot>, only: string
     };
     if (t.kind === "audio") {
       // Clips: their recordings (as the page has them). A loop range starting inside a clip starts it part-way.
-      const seq = clipsToSeq(t.notes, project);
+      const seq = clipsToSeq(t.notes, project, t.crossfade);
       const clips = seq.clips.map(({ material, ...c }) => ({ ...c, channels: library.get(material)?.material.source.channels ?? longAudio.get(material)?.source.channels ?? null }));
       let notes = seq.notes;
       if (range) {
         notes = notes.map((n) => {
           if (!(n.start < range.startSec && n.end > range.startSec)) return n;
-          clips[n.note] = { ...clips[n.note], offsetSec: clips[n.note].offsetSec + (range.startSec - n.start) * (clips[n.note].rate ?? 1) };
+          clips[n.note] = { ...clips[n.note], fromSec: range.startSec - n.start };
           return { ...n, start: range.startSec };
         });
         notes = loopNotes(notes, range.startSec, range.lengthSec);

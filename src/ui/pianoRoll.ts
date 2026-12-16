@@ -21,11 +21,14 @@
 // An audio track's clips (design.md 96; `clips` set), after REAPER: one tall row of waveforms. A click on a clip puts
 // the position there (a double-click plays from there), both its edges drag — cutting it, or with Alt (or 伸縮 on)
 // stretching it —, S cuts it at the position; Shift or Ctrl during a drag = off the grid, and edges stick to each other.
+// The border of two that touch moves both. W puts a stretch marker at the position: dragged, it stretches what is
+// beside it (Ctrl = the marker alone, put right), Alt-click removes it. A selected clip shows its fades' handles in
+// its top corners and, at the bottom, the place that goes on the beat (拍に置く点).
 // Keys (when the roll has the focus): Delete, Ctrl+A / C / X / V / D, arrows
 // (Shift = an octave), Ctrl+Z / Y, Space = play / stop, Esc,
 // Ctrl+PageUp / PageDown = the track before / after.
 
-import { clampPitch, DEFAULT_VELOCITY, MIN_LENGTH, newId, shifted, snap, snapDown, songEnd, sortNotes, type BeatPoint, type Note } from "../daw/model";
+import { clampPitch, DEFAULT_VELOCITY, MIN_LENGTH, newId, overlaps, shifted, snap, snapDown, songEnd, sortNotes, type BeatPoint, type Note } from "../daw/model";
 import type { Edge } from "../daw/clips";
 import { cssVar } from "./dom";
 import type { Peaks } from "./peaks";
@@ -44,6 +47,12 @@ const STICK_PX = 8;
 const CLIP_ROW_MIN = 72;
 const CLIP_ROW_MAX = 240;
 const CLIP_LABEL_H = 16;
+/** Two clips' border is both's within this many pixels of it; further in, the edge of the one. */
+const BORDER_PX = COARSE ? 6 : 3;
+/** The place on the beat is taken hold of this near the clip's bottom. */
+const HEAD_H = COARSE ? 26 : 14;
+/** Speeds nearer to the recording's than this are not marked as stretched. */
+const SAME_RATE = 0.02;
 /** A finger held still this long opens the menu (as a right-click does). */
 const LONG_PRESS_MS = 550;
 /** The scroll bars' thickness, and the shortest a thumb gets. */
@@ -58,6 +67,10 @@ type Drag =
   | { kind: "box"; x0: number; y0: number; x1: number; y1: number; add: Set<number> }
   | { kind: "move"; anchor: Note; x: number; y: number; orig: Map<number, Note>; moved: boolean; lastPitch: number; ctrl: boolean }
   | { kind: "resize"; anchor: Note; orig: Map<number, Note>; ctrl: boolean; edge: Edge; stretch: boolean; x: number; moved: boolean }
+  | { kind: "border"; left: Note; right: Note; stretch: boolean; ctrl: boolean; x: number; moved: boolean }
+  | { kind: "mark"; clip: Note; index: number; slide: boolean; x: number; moved: boolean }
+  | { kind: "head"; clip: Note; x: number; moved: boolean }
+  | { kind: "fade"; clip: Note; side: Edge; x: number; moved: boolean }
   | { kind: "ruler"; x: number; moved: boolean }
   | { kind: "velocity"; x: number; value: number }
   | { kind: "point"; index: number; moved: boolean; x: number; y: number; added: boolean }
@@ -83,7 +96,20 @@ export interface ClipTools {
   sec(beat: number): number;
   /** A clip's recording as drawn, or null when it is not there. */
   wave(clip: Note): { peaks: Peaks; sampleRate: number } | null;
+  /** What of its recording (seconds) a clip plays at a beat, and its stretches: the beat each begins at and its speed. */
+  plays(clip: Note): { source: (beat: number) => number; parts: { beat: number; rate: number }[] };
+  moveMark(clip: Note, index: number, at: number, slide: boolean): Note;
+  removeMark(clip: Note, index: number): Note;
+  addMark(clip: Note, at: number): Note | null;
+  /** The beat of it that goes on the grid. */
+  head(clip: Note): number;
+  setHead(clip: Note, at: number): Note;
+  /** Clips that run into one another cross over. */
+  crossfade: boolean;
 }
+
+/** What is under the pointer on a clip besides its body and its edges. */
+type ClipHold = { kind: "mark"; note: Note; index: number } | { kind: "head"; note: Note } | { kind: "fade"; note: Note; side: Edge } | { kind: "border"; left: Note; right: Note };
 
 export interface Loop {
   start: number;
@@ -109,7 +135,7 @@ export class PianoRoll {
   /** Selection or history changed (for the buttons around the roll). */
   onStateChange: () => void = () => {};
   /** The menu asked for (a right-click, a long press) at a page position, on a note or on empty grid. */
-  onMenu: (clientX: number, clientY: number, note: Note | null, beat: number) => void = () => {};
+  onMenu: (clientX: number, clientY: number, note: Note | null, beat: number, mark: number | null) => void = () => {};
   /** The length or velocity for new notes changed (a note resized, or picked with the dropper). */
   onDefaultsChange: () => void = () => {};
   /** Ctrl+PageUp / PageDown: the track before / after. */
@@ -144,6 +170,8 @@ export class PianoRoll {
   stretchMode = false;
   /** S on an audio track: cut at the position. */
   onCutKey: () => void = () => {};
+  /** W on an audio track: a stretch marker at the position. */
+  onMarkKey: () => void = () => {};
   /** A label drawn in a note (an audio clip: its material's name). */
   noteLabel: ((note: Note) => string) | null = null;
 
@@ -490,6 +518,40 @@ export class PianoRoll {
     return targets.length;
   }
 
+  /** A stretch marker at a beat, on the clips there (the selected ones first). Returns how many got one. */
+  markAt(beat: number): number {
+    const tools = this.clips;
+    if (!tools) return 0;
+    const across = (n: Note) => n.start < beat && n.start + n.length > beat;
+    let targets = this.selection().filter(across);
+    if (!targets.length) targets = this.notesList.filter(across);
+    return this.putClips(targets.map((n) => tools.addMark(n, beat)).filter((n) => n !== null));
+  }
+
+  /** Clips as they are to be from now on (by their ids), as one step. Returns how many. */
+  putClips(clips: readonly Note[]): number {
+    if (clips.length) this.edit(() => this.take(clips));
+    return clips.length;
+  }
+
+  /** Clips each turned into the pieces given, all of them then selected. */
+  replaceClips(pairs: readonly { was: Note; now: readonly Note[] }[]): void {
+    this.edit(() => {
+      this.removeIds(new Set(pairs.map((p) => p.was.id)));
+      const now = pairs.flatMap((p) => p.now);
+      this.notesList.push(...now);
+      this.selected = new Set(now.map((n) => n.id));
+    });
+  }
+
+  private take(clips: readonly Note[]): void {
+    const put = new Map(clips.map((n) => [n.id, n]));
+    for (const n of this.notesList) {
+      const now = put.get(n.id);
+      if (now) Object.assign(n, { start: now.start, length: now.length, clip: now.clip });
+    }
+  }
+
   /** The playing / step position (beats), or null. */
   get position(): number | null {
     return this.playhead;
@@ -727,9 +789,72 @@ export class PianoRoll {
     return best;
   }
 
+  /** A marker, a fade's handle, the place on the beat or a border under the pointer (an audio track). */
+  private clipHoldAt(x: number, y: number, edgeReach = EDGE_MOUSE): ClipHold | null {
+    const tools = this.clips;
+    if (!tools || x < this.keysW || y < RULER_H || this.inLane(y)) return null;
+    const top = this.yOf(0) + 2;
+    const bottom = top + this.rowH - 5;
+    if (y > bottom + 2) return null;
+    for (let i = this.notesList.length - 1; i >= 0; i--) {
+      const n = this.notesList[i];
+      const x0 = this.xOf(n.start);
+      const x1 = this.xOf(n.start + n.length);
+      if (x < x0 - 1 || x > x1 + 2) continue;
+      const sel = this.selected.has(n.id);
+      const wide = x1 - x0 > edgeReach * 4;
+      if (sel && wide && y < top + CLIP_LABEL_H) {
+        const f = this.fadeX(n);
+        if (Math.abs(x - f.in) <= edgeReach) return { kind: "fade", note: n, side: "start" };
+        if (Math.abs(x - f.out) <= edgeReach) return { kind: "fade", note: n, side: "end" };
+      }
+      if ((sel || n.clip?.head !== undefined) && wide && y > bottom - HEAD_H && Math.abs(x - this.xOf(tools.head(n))) <= edgeReach) return { kind: "head", note: n };
+      // (The nearest marker — between two close ones there is room left to take hold of the clip itself.)
+      const places = [x0, ...(n.clip?.marks ?? []).map((m) => this.xOf(n.start + m.beat)), x1];
+      for (let k = 1; k < places.length - 1; k++) {
+        const reach = Math.min(edgeReach, (x < places[k] ? places[k] - places[k - 1] : places[k + 1] - places[k]) / 3);
+        if (Math.abs(x - places[k]) <= Math.max(1.5, reach)) return { kind: "mark", note: n, index: k - 1 };
+      }
+    }
+    for (const left of this.notesList) {
+      const at = left.start + left.length;
+      if (Math.abs(this.xOf(at) - x) > BORDER_PX) continue;
+      const right = this.notesList.find((n) => n !== left && Math.abs(n.start - at) < 1e-6);
+      if (right) return { kind: "border", left, right };
+    }
+    return null;
+  }
+
+  /** Where a clip's fades end (x). */
+  private fadeX(n: Note): { in: number; out: number } {
+    const tools = this.clips!;
+    const at = (sec: number) => {
+      // (Beats by their seconds: straight between the clip's ends is near enough for a handle.)
+      const a = tools.sec(n.start);
+      const b = tools.sec(n.start + n.length);
+      return this.xOf(n.start + (n.length * sec) / Math.max(1e-9, b - a));
+    };
+    const len = tools.sec(n.start + n.length) - tools.sec(n.start);
+    return { in: at(Math.min(len, n.clip?.fadeIn ?? 0)), out: at(Math.max(0, len - (n.clip?.fadeOut ?? 0))) };
+  }
+
   private noteAt(x: number, y: number, edgeReach = EDGE_MOUSE): { note: Note; edge: Edge | null } | null {
     if (x < this.keysW || y < RULER_H || this.inLane(y)) return null;
     const pitch = this.pitchAt(y);
+    if (this.clips) {
+      // (An edge lying under another clip: there to be taken hold of all the same.)
+      let best: { note: Note; edge: Edge } | null = null;
+      let near = edgeReach;
+      for (const n of this.notesList) {
+        const x0 = this.xOf(n.start);
+        const x1 = this.xOf(n.start + n.length);
+        if (x1 - x0 <= edgeReach * 2) continue;
+        const reach = Math.min(near, (x1 - x0) / 3);
+        if (x >= x0 && x - x0 <= reach) [best, near] = [{ note: n, edge: "start" }, x - x0];
+        else if (x <= x1 + 2 && x1 - x <= reach) [best, near] = [{ note: n, edge: "end" }, Math.abs(x1 - x)];
+      }
+      if (best) return best;
+    }
     for (let i = this.notesList.length - 1; i >= 0; i--) {
       const n = this.notesList[i];
       if (n.pitch !== pitch) continue;
@@ -737,9 +862,8 @@ export class PianoRoll {
       const x1 = this.xOf(n.start + n.length);
       if (x < x0 || x > x1 + 2) continue;
       if (x1 - x0 <= edgeReach * 2) return { note: n, edge: null };
-      // (A clip has both its edges; a short one's reach no further than a third of it, so it can still be moved.)
-      const reach = this.clips ? Math.min(edgeReach, (x1 - x0) / 3) : edgeReach;
-      return { note: n, edge: x >= x1 - reach ? "end" : this.clips && x <= x0 + reach ? "start" : null };
+      // (A clip's edges were looked for above; a short one's reach no further than a third of it, so it can still be moved.)
+      return { note: n, edge: !this.clips && x >= x1 - edgeReach ? "end" : null };
     }
     return null;
   }
@@ -847,7 +971,9 @@ export class PianoRoll {
 
   /** The menu at a point: on a note, the dropper first (its length and velocity for new notes), and the note joins the selection. */
   private menuAt(x: number, y: number, clientX: number, clientY: number): void {
-    const hit = y >= RULER_H && !this.inLane(y) ? this.noteAt(x, y) : null;
+    const hold = this.clipHoldAt(x, y, COARSE ? EDGE_TOUCH : EDGE_MOUSE);
+    const mark = hold?.kind === "mark" ? hold : null;
+    const hit = mark ? { note: mark.note } : y >= RULER_H && !this.inLane(y) ? this.noteAt(x, y) : null;
     if (hit) {
       this.lastLength = hit.note.length;
       this.defaultVelocity = hit.note.velocity;
@@ -856,7 +982,7 @@ export class PianoRoll {
       this.draw();
       this.onStateChange();
     }
-    this.onMenu(clientX, clientY, hit?.note ?? null, Math.max(0, this.beatAt(x)));
+    this.onMenu(clientX, clientY, hit?.note ?? null, Math.max(0, this.beatAt(x)), mark?.index ?? null);
   }
 
   private clearLongPress(): void {
@@ -951,11 +1077,31 @@ export class PianoRoll {
         this.longPress = 0;
         const d = this.drag;
         // Only a finger that stayed put: nothing moved, nothing scrolled.
-        if (!d || (d.kind !== "pending" && !(d.kind === "move" && !d.moved) && d.kind !== "resize")) return;
+        if (!d || (d.kind !== "pending" && !((d.kind === "move" || d.kind === "border" || d.kind === "mark" || d.kind === "head" || d.kind === "fade") && !d.moved) && d.kind !== "resize")) return;
         if (d.kind === "resize") this.restore(this.gestureStart);
         this.drag = null;
         this.menuAt(x, y, clientX, clientY);
       }, LONG_PRESS_MS);
+    }
+    const hold = e.shiftKey ? null : this.clipHoldAt(x, y, fine ? EDGE_MOUSE : EDGE_TOUCH);
+    if (hold) {
+      const ctrl = e.ctrlKey || e.metaKey;
+      if (hold.kind === "border") this.drag = { kind: "border", left: { ...hold.left }, right: { ...hold.right }, stretch: this.stretchMode !== e.altKey, ctrl, x, moved: false };
+      else {
+        if (!this.selected.has(hold.note.id)) this.selected = new Set([hold.note.id]);
+        if (hold.kind === "mark" && e.altKey) {
+          this.drag = null;
+          this.putClips([this.clips!.removeMark(hold.note, hold.index)]);
+          return;
+        }
+        const clip = { ...hold.note };
+        if (hold.kind === "mark") this.drag = { kind: "mark", clip, index: hold.index, slide: ctrl, x, moved: false };
+        else if (hold.kind === "head") this.drag = { kind: "head", clip, x, moved: false };
+        else this.drag = { kind: "fade", clip, side: hold.side, x, moved: false };
+      }
+      this.draw();
+      this.onStateChange();
+      return;
     }
     const hit = this.noteAt(x, y, fine ? EDGE_MOUSE : EDGE_TOUCH);
     if (hit) {
@@ -1003,11 +1149,12 @@ export class PianoRoll {
     const { x, y } = this.local(e);
     if (!d) {
       if (e.pointerType === "mouse") {
+        const hold = this.clipHoldAt(x, y);
         const hit = this.noteAt(x, y);
         const h = this.hBar();
         const v = this.vBar();
         const onBar = (x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1) || (x >= v.x0 && y >= v.y0 && y <= v.y1);
-        this.canvas.style.cursor = onBar ? "default" : y < RULER_H ? "pointer" : hit?.edge ? (this.clips && this.stretchMode !== e.altKey ? "col-resize" : "ew-resize") : hit ? "move" : "default";
+        this.canvas.style.cursor = onBar ? "default" : y < RULER_H ? "pointer" : hold ? (hold.kind === "border" ? "col-resize" : hold.kind === "mark" && e.altKey ? "not-allowed" : "ew-resize") : hit?.edge ? (this.clips && this.stretchMode !== e.altKey ? "col-resize" : "ew-resize") : hit ? "move" : "default";
       }
       return;
     }
@@ -1047,8 +1194,10 @@ export class PianoRoll {
         const anchorOrig = d.orig.get(d.anchor.id)!;
         const raw = anchorOrig.start + (x - d.x) / this.pxPerBeat;
         const free = PianoRoll.free(e, d.ctrl) || (!!this.clips && e.shiftKey);
-        let dBeat = (free ? raw : snap(raw, this.grid)) - anchorOrig.start;
-        if (this.clips && !free) {
+        // (A clip with a place of its own for the beat goes by that; what comes before it sticks out ahead.)
+        const ahead = this.clips ? this.clips.head(anchorOrig) - anchorOrig.start : 0;
+        let dBeat = (free ? raw : snap(raw + ahead, this.grid) - ahead) - anchorOrig.start;
+        if (this.clips && !free && ahead === 0) {
           // Against a neighbour: its edge rather than the grid.
           const moving = new Set(d.orig.keys());
           const left = this.stick(raw, moving);
@@ -1106,6 +1255,18 @@ export class PianoRoll {
         this.draw();
         return;
       }
+      case "border":
+      case "mark":
+      case "head":
+      case "fade": {
+        if (!d.moved && Math.abs(x - d.x) < TAP_PX) return;
+        d.moved = true;
+        this.clearLongPress();
+        this.dragHold(d, (x - d.x) / this.pxPerBeat, e);
+        this.draw();
+        this.onStateChange();
+        return;
+      }
       case "scrollH":
         this.scrollToH(x - d.grab);
         return;
@@ -1142,6 +1303,38 @@ export class PianoRoll {
         this.draw();
         return;
       }
+    }
+  }
+
+  /** A clip's marker, place on the beat, fade or border dragged by so many beats. */
+  private dragHold(d: Extract<Drag, { kind: "border" | "mark" | "head" | "fade" }>, by: number, e: PointerEvent): void {
+    const tools = this.clips;
+    if (!tools) return;
+    const free = e.shiftKey || (!(d.kind === "mark" ? d.slide : d.kind === "border" && d.ctrl) && (e.ctrlKey || e.metaKey));
+    const onGrid = (beat: number) => Math.max(0, free ? beat : snap(beat, this.grid));
+    if (d.kind === "border") {
+      const at = onGrid(d.right.start + by);
+      let [left] = tools.edge([d.left], d.left, "end", at, d.stretch);
+      // (Where the one can go no further, the other stays with it.)
+      const [right] = tools.edge([d.right], d.right, "start", left.start + left.length, d.stretch);
+      if (Math.abs(right.start - left.start - left.length) > 1e-6) [left] = tools.edge([d.left], d.left, "end", right.start, d.stretch);
+      this.take([left, right]);
+    } else if (d.kind === "mark") {
+      const at = d.clip.start + (d.clip.clip?.marks?.[d.index]?.beat ?? 0) + by;
+      // (Put right by hand and ear: a marker moved alone is not for the grid.)
+      this.take([tools.moveMark(d.clip, d.index, d.slide ? at : onGrid(at), d.slide)]);
+    } else if (d.kind === "head") this.take([tools.setHead(d.clip, Math.max(d.clip.start, tools.head(d.clip) + by))]);
+    else {
+      const a = tools.sec(d.clip.start);
+      const b = tools.sec(d.clip.start + d.clip.length);
+      const { fadeIn = 0, fadeOut = 0, ...clip } = d.clip.clip!;
+      const moved = (by * (b - a)) / d.clip.length;
+      const put = (v: number, other: number) => {
+        const sec = Math.max(0, Math.min(b - a - other, v));
+        return sec < 0.004 ? 0 : sec;
+      };
+      const f = d.side === "start" ? { fadeIn: put(fadeIn + moved, fadeOut), fadeOut } : { fadeIn, fadeOut: put(fadeOut - moved, fadeIn) };
+      this.take([{ ...d.clip, clip: { ...clip, ...(f.fadeIn ? { fadeIn: f.fadeIn } : {}), ...(f.fadeOut ? { fadeOut: f.fadeOut } : {}) } }]);
     }
   }
 
@@ -1182,6 +1375,13 @@ export class PianoRoll {
       case "scrollV":
         this.draw();
         this.onStateChange();
+        return;
+      case "border":
+      case "mark":
+      case "head":
+      case "fade":
+        if (d.moved) this.finishGesture();
+        else this.onCursor(Math.max(0, this.beatAt(x)));
         return;
       case "move":
       case "resize":
@@ -1289,6 +1489,7 @@ export class PianoRoll {
     else if (k === "arrowup" || k === "arrowdown") this.transposeSelected((k === "arrowup" ? 1 : -1) * (e.shiftKey ? 12 : 1));
     else if (k === "arrowleft" || k === "arrowright") this.nudgeSelected((k === "arrowright" ? 1 : -1) * (this.grid || 0.25));
     else if (!mod && k === "s" && this.clips) this.onCutKey();
+    else if (!mod && k === "w" && this.clips) this.onMarkKey();
     else if (mod && (k === "pageup" || k === "pagedown")) this.onTrackStep(k === "pageup" ? -1 : 1);
     else handled = false;
     if (handled) {
@@ -1318,11 +1519,10 @@ export class PianoRoll {
     g.globalAlpha = 1;
     g.fillRect(left, top, right - left, CLIP_LABEL_H);
     const wave = tools.wave(n);
+    const plays = tools.plays(n);
     const middle = top + CLIP_LABEL_H + (h - CLIP_LABEL_H) / 2;
     if (wave && n.clip) {
-      const rate = n.clip.rate ?? 1;
-      const start = tools.sec(n.start);
-      const sampleAt = (x: number) => (n.clip!.offset + (tools.sec(this.beatAt(x)) - start) * rate) * wave.sampleRate;
+      const sampleAt = (x: number) => plays.source(this.beatAt(x)) * wave.sampleRate;
       const tall = (((h - CLIP_LABEL_H) / 2 - 2) * Math.min(1, n.velocity)) / Math.max(1e-4, wave.peaks.top);
       let a = sampleAt(Math.floor(left));
       for (let x = Math.floor(left); x < right; x++) {
@@ -1336,11 +1536,53 @@ export class PianoRoll {
       g.fillRect(left, middle, right - left, 1);
       g.globalAlpha = 1;
     }
-    const rate = n.clip?.rate ?? 1;
-    const speed = rate === 1 ? "" : `×${rate.toFixed(2)} `;
+    const marked = plays.parts.length > 1;
+    const speed = marked || plays.parts[0].rate === 1 ? "" : `×${plays.parts[0].rate.toFixed(2)} `;
+    if (marked) {
+      // Between its markers: how much each stretch is run faster (red) or slower (blue).
+      g.font = "10px system-ui, sans-serif";
+      plays.parts.forEach((p, i) => {
+        const a = Math.max(left, this.xOf(p.beat));
+        const b = Math.min(right, i + 1 < plays.parts.length ? this.xOf(plays.parts[i + 1].beat) : x1);
+        if (b <= a || Math.abs(p.rate - 1) < SAME_RATE) return;
+        g.fillStyle = cssVar(p.rate > 1 ? "--pitch-edited" : "--band-head");
+        g.globalAlpha = Math.min(0.4, 0.1 + 0.2 * Math.abs(Math.log2(p.rate)));
+        g.fillRect(a, top + CLIP_LABEL_H, b - a, h - CLIP_LABEL_H);
+        g.globalAlpha = 1;
+        g.fillRect(a, top + CLIP_LABEL_H, b - a, 3);
+        if (b - a < 34) return;
+        g.fillStyle = cssVar("--text");
+        g.fillText(`×${p.rate.toFixed(2)}`, a + 5, top + CLIP_LABEL_H + 11);
+      });
+      for (const p of plays.parts.slice(1)) {
+        const x = Math.round(this.xOf(p.beat));
+        g.fillStyle = cssVar("--text");
+        g.fillRect(x, top + CLIP_LABEL_H, 1, h - CLIP_LABEL_H);
+        g.beginPath();
+        g.moveTo(x - 5, top + CLIP_LABEL_H);
+        g.lineTo(x + 6, top + CLIP_LABEL_H);
+        g.lineTo(x + 0.5, top + CLIP_LABEL_H + 8);
+        g.fill();
+      }
+    }
+    this.drawFades(g, n, x0, x1, top, h, sel);
+    const head = this.xOf(tools.head(n));
+    if (sel || head > x0 + 0.5) {
+      // 拍に置く点: what of the clip goes on the grid.
+      g.fillStyle = cssVar("--text");
+      g.globalAlpha = head > x0 + 0.5 ? 1 : 0.45;
+      if (head > x0 + 0.5) for (let yy = top + CLIP_LABEL_H; yy < top + h; yy += 5) g.fillRect(Math.round(head), yy, 1, 2);
+      g.beginPath();
+      g.moveTo(head - 6, top + h);
+      g.lineTo(head + 7, top + h);
+      g.lineTo(head + 0.5, top + h - 9);
+      g.fill();
+      g.globalAlpha = 1;
+    }
     g.fillStyle = cssVar("--accent-text");
     g.font = "11px system-ui, sans-serif";
-    if (right - left > 20) g.fillText(speed + (this.noteLabel?.(n) ?? ""), left + 4, top + CLIP_LABEL_H / 2 + 0.5);
+    // (A selected one's fade handle stands in its corner.)
+    if (right - left > 20) g.fillText(speed + (this.noteLabel?.(n) ?? ""), left + (sel ? 13 : 4), top + CLIP_LABEL_H / 2 + 0.5);
     g.restore();
     // Its edges, so that pieces cut from one another show as pieces.
     g.fillStyle = sel ? cssVar("--text") : color;
@@ -1351,6 +1593,60 @@ export class PianoRoll {
       g.lineWidth = 1;
       g.strokeRect(left + 0.5, top + 0.5, Math.max(2, right - left - 1), h - 1);
     }
+  }
+
+  /** A clip's own fades as lines, and (selected) the handles that set them. */
+  private drawFades(g: CanvasRenderingContext2D, n: Note, x0: number, x1: number, top: number, h: number, sel: boolean): void {
+    const f = this.fadeX(n);
+    g.strokeStyle = cssVar("--text");
+    g.lineWidth = 1.5;
+    g.beginPath();
+    if (f.in > x0 + 0.5) {
+      g.moveTo(x0, top + h);
+      g.lineTo(f.in, top + CLIP_LABEL_H);
+    }
+    if (f.out < x1 - 0.5) {
+      g.moveTo(f.out, top + CLIP_LABEL_H);
+      g.lineTo(x1, top + h);
+    }
+    g.stroke();
+    if (!sel || x1 - x0 <= EDGE_MOUSE * 4) return;
+    g.fillStyle = cssVar("--accent-text");
+    for (const x of [Math.max(x0 + 5, f.in), Math.min(x1 - 5, f.out)]) {
+      g.beginPath();
+      g.arc(x, top + CLIP_LABEL_H / 2, 3.5, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+
+  /** Where clips run into one another: the crossover. */
+  private drawCrossfades(g: CanvasRenderingContext2D, cw: number): void {
+    if (!this.clips?.crossfade) return;
+    const top = this.yOf(0) + 2 + CLIP_LABEL_H;
+    const h = this.rowH - 5 - CLIP_LABEL_H;
+    g.save();
+    g.beginPath();
+    g.rect(this.keysW, top, cw - this.keysW, h);
+    g.clip();
+    g.strokeStyle = cssVar("--text");
+    g.lineWidth = 1.5;
+    for (const o of overlaps(this.notesList.map((n) => ({ start: n.start, end: n.start + n.length })))) {
+      const a = this.xOf(o.from);
+      const b = this.xOf(o.to);
+      if (b < this.keysW || a > cw) continue;
+      g.beginPath();
+      for (let k = 0; k <= 12; k++) {
+        const t = k / 12;
+        g.lineTo(a + (b - a) * t, top + h * (1 - Math.sin((t * Math.PI) / 2)));
+      }
+      for (let k = 0; k <= 12; k++) {
+        const t = k / 12;
+        if (k) g.lineTo(a + (b - a) * t, top + h * (1 - Math.cos((t * Math.PI) / 2)));
+        else g.moveTo(a, top);
+      }
+      g.stroke();
+    }
+    g.restore();
   }
 
   draw(): void {
@@ -1409,7 +1705,10 @@ export class PianoRoll {
     // Vertical lines: the grid, the beats, the bars.
     const view0 = this.scrollBeat;
     const view1 = this.beatAt(cw);
-    const step = this.grid > 0 && this.grid * this.pxPerBeat >= 6 ? this.grid : this.pxPerBeat >= 6 ? 1 : this.beatsPerBar;
+    // (A grid too fine to be seen at this size: every second, fourth… of its lines.)
+    let step = this.grid > 0 ? this.grid : 1;
+    while (step < 1 && step * this.pxPerBeat < 6) step = Math.abs(0.5 / step - Math.round(0.5 / step)) < 1e-6 ? step * 2 : 1;
+    if (step * this.pxPerBeat < 6) step = this.beatsPerBar;
     for (let b = snapDown(view0, step); b <= view1; b += step) {
       const x = Math.round(this.xOf(b));
       const bar = Math.abs(b / this.beatsPerBar - Math.round(b / this.beatsPerBar)) < 1e-6;
@@ -1464,6 +1763,8 @@ export class PianoRoll {
         g.fillText(NAMES[n.pitch % 12] + (Math.floor(n.pitch / 12) - 1), Math.max(this.keysW, x0) + 3, y + this.rowH / 2);
       }
     }
+
+    this.drawCrossfades(g, cw);
 
     // The scroll bars, over the grid's right and bottom edges.
     {

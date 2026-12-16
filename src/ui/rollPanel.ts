@@ -7,6 +7,7 @@
 
 import type { EngineClient } from "../audio/engineClient";
 import { keep, kept } from "../audio/store";
+import { aimLines, aimTrack } from "../daw/aims";
 import { addMark, asRecorded, clipEnd, clipRate, clipSec, cutAtSounds, headBeat, markPlaces, marksToGrid, moveMark, removeMark, slideMark, splitClip, stretchClips, trimClip, withHead, withRate } from "../daw/clips";
 import { FINENESS, soundHeads, type Fineness, type SoundHead } from "../analysis/soundHeads";
 import { sourceAt, stretches } from "../song/warp";
@@ -97,7 +98,7 @@ import { autoNames, FAR_ABOVE, FAR_BELOW, rangeFromRoot, ROLE_NAMES, spreadPans,
 import { DYNAMICS_DB, EMPHASIS_DB, kickDuck, madeByAuto, medianLength, octaveFit, roomFor } from "../daw/autoMix";
 import { drumGuess, drumKeysText, songScale, type DrumGuess } from "../daw/drumGuess";
 import { KICK_KEYS } from "../song/player";
-import { PianoRoll } from "./pianoRoll";
+import { AIM_COLORS, PianoRoll } from "./pianoRoll";
 import { pitchLabel } from "../analysis/pitch";
 import { chopAssign, chopKey, chopPlays, chopShift, nameOf } from "../song/chop";
 import type { ChopSpec } from "../engine/messages";
@@ -174,6 +175,8 @@ const NOTE_LENGTHS: [number, string][] = [
   [4, "4 拍(全音符)"],
 ];
 const ONION_KEY = "easysampler.roll.onion";
+const AIMS_KEY = "easysampler.roll.aims";
+const AIM_DRUMS_KEY = "easysampler.roll.aimDrums";
 const STRETCH_KEY = "easysampler.roll.stretch";
 const METRONOME_KEY = "easysampler.roll.metronome";
 /** The metronome's lane id (a lane starting with "__" is not muted by a solo). */
@@ -442,6 +445,18 @@ export class RollPanel {
     this.scheduleSave();
     this.commit();
   }, "クリップどうしが重なった所の鳴り方。クロスフェード: 前が消えながら次が入る(セリフの継ぎ目が目立たない)/ 両方鳴らす: 重ねた音をそのまま足す");
+  // 狙う線 (design.md 98). (Whether they show: how one likes to look at it. Whose notes they are: the track's.)
+  private readonly aimRow = el("div", { className: "row roll-tools clip-tools", hidden: true });
+  private aimsOn = remembered(AIMS_KEY) !== "off";
+  private aimDrums = remembered(AIM_DRUMS_KEY) !== "off";
+  private readonly aimToggle = button("", "small toggle", () => {
+    this.aimsOn = !this.aimsOn;
+    remember(AIMS_KEY, this.aimsOn ? "on" : "off");
+    this.refreshAims();
+  }, "メロディの音符の頭と、キック・スネアの位置を、波形の上に線で出します(強い音ほど濃い)。マーカーやクリップは、グリッドより先にこの線に吸い付きます(ドラッグ中に Shift か Ctrl で外れます)。下の数字は、マーカーと「拍に置く点」が、いちばん近い線からどれだけ前・後かです。良し悪しではありません");
+  private readonly aimSelect = el("select", { ariaLabel: "狙う線にするトラック", title: "どのトラックの音符の頭を線にするか。「自動」は、ミックスの画面の役割が「メロディ」のトラックです" });
+  private readonly aimDrumBox = el("input", { type: "checkbox", ariaLabel: "キック・スネアも線にする" });
+  private readonly aimSays = el("span", { className: "fine" });
   /** Where the next long recording chosen goes: a track and a beat, or (null) a track of its own from the song's start. */
   private longTo: { track: string; beat: number } | null = null;
   /** A material's recording as the page has it, for its outline. */
@@ -839,6 +854,29 @@ export class RollPanel {
       button("グリッドへ寄せる", "small", () => this.clipsToGrid(), "選んだクリップ(選んでいなければ全部)の伸縮マーカーを、それぞれいちばん近いグリッド(「吸着」の幅)へ動かします。マーカーの無いクリップは、拍に置く点(無ければ頭)がグリッドに来るように動かします"),
       this.crossfadeToggle,
     );
+    const swatch = (kind: keyof typeof AIM_COLORS) => {
+      const s = el("span", { className: "aim-swatch" });
+      s.style.background = `var(${AIM_COLORS[kind]})`;
+      return s;
+    };
+    this.aimRow.append(
+      this.aimToggle,
+      el("label", { className: "inline" }, [swatch("melody"), "音符 ", this.aimSelect]),
+      el("label", { className: "inline" }, [this.aimDrumBox, swatch("kick"), "キック", swatch("snare"), "スネア"]),
+      this.aimSays,
+    );
+    this.aimSelect.addEventListener("change", () => {
+      if (this.aimSelect.value === "auto") delete this.track.aim;
+      else this.track.aim = this.aimSelect.value;
+      this.refreshAims();
+      this.scheduleSave();
+      this.commit();
+    });
+    this.aimDrumBox.addEventListener("change", () => {
+      this.aimDrums = this.aimDrumBox.checked;
+      remember(AIM_DRUMS_KEY, this.aimDrums ? "on" : "off");
+      this.refreshAims();
+    });
     this.roll.onDefaultsChange = () => {
       this.track.noteLength = this.roll.lastLength;
       this.track.noteVelocity = this.roll.defaultVelocity;
@@ -1073,6 +1111,7 @@ export class RollPanel {
       el("div", { className: "row roll-tools" }, [this.undoButton, this.redoButton, this.selectAllButton, this.copyButton, this.pasteButton, this.deleteButton, this.duplicateButton, ...this.nudgeButtons, ...this.transposeButtons, this.quantizeButton, this.sliceButton]),
       this.clipRow,
       this.soundRow,
+      this.aimRow,
       el("div", { className: "row roll-tools" }, [this.laneSelect, this.onionToggle, this.selectToggle, button("−", "small", () => this.roll.zoom(1 / 1.5), "縮小"), button("+", "small", () => this.roll.zoom(1.5), "拡大")]),
       el("div", { className: "row roll-tools arrange-row" }, [this.arrangeLabel, this.insertButton, this.removeRangeButton, this.duplicateRangeButton]),
       el("div", { className: "row step-input" }, [this.stepToggle, this.stepRestButton, this.stepTieButton, this.stepBackButton, this.stepHelp]),
@@ -1876,7 +1915,7 @@ export class RollPanel {
     this.glideRow.hidden = t.kind !== "melodic";
     const audio = t.kind === "audio";
     this.roll.noteFactory = audio ? (start) => this.newClip(start) : null;
-    this.clipRow.hidden = this.soundRow.hidden = !audio;
+    this.clipRow.hidden = this.soundRow.hidden = this.aimRow.hidden = !audio;
     // (What sets notes is not for clips.)
     for (const b of [this.sliceButton, this.quantizeButton, ...this.transposeButtons]) b.hidden = audio;
     for (const row of this.element.querySelectorAll<HTMLElement>(".roll-defaults, .step-input")) row.hidden = audio;
@@ -1921,6 +1960,7 @@ export class RollPanel {
     this.roll.defaultVelocity = t.noteVelocity;
     this.showDefaults();
     this.refreshGhosts();
+    this.refreshAims();
     if (t.kind === "drum") {
       // The roll works in rows; the song keeps GM keys (changed() maps them back).
       this.rowKeys = drumRows(this.project.kit, t.notes);
@@ -2469,6 +2509,7 @@ export class RollPanel {
       this.scheduleSave();
       this.commit();
       // (Another track's worked-out role may change with it: a lead set by hand.)
+      this.refreshAims();
       this.renderMix();
     });
     return select;
@@ -3339,8 +3380,8 @@ export class RollPanel {
           className: "fine",
           textContent:
             COARSE
-              ? "録音を波形で並べるトラックです(セリフ合わせ・声ネタ・効果音)。「ファイルを置く」で再生位置に置くか、空いたところをタップで「置く素材」を置きます。クリップをタップで再生位置がそこへ移り、「再生位置で切る」で 2 つに。ドラッグで移動、両端のドラッグで切り詰め、「端のドラッグ: 伸縮」にすると同じ音のまま速さが変わります。複数選んで端を伸縮すると、並びごと伸び縮みします。くっついた 2 つの境目のドラッグは両方が動きます。「音の頭にマーカー」で母音の頭に印が付き、印をドラッグすると隣の印までだけが伸び縮みします(長押しのメニューで消せます)。「音の頭で切る」は 1 音ずつに切り、動かすと母音が拍に合います。選んだクリップの上の角の丸はフェード、下の三角は拍に置く点です。"
-              : "録音を波形で並べるトラックです(セリフ合わせ・声ネタ・効果音)。「ファイルを置く」で再生位置に置くか、空いたところをクリックで「置く素材」を置きます。クリップをクリックで再生位置がそこへ移り、S で切る、ダブルクリックでそこから再生。ドラッグで移動、両端のドラッグで切り詰め、Alt + 端のドラッグで伸縮(同じ音のまま速さが変わる)。複数選んで端を伸縮すると、並びごと伸び縮みします。吸着(目盛り・隣のクリップ)を外すには、ドラッグ中に Shift か Ctrl。Ctrl + ホイールで拡大。くっついた 2 つの境目のドラッグは両方が動く(Alt で両方を伸縮)。W で伸縮マーカー、「音の頭にマーカー」で母音の頭に自動で。マーカーのドラッグで隣のマーカーまでだけが伸び縮み、Ctrl + ドラッグで音を変えずに位置だけ直す、Alt + クリックで消す。「音の頭で切る」は 1 音ずつに切り、動かすと母音が拍に合う。選んだクリップの上の角の丸はフェード、下の三角は拍に置く点。",
+              ? "録音を波形で並べるトラックです(セリフ合わせ・声ネタ・効果音)。「ファイルを置く」で再生位置に置くか、空いたところをタップで「置く素材」を置きます。クリップをタップで再生位置がそこへ移り、「再生位置で切る」で 2 つに。ドラッグで移動、両端のドラッグで切り詰め、「端のドラッグ: 伸縮」にすると同じ音のまま速さが変わります。複数選んで端を伸縮すると、並びごと伸び縮みします。「狙う線」(緑: メロディの音符、黄: キック、桃: スネア)には、グリッドより先に吸い付きます。下の数字は、マーカーと拍に置く点がいちばん近い線からどれだけ前・後かです(良し悪しではありません)。くっついた 2 つの境目のドラッグは両方が動きます。「音の頭にマーカー」で母音の頭に印が付き、印をドラッグすると隣の印までだけが伸び縮みします(長押しのメニューで消せます)。「音の頭で切る」は 1 音ずつに切り、動かすと母音が拍に合います。選んだクリップの上の角の丸はフェード、下の三角は拍に置く点です。"
+              : "録音を波形で並べるトラックです(セリフ合わせ・声ネタ・効果音)。「ファイルを置く」で再生位置に置くか、空いたところをクリックで「置く素材」を置きます。クリップをクリックで再生位置がそこへ移り、S で切る、ダブルクリックでそこから再生。ドラッグで移動、両端のドラッグで切り詰め、Alt + 端のドラッグで伸縮(同じ音のまま速さが変わる)。複数選んで端を伸縮すると、並びごと伸び縮みします。吸着(目盛り・隣のクリップ)を外すには、ドラッグ中に Shift か Ctrl。Ctrl + ホイールで拡大。「狙う線」(緑: メロディの音符、黄: キック、桃: スネア)には、グリッドより先に吸い付く。下の数字は、マーカーと拍に置く点がいちばん近い線からどれだけ前・後か(良し悪しではない)。くっついた 2 つの境目のドラッグは両方が動く(Alt で両方を伸縮)。W で伸縮マーカー、「音の頭にマーカー」で母音の頭に自動で。マーカーのドラッグで隣のマーカーまでだけが伸び縮み、Ctrl + ドラッグで音を変えずに位置だけ直す、Alt + クリックで消す。「音の頭で切る」は 1 音ずつに切り、動かすと母音が拍に合う。選んだクリップの上の角の丸はフェード、下の三角は拍に置く点。",
         }),
       );
       return;
@@ -3604,6 +3645,28 @@ export class RollPanel {
   private refreshGhosts(): void {
     const t = this.track;
     this.roll.setGhosts(this.onion && t.kind === "melodic" ? this.project.tracks.filter((o) => o !== t && o.kind === "melodic").flatMap((o) => o.notes) : []);
+  }
+
+  /** 狙う線 of the audio track shown: the other tracks' notes as they are now. */
+  private refreshAims(): void {
+    const t = this.track;
+    if (t.kind !== "audio") return this.roll.setAims(null);
+    const { tracks } = this.project;
+    const lead = aimTrack(tracks, undefined);
+    const own = tracks.filter((o) => o.kind === "melodic");
+    this.aimSelect.replaceChildren(
+      el("option", { value: "auto", textContent: lead ? `自動(${lead.name})` : "自動(メロディがありません)" }),
+      ...own.map((o) => el("option", { value: o.id, textContent: o.name })),
+      el("option", { value: "", textContent: "なし" }),
+    );
+    this.aimSelect.value = t.aim === "" ? "" : own.some((o) => o.id === t.aim) ? t.aim! : "auto";
+    this.aimDrumBox.checked = this.aimDrums;
+    this.aimSelect.disabled = this.aimDrumBox.disabled = !this.aimsOn;
+    this.aimToggle.textContent = `狙う線: ${this.aimsOn ? "オン" : "オフ"}`;
+    this.aimToggle.classList.toggle("on", this.aimsOn);
+    const lines = aimLines(tracks, t.aim, this.aimDrums);
+    this.aimSays.textContent = this.aimsOn && !lines.length ? "線にする音符がないので、数字は拍からのずれです" : "";
+    this.roll.setAims(this.aimsOn ? lines : null);
   }
 
   private slice(): void {

@@ -979,6 +979,15 @@ body.keys-pinned {
   }
 }
 
+/* 狙う線's colours, beside their names. */
+.aim-swatch {
+  display: inline-block;
+  width: 4px;
+  height: 1em;
+  margin: 0 4px 0 6px;
+  vertical-align: -0.15em;
+}
+
 .roll-tools {
   gap: 6px;
 }

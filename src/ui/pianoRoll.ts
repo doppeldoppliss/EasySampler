@@ -23,12 +23,15 @@
 // stretching it —, S cuts it at the position; Shift or Ctrl during a drag = off the grid, and edges stick to each other.
 // The border of two that touch moves both. W puts a stretch marker at the position: dragged, it stretches what is
 // beside it (Ctrl = the marker alone, put right), Alt-click removes it. A selected clip shows its fades' handles in
-// its top corners and, at the bottom, the place that goes on the beat (拍に置く点).
+// its top corners and, at the bottom, the place that goes on the beat (拍に置く点). 狙う線 (design.md 98, `setAims`): the
+// melody's notes and the drums as lines across the clips, stuck to before the grid; under the clips, how far off them
+// the markers and places on the beat are.
 // Keys (when the roll has the focus): Delete, Ctrl+A / C / X / V / D, arrows
 // (Shift = an octave), Ctrl+Z / Y, Space = play / stop, Esc,
 // Ctrl+PageUp / PageDown = the track before / after.
 
 import { clampPitch, DEFAULT_VELOCITY, MIN_LENGTH, newId, overlaps, shifted, snap, snapDown, songEnd, sortNotes, type BeatPoint, type Note } from "../daw/model";
+import { aimedAt, nearestAim, offText, type AimKind, type AimLine } from "../daw/aims";
 import type { Edge } from "../daw/clips";
 import { cssVar } from "./dom";
 import type { Peaks } from "./peaks";
@@ -53,6 +56,12 @@ const BORDER_PX = COARSE ? 6 : 3;
 const HEAD_H = COARSE ? 26 : 14;
 /** Speeds nearer to the recording's than this are not marked as stretched. */
 const SAME_RATE = 0.02;
+/** 狙う線: each kind's colour, and the dashes that let one show over another on the same beat. */
+export const AIM_COLORS: Record<AimKind, string> = { melody: "--band-sustain", kick: "--key-root", snare: "--band-tail", beat: "--muted" };
+const AIM_DASH: Record<AimKind, number[]> = { melody: [], kick: [10, 8], snare: [3, 6], beat: [] };
+/** How far off: a line of words under the clips this tall, and how many there is room kept for. */
+const OFF_H = 15;
+const OFF_ROWS = 2;
 /** A finger held still this long opens the menu (as a right-click does). */
 const LONG_PRESS_MS = 550;
 /** The scroll bars' thickness, and the shortest a thumb gets. */
@@ -157,6 +166,8 @@ export class PianoRoll {
   keyToPitch: ((key: number) => number | null) | null = null;
   /** Other tracks' notes, drawn faintly behind (オニオンスキン), or none. */
   private ghosts: readonly { start: number; length: number; pitch: number }[] = [];
+  /** 狙う線, in order (null: not shown; none: the beats are what is measured against). */
+  private aims: readonly AimLine[] | null = null;
   /** A right-click that cancelled a drag: no menu for it. */
   private menuSuppressed = false;
   private longPress = 0;
@@ -294,7 +305,7 @@ export class PianoRoll {
   }
 
   private get rowH(): number {
-    if (this.clips) return Math.max(CLIP_ROW_MIN, Math.min(CLIP_ROW_MAX, this.canvas.clientHeight - RULER_H - this.laneH - SCROLLBAR - 4));
+    if (this.clips) return Math.max(CLIP_ROW_MIN, Math.min(CLIP_ROW_MAX, this.canvas.clientHeight - RULER_H - this.laneH - SCROLLBAR - 4 - (this.aims ? OFF_ROWS * OFF_H + 2 : 0)));
     return this.rowNames ? (COARSE ? 34 : 26) : ROW_H;
   }
 
@@ -447,6 +458,12 @@ export class PianoRoll {
   /** Other tracks' notes to show faintly behind this one's (オニオンスキン); empty for none. */
   setGhosts(notes: readonly { start: number; length: number; pitch: number }[]): void {
     this.ghosts = notes;
+    this.draw();
+  }
+
+  /** An audio track's 狙う線 (null: off). */
+  setAims(lines: readonly AimLine[] | null): void {
+    this.aims = lines;
     this.draw();
   }
 
@@ -787,6 +804,20 @@ export class PianoRoll {
       }
     }
     return best;
+  }
+
+  /** The 狙う線 a beat is near enough to stick to. (A grid finer than that: its own lines beside it can still be had.) */
+  private stickAim(beat: number): number | null {
+    if (!this.clips || !this.aims?.length) return null;
+    const cell = this.grid * this.pxPerBeat;
+    const reach = (cell > 0 ? Math.min(STICK_PX, Math.max(2, cell * 0.6)) : STICK_PX) / this.pxPerBeat;
+    const at = nearestAim(this.aims, beat).beat;
+    return Math.abs(at - beat) < reach ? at : null;
+  }
+
+  /** Of two places to stick to, the nearer. */
+  private static nearer(beat: number, a: number | null, b: number | null): number | null {
+    return a === null ? b : b === null || Math.abs(a - beat) <= Math.abs(b - beat) ? a : b;
   }
 
   /** A marker, a fade's handle, the place on the beat or a border under the pointer (an audio track). */
@@ -1196,11 +1227,12 @@ export class PianoRoll {
         const free = PianoRoll.free(e, d.ctrl) || (!!this.clips && e.shiftKey);
         // (A clip with a place of its own for the beat goes by that; what comes before it sticks out ahead.)
         const ahead = this.clips ? this.clips.head(anchorOrig) - anchorOrig.start : 0;
-        let dBeat = (free ? raw : snap(raw + ahead, this.grid) - ahead) - anchorOrig.start;
+        const aim = free ? null : this.stickAim(raw + ahead);
+        let dBeat = (free ? raw : (aim ?? snap(raw + ahead, this.grid)) - ahead) - anchorOrig.start;
         if (this.clips && !free && ahead === 0) {
           // Against a neighbour: its edge rather than the grid.
           const moving = new Set(d.orig.keys());
-          const left = this.stick(raw, moving);
+          const left = PianoRoll.nearer(raw, aim, this.stick(raw, moving));
           const right = this.stick(raw + anchorOrig.length, moving);
           if (left !== null) dBeat = left - anchorOrig.start;
           else if (right !== null) dBeat = right - anchorOrig.length - anchorOrig.start;
@@ -1230,7 +1262,7 @@ export class PianoRoll {
           const from = d.edge === "end" ? anchorOrig.start + anchorOrig.length : anchorOrig.start;
           const raw = from + (x - d.x) / this.pxPerBeat;
           const free = e.shiftKey || (!d.ctrl && (e.ctrlKey || e.metaKey));
-          const at = free ? raw : (this.stick(raw, new Set(d.orig.keys())) ?? snap(raw, this.grid));
+          const at = free ? raw : (PianoRoll.nearer(raw, this.stick(raw, new Set(d.orig.keys())), this.stickAim(raw)) ?? snap(raw, this.grid));
           const held = [...d.orig.values()];
           const put = new Map(this.clips.edge(held, anchorOrig, d.edge, Math.max(0, at), d.stretch).map((n) => [n.id, n]));
           for (const n of this.notesList) {
@@ -1311,7 +1343,7 @@ export class PianoRoll {
     const tools = this.clips;
     if (!tools) return;
     const free = e.shiftKey || (!(d.kind === "mark" ? d.slide : d.kind === "border" && d.ctrl) && (e.ctrlKey || e.metaKey));
-    const onGrid = (beat: number) => Math.max(0, free ? beat : snap(beat, this.grid));
+    const onGrid = (beat: number) => Math.max(0, free ? beat : (this.stickAim(beat) ?? snap(beat, this.grid)));
     if (d.kind === "border") {
       const at = onGrid(d.right.start + by);
       let [left] = tools.edge([d.left], d.left, "end", at, d.stretch);
@@ -1649,6 +1681,105 @@ export class PianoRoll {
     g.restore();
   }
 
+  /** 狙う線 across the clips: the stronger the sound, the fuller. */
+  private drawAims(g: CanvasRenderingContext2D, cw: number, bottom: number): void {
+    if (!this.aims) return;
+    const from = this.beatAt(this.keysW) - 1;
+    const to = this.beatAt(cw);
+    const last = new Map<AimKind, number>();
+    const colors = new Map((Object.keys(AIM_COLORS) as AimKind[]).map((k) => [k, cssVar(AIM_COLORS[k])]));
+    g.save();
+    g.beginPath();
+    g.rect(this.keysW, RULER_H, cw - this.keysW, bottom - RULER_H);
+    g.clip();
+    g.lineWidth = 2;
+    // (The melody's first: the drums' dashes go over it.)
+    for (const drums of [false, true]) {
+      for (const a of this.aims) {
+        if (a.beat < from || a.beat > to || (a.kind !== "melody") !== drums) continue;
+        const x = Math.round(this.xOf(a.beat));
+        // (Too many to be told apart at this size.)
+        if (x - (last.get(a.kind) ?? -9) < 4) continue;
+        last.set(a.kind, x);
+        g.strokeStyle = colors.get(a.kind)!;
+        g.globalAlpha = 0.25 + 0.65 * a.strength ** 1.5;
+        g.setLineDash(AIM_DASH[a.kind]);
+        g.lineDashOffset = a.kind === "snare" ? -12 : 0;
+        g.beginPath();
+        g.moveTo(x, RULER_H);
+        g.lineTo(x, bottom);
+        g.stroke();
+      }
+    }
+    g.restore();
+  }
+
+  /** The places under way in a drag (beats): said how far off whatever is nearest, and before the others. */
+  private dragged(): number[] {
+    const d = this.drag;
+    const tools = this.clips;
+    if (!tools || !d || !("moved" in d) || !d.moved) return [];
+    const now = (n: Note) => this.notesList.find((x) => x.id === n.id) ?? n;
+    if (d.kind === "mark") {
+      const n = now(d.clip);
+      const m = n.clip?.marks?.[d.index];
+      return m ? [n.start + m.beat] : [];
+    }
+    if (d.kind === "head") return [tools.head(now(d.clip))];
+    return d.kind === "move" ? [tools.head(now(d.anchor))] : [];
+  }
+
+  /** Under the clips: how far each marker and place on the beat is from the line nearest it. */
+  private drawOffs(g: CanvasRenderingContext2D, cw: number, bottom: number): void {
+    const tools = this.clips;
+    const aims = this.aims;
+    if (!aims || !tools) return;
+    const held = this.dragged();
+    const places = this.notesList.flatMap((n) => [...(n.clip?.marks ?? []).map((m) => n.start + m.beat), ...(n.clip?.head !== undefined ? [tools.head(n)] : [])]);
+    const top = Math.min(this.yOf(0) + this.rowH, bottom - OFF_ROWS * OFF_H - 1);
+    const ends: number[] = Array(OFF_ROWS).fill(-Infinity);
+    const said: { x: number; row: number; w: number; text: string; line: AimLine; now: boolean }[] = [];
+    g.save();
+    g.beginPath();
+    g.rect(this.keysW, RULER_H, cw - this.keysW, bottom - RULER_H);
+    g.clip();
+    g.font = "11px system-ui, sans-serif";
+    g.textBaseline = "middle";
+    const put = (beat: number, now: boolean) => {
+      const x = this.xOf(beat);
+      if (x < this.keysW || x > cw) return;
+      const line = nearestAim(aims, beat);
+      if (!now && !aimedAt(line, beat)) return;
+      const text = offText(tools.sec(beat) - tools.sec(line.beat));
+      const w = g.measureText(text).width + 14;
+      const at = Math.max(this.keysW, Math.min(cw - w, x - 5));
+      // (Where they crowd, a second row; and then no more until zoomed in. The one being dragged is always there.)
+      const row = now ? 0 : ends.findIndex((end, r) => end < at && !said.some((s) => s.now && s.row === r && at < s.x + s.w && at + w > s.x));
+      if (row < 0) return;
+      if (!now) ends[row] = at + w;
+      said.push({ x: at, row, w, text, line, now });
+    };
+    for (const beat of held) put(beat, true);
+    // (A piece cut at a marker has its place on the beat there too: said once.)
+    let was = -Infinity;
+    for (const beat of places.sort((a, b) => a - b)) {
+      if (beat - was > 1e-4 && !held.some((h) => Math.abs(h - beat) < 1e-4)) put(beat, false);
+      was = beat;
+    }
+    for (const s of said) {
+      const y = top + s.row * OFF_H;
+      g.fillStyle = cssVar(s.now ? "--text" : "--panel");
+      g.globalAlpha = s.now ? 1 : 0.88;
+      g.fillRect(s.x, y, s.w, OFF_H - 1);
+      g.globalAlpha = 1;
+      g.fillStyle = cssVar(AIM_COLORS[s.line.kind]);
+      g.fillRect(s.x, y, 4, OFF_H - 1);
+      g.fillStyle = cssVar(s.now ? "--panel" : "--text");
+      g.fillText(s.text, s.x + 8, y + OFF_H / 2);
+    }
+    g.restore();
+  }
+
   draw(): void {
     const dpr = window.devicePixelRatio || 1;
     const cw = this.canvas.clientWidth;
@@ -1765,6 +1896,10 @@ export class PianoRoll {
     }
 
     this.drawCrossfades(g, cw);
+    if (this.clips && this.aims) {
+      this.drawAims(g, cw, laneTop);
+      this.drawOffs(g, cw, laneTop - SCROLLBAR);
+    }
 
     // The scroll bars, over the grid's right and bottom edges.
     {

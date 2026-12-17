@@ -16,7 +16,7 @@ import { audibility } from "../audio/ear";
 import { buriedPoints, heardCell } from "./buried";
 import { drumKeysText } from "./drumGuess";
 import { ensureSlot, shapingKey, slotFor, type Kit } from "./kit";
-import { hitLevelDb, kitBalance } from "./kitBalance";
+import { hitLevelDb, kitBalance, kitTargetDb, type BalanceItem } from "./kitBalance";
 import { drumName } from "../song/parts";
 import { ROLE_NAMES } from "./roles";
 import type { RenderTrack } from "./songRender";
@@ -267,7 +267,7 @@ export function installAutoMix(deps: AutoMixDeps): void {
     const plain = structuredClone(project);
     withoutAutoAttack(plain.kit);
     // One entry per governing slot (the electric snare on the snare's recording is the snare).
-    const items = new Map<number, { key: number; levelDb: number; gain: number; free: boolean }>();
+    const items = new Map<number, BalanceItem>();
     for (const key of [...struck].sort((a, b) => a - b)) {
       const governs = shapingKey(project.kit, key);
       if (items.has(governs)) continue;
@@ -275,7 +275,7 @@ export function installAutoMix(deps: AutoMixDeps): void {
       if (!hit) continue;
       const slot = slotFor(project.kit, governs);
       const gain = slot?.gain ?? 1;
-      items.set(governs, { key: governs, levelDb: hitLevelDb(hit, deps.sampleRate()), gain, free: gain === 1 || slot?.balanced === gain });
+      items.set(governs, { key: governs, levelDb: hitLevelDb(hit, deps.sampleRate()), gain, free: gain === 1 || slot?.balanced === gain, ...(slot?.sample ? {} : { targetDb: kitTargetDb(governs, slot?.tone) }) });
     }
     const say = (text: string) => (rollPanel.info.textContent = text);
     if (items.size < 2) return say("ドラムトラックで鳴っている楽器が 2 つ以上ないので、キットの音量バランスは見ていません。");

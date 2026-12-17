@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { drumKindOf, TONE_KNOBS, TONE_RANGE, type DrumKind } from "../song/drumSynth";
 import { newSlot, sanitizeKit, SHAPE_RANGE, type KitSlot } from "./kit";
 import { bakeHit } from "./kitBake";
-import { hitLevelDb } from "./kitBalance";
+import { hitLevelDb, kitTargetDb } from "./kitBalance";
 import { applyType, chooseType, DRUM_TYPES, SOUND_KNOBS, SOUND_TYPES, typeOf, typesFor, type SoundRole, type TypeKnob } from "./kitTypes";
 
 const SR = 48000;
@@ -93,8 +93,10 @@ describe("a plain drum's types (design.md 69)", () => {
         chooseType(slot, type, level(key));
         expect(typeOf(key, slot)).toBe(type);
         // (To the slider's top and no further: a type much quieter than the plain drum stays a little under.)
-        if (slot.gain < 2) expect(Math.abs(level(key)(slot) - before), `${kind} ${type.id}`).toBeLessThan(0.05);
-        else expect(level(key)(slot)).toBeLessThan(before);
+        // (A percussion key's tick made into its instrument takes the instrument's place, design.md 99.)
+        const want = before + kitTargetDb(key, slot.tone) - kitTargetDb(key);
+        if (slot.gain < 2) expect(Math.abs(level(key)(slot) - want), `${kind} ${type.id}`).toBeLessThan(0.05);
+        else expect(level(key)(slot)).toBeLessThan(want);
         // Moved by hand before (80%): the balance leaves it.
         expect(slot.balanced).toBeUndefined();
       }

@@ -1408,6 +1408,11 @@ body.keys-pinned {
   gap: 6px 16px;
   padding: 6px 0 2px;
 }
+/* (A plain drum's own sound, then the shape every key has.) */
+.kit-knob-head {
+  flex-basis: 100%;
+  color: var(--muted);
+}
 .kit-knob input[type="range"] {
   width: 110px;
 }

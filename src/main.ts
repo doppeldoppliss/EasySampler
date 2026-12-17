@@ -80,6 +80,8 @@ import { hitLevelDb } from "./daw/kitBalance";
 import type { HitSet } from "./song/sounds";
 import { drumKindOf, TONE_KNOBS, TONE_RANGE, toneOf } from "./song/drumSynth";
 import { applyType, chooseType, typeOf, typesFor } from "./daw/kitTypes";
+import { applyKitSet, KIT_SETS, kitSetOf } from "./daw/kitSets";
+import { PERCUSSION_KEYS } from "./song/drumParts";
 import { drumName } from "./song/parts";
 import { MidiInput } from "./audio/midiInput";
 import { autoToSec, BACKING, CHOP, cutsOf, beatsToSec, clipsToSeq, longVibratoOf, noteBendsOf, roomOf, seqExprOf, tempoMapSec, toSeqNotes, trimClips, withHarmony, type Tempo } from "./daw/model";
@@ -2698,13 +2700,16 @@ function kitShapeFold(key: number, own: KitSlot | undefined, plain: boolean): HT
     return el("label", { className: "inline fine kit-knob" }, [`${label} `, input, out]);
   };
   // (音程の落ち方 and 共鳴 are a recording's: a plain drum has its own knobs for them.)
-  const parts: HTMLElement[] = SHAPE_KNOBS.filter(({ recorded }) => !recorded || !plain).map(({ knob, label, step, text, title }) => {
+  const shape: HTMLElement[] = SHAPE_KNOBS.filter(({ recorded }) => !recorded || !plain).map(({ knob, label, step, text, title }) => {
     const r = SHAPE_RANGE[knob];
     // (A recording cannot ring longer than it is; a plain drum's slider goes to 3×.)
     const max = knob === "decay" ? (plain ? 3 : 1) : r.max;
     return slider(knob, label, r.min, max, step, Math.min(max, shown[knob]), text, title, SHAPE_DEFAULT[knob], (s, v) => (s[knob] = v));
   });
+  const head = (text: string) => el("span", { className: "fine kit-knob-head", textContent: text });
+  const parts: HTMLElement[] = [];
   if (plain) {
+    parts.push(head("合成(この楽器の音そのもの)"));
     for (const knob of TONE_KNOBS[drumKindOf(key)]) {
       const r = TONE_RANGE[knob];
       const base = toneOf(undefined, knob);
@@ -2717,8 +2722,10 @@ function kitShapeFold(key: number, own: KitSlot | undefined, plain: boolean): HT
         }),
       );
     }
-    parts.push(slider("gain", "音量", 0, 2, 0.05, shown.gain, (v) => `${Math.round(v * 100)}%`, "この楽器だけの音量", 1, (s, v) => (s.gain = v)));
+    shape.push(slider("gain", "音量", 0, 2, 0.05, shown.gain, (v) => `${Math.round(v * 100)}%`, "この楽器だけの音量", 1, (s, v) => (s.gain = v)));
   }
+  if (plain) parts.push(head("形(高さ・長さ・明るさなど)"));
+  parts.push(...shape);
   // 強さで音色 and 揺らぎ are heard only over more than one strike: three, soft to hard.
   const strikes = button("▶ 弱・中・強", "small", () => {
     [0.3, 0.8, 1].forEach((velocity, i) => setTimeout(() => client.kitHit(key, velocity), i * 380));
@@ -2984,7 +2991,7 @@ function kitLayersFold(key: number): HTMLElement {
     }
     // 簡易ドラムを重ねる (design.md 94): any plain drum, in any of its kinds — this key's own drum first.
     // (GM has two of some drums under one name — two crashes, two rides: each name once.)
-    const drums = [key, ...COMMON_KEYS].filter((k, i, all) => all.findIndex((other) => drumName(other) === drumName(k)) === i);
+    const drums = [key, ...COMMON_KEYS, ...PERCUSSION_KEYS].filter((k, i, all) => all.findIndex((other) => drumName(other) === drumName(k)) === i);
     const plain = el("select", { className: "kit-from-library", ariaLabel: `${pitchLabel(key)} ${drumName(key)}に簡易ドラムを重ねる`, title: "簡易ドラム(合成のドラム)を、この鍵の音の下に重ねます。楽器と種類を選びます" }, [
       el("option", { value: "", textContent: "簡易ドラムを重ねる…" }),
       ...drums.map((k) => el("optgroup", { label: drumName(k) }, typesFor(k).map((t) => el("option", { value: `${k}:${t.id}`, textContent: `${drumName(k)}・${typeName(t)}` })))),
@@ -3012,6 +3019,56 @@ function kitLayersFold(key: number): HTMLElement {
     else kitLayersOpen.delete(key);
   });
   return fold;
+}
+
+// ---- 簡易ドラムのセット (design.md 99): every plain drum chosen at once.
+
+const kitSetSelect = el("select", { className: "kit-set", ariaLabel: "簡易ドラムのセット", title: "録音を入れていない楽器(簡易ドラム)の「種類」を、まとめて選びます。「強さで音色」と「揺らぎ」もセットに合わせて変わります。聞こえる大きさは楽器ごとに変わらないように合わせます。録音を入れた鍵、パン、FX、重ねた音は変わりません。選んだあと、楽器ごとに変えられます" });
+/** The kit before the last set was chosen, and as that left it: what 「元に戻す」 goes back to, while nothing else has changed. */
+let kitSetUndo: { before: KitSlot[]; after: string } | null = null;
+const kitSetBack = button("セットを元に戻す", "small", () => {
+  const undo = kitSetUndo;
+  if (!undo) return;
+  kitSetUndo = null;
+  rollPanel.updateKit((k) => (k.slots = undo.before));
+  kitStatus.textContent = "セットを選ぶ前の音に戻しました。";
+});
+kitSetBack.hidden = true;
+/** A bar of the kit's main drums, to hear how they go together (the keys' own ▶ sound one at a time). */
+const KIT_BAR: readonly (readonly [number, number, number])[] = [
+  [0, 36, 0.9], [0, 49, 0.7], [0.5, 42, 0.6], [1, 38, 0.9], [1, 42, 0.8], [1.5, 42, 0.6], [1.75, 36, 0.7], [2, 42, 0.8], [2.5, 36, 0.9], [2.5, 42, 0.6], [3, 38, 1], [3, 42, 0.8], [3.5, 46, 0.8], [4, 36, 0.9], [4, 42, 0.8],
+];
+let kitBarTimers: number[] = [];
+function hearKitBar(): void {
+  for (const t of kitBarTimers) window.clearTimeout(t);
+  const beat = 60000 / Math.max(80, Math.min(180, rollPanel.bpm));
+  kitBarTimers = KIT_BAR.map(([at, key, velocity]) => window.setTimeout(() => client.kitHit(key, velocity), at * beat));
+}
+const kitSetHear = button("▶ 試し打ち", "small", hearKitBar);
+kitSetHear.title = "キック・スネア・ハイハット・クラッシュを 1 小節鳴らします(曲のテンポで)";
+kitSetSelect.addEventListener("change", () => {
+  const set = KIT_SETS.find((s) => s.id === kitSetSelect.value);
+  if (!set) return;
+  const before = structuredClone(rollPanel.kit.slots);
+  const used = [...rollPanel.drumKeyCounts().keys()];
+  kitSetUndo = null;
+  rollPanel.updateKit((kit) => applyKitSet(kit, set, used, (key, s) => hitLevelDb(bakeHit(key, s, null, client.sampleRate, resample, rollPanel.bpm), client.sampleRate)));
+  kitSetUndo = { before, after: JSON.stringify(rollPanel.kit.slots) };
+  kitSetBack.hidden = false;
+  const own = rollPanel.kit.slots.filter((s) => s.sample).length;
+  kitStatus.textContent = `簡易ドラムを「${typeName(set)}」のセットにしました。${own ? `録音を入れた ${own} 個の鍵はそのままです。` : ""}楽器ごとの「種類」と「音作り」で変えられます。`;
+  hearKitBar();
+});
+/** The list as the kit now is: the set its plain drums hold, or that they are of none. */
+function showKitSet(): void {
+  const now = kitSetOf(rollPanel.kit, rollPanel.drumKeyCounts().keys());
+  kitSetSelect.replaceChildren(
+    ...(now ? [] : [el("option", { value: "", textContent: "(楽器ごとに選択)" })]),
+    ...KIT_SETS.map((s) => el("option", { value: s.id, textContent: s.label })),
+  );
+  kitSetSelect.value = now?.id ?? "";
+  if (kitSetUndo && JSON.stringify(rollPanel.kit.slots) !== kitSetUndo.after) kitSetUndo = null;
+  kitSetBack.hidden = !kitSetUndo;
 }
 
 /** (The library is read once, when the kit is first shown: its sounds are offered on every row.) */
@@ -3156,6 +3213,7 @@ function renderKitPanel(): void {
   if (fxTarget === "drum" && !kitList.contains(fxPanel)) closeDrumFx(false);
   kitAddKey.replaceChildren(el("option", { value: "", textContent: "(鍵を選ぶ)" }), ...GM_RANGE.filter((k) => !keys.includes(k)).map((k) => el("option", { value: String(k), textContent: `${pitchLabel(k)} ${drumName(k)}` })));
   kitTabInfo.textContent = `自分の音 ${kit.slots.filter((x) => x.sample).length}`;
+  showKitSet();
 }
 kitAddKey.addEventListener("change", () => {
   const key = Number(kitAddKey.value);
@@ -3353,8 +3411,9 @@ const kitPanel = el("section", { className: "panel kit-panel" }, [
   drumLibraryBox,
   el("p", {
     className: "fine help",
-    textContent: "鍵(GM ドラムの配置)ごとに 1 つの音を、録音どおりに 1 回鳴らします。ファイル名(kick・snare・hihat・clap・crash など)から鍵を自動で決めます。行にファイルをドロップするとその鍵に入ります。素材の画面で波形を選んで「ドラムキットへ」でも送れます。音のない鍵は簡易ドラムで鳴り、「種類」で音の系統(タイト、ファット、808 風など)を選べます。選ぶと「音作り」のつまみがまとめて変わり、そこから手で直せます。入れた音は「響き」で鳴り方(太く、胴鳴りを足す、タイトなど)を選べます。どの鍵も「音作り」で、高さ・長さ・アタック・明るさ・太さ・歪み・パン・逆再生を楽器ごとに変えられます(簡易ドラムは音色のつまみと音量も。入れた音は、頭の音程の落ち方と、決めた高さで鳴り続ける「共鳴」も)。「強さで音色」は音符の強さで音色も変え、「揺らぎ」は連打を毎回少し違う音にします。「音作り」の中の「FX」で、EQ・コンプ・ディレイ・リバーブなどもその楽器だけにかけられます。ドラムトラックの FX は、その後ろに全体へかかります。この画面では鍵盤がキットを鳴らします。",
+    textContent: "鍵(GM ドラムの配置)ごとに 1 つの音を、録音どおりに 1 回鳴らします。ファイル名(kick・snare・hihat・clap・crash など)から鍵を自動で決めます。行にファイルをドロップするとその鍵に入ります。素材の画面で波形を選んで「ドラムキットへ」でも送れます。音のない鍵は簡易ドラム(合成)で鳴ります。「簡易ドラムのセット」で生ドラム・EDM・808 風などをまとめて選べ、行の「種類」で楽器ごとに選べます。選ぶと「音作り」のつまみがまとめて変わり、そこから手で直せます。入れた音は「響き」で鳴り方(太く、胴鳴りを足す、タイトなど)を選べます。どの鍵も「音作り」で、高さ・長さ・アタック・明るさ・太さ・歪み・パン・逆再生を楽器ごとに変えられます(簡易ドラムは音色のつまみと音量も。入れた音は、頭の音程の落ち方と、決めた高さで鳴り続ける「共鳴」も)。「強さで音色」は音符の強さで音色も変え、「揺らぎ」は連打を毎回少し違う音にします。「音作り」の中の「FX」で、EQ・コンプ・ディレイ・リバーブなどもその楽器だけにかけられます。ドラムトラックの FX は、その後ろに全体へかかります。この画面では鍵盤がキットを鳴らします。",
   }),
+  el("div", { className: "row" }, [el("label", { className: "inline" }, ["簡易ドラムのセット ", kitSetSelect]), kitSetHear, kitSetBack]),
   el("div", { className: "row" }, [
     el("label", { className: "inline fine", title: "曲で鳴らしておらず、自分の音も音作りも入れていない楽器を一覧から外します(下の「鍵を追加」でいつでも出せます)。この設定はブラウザに残り、どのプロジェクトにも効きます" }, [kitHideUnused, " 使っていない楽器を隠す"]),
     kitHiddenNote,

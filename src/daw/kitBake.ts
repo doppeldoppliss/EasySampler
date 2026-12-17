@@ -6,7 +6,7 @@
 
 import { FxChain } from "../fx/chain";
 import { DEFAULT_FX, type FxSettings } from "../instrument/types";
-import { renderDrum } from "../song/drumSynth";
+import { renderDrum, type DrumOptions } from "../song/drumSynth";
 import type { HitSet } from "../song/sounds";
 import { hitFx, type KitSlot } from "./kit";
 
@@ -48,6 +48,19 @@ export const TAKES: readonly { tune: number; brightDb: number; levelDb: number; 
 
 /** A recording to cut the hit from, or null for the plain drum. */
 export type HitAudio = { channels: readonly Float32Array[]; sampleRate: number } | null;
+
+/** The last plain drums made (design.md 99): the strengths of one drum (強さで音色) are one synthesis shaped three ways. */
+const made = new Map<string, Float32Array>();
+function plainHit(key: number, sampleRate: number, options: DrumOptions): Float32Array {
+  const id = JSON.stringify([key, sampleRate, options.tone ?? 0, options.tune ?? 0, options.decay ?? 1, options.take ?? 0]);
+  let hit = made.get(id);
+  if (!hit) {
+    hit = renderDrum(key, sampleRate, options);
+    if (made.size >= 8) made.delete(made.keys().next().value!);
+    made.set(id, hit);
+  }
+  return hit.slice();
+}
 
 /** A recording's hit comes in over this long (seconds): a cut in the middle of a wave does not click. */
 const RECORDING_FADE_IN_SEC = 0.002;
@@ -94,7 +107,7 @@ export function bakeHit(key: number, shape: KitSlot | undefined, audio: HitAudio
       return shape.drop > 0 ? fallIn(y, shape.drop, outRate) : y;
     });
   } else {
-    chans = [renderDrum(key, outRate, { tone: shape?.tone, tune: shape?.tune, decay: shape?.decay, take })];
+    chans = [plainHit(key, outRate, { tone: shape?.tone, tune: shape?.tune, decay: shape?.decay, take })];
   }
   if (!shape) return chans;
   let length = chans[0].length;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BackingSynth } from "./backing";
-import { drumKindOf, renderDrum, sanitizeTone, toneOf } from "./drumSynth";
+import { addModes, PERCUSSION_KEYS } from "./drumParts";
+import { drumKindOf, renderDrum, sanitizeTone, TONE_KNOBS, TONE_RANGE, toneOf, type ToneKnob } from "./drumSynth";
 
 const SR = 48000;
 
@@ -154,6 +155,94 @@ describe("renderDrum (the plain drums, made ahead)", () => {
     const fall = renderDrum(38, SR, { tone: { snap: 0, drop: 1 } });
     expect(strongest(fall, 150, 500, 0, 480)).toBeGreaterThan(240);
     expect(strongest(fall, 150, 500, 2400, 4800)).toBeCloseTo(190, -1);
+  });
+
+  it("every knob of every drum (design.md 99): at rest the drum as it was, moved another sound — finite, ending in nothing, the same each time", () => {
+    for (const key of [36, 38, 39, 37, 42, 46, 49, 45, 56, 63]) {
+      const plain = renderDrum(key, SR);
+      for (const knob of TONE_KNOBS[drumKindOf(key)]) {
+        const r = TONE_RANGE[knob];
+        expect(renderDrum(key, SR, { tone: { [knob]: toneOf(undefined, knob) } })).toEqual(plain);
+        for (const v of [r.min, r.max]) {
+          if (v === toneOf(undefined, knob)) continue;
+          const tone: Partial<Record<ToneKnob, number>> = { [knob]: v };
+          const hit = renderDrum(key, SR, { tone });
+          expect(hit.every(Number.isFinite), `${key} ${knob}`).toBe(true);
+          expect(peak(hit), `${key} ${knob}`).toBeLessThan(2);
+          expect(Math.abs(hit[hit.length - 1])).toBe(0);
+          const n = Math.min(hit.length, plain.length);
+          let diff = 0;
+          for (let i = 0; i < n; i++) diff += (hit[i] - plain[i]) ** 2;
+          expect(Math.sqrt(diff / n) / rms(plain), `${key} ${knob}`).toBeGreaterThan(0.05);
+          expect(renderDrum(key, SR, { tone })).toEqual(hit);
+        }
+      }
+    }
+  });
+
+  it("what the new knobs do: the kick holds, has overtones, falls faster; the plate's highs die first; more hands", () => {
+    const ms = (x: Float32Array, a: number, b: number) => rms(x, Math.round((a * SR) / 1000), Math.round((b * SR) / 1000));
+    const kick = renderDrum(36, SR);
+    const held = renderDrum(36, SR, { tone: { hold: 1 } });
+    expect(ms(held, 150, 200)).toBeGreaterThan(3 * ms(kick, 150, 200));
+    const power = (x: Float32Array, hz: number, from: number, to: number) => {
+      let re = 0;
+      let im = 0;
+      for (let i = from; i < Math.min(to, x.length); i++) {
+        re += x[i] * Math.cos((2 * Math.PI * hz * i) / SR);
+        im += x[i] * Math.sin((2 * Math.PI * hz * i) / SR);
+      }
+      return Math.hypot(re, im);
+    };
+    // Flat (no fall), so its tones are where they are: the second one at 90 Hz only with 胴の倍音.
+    const flat = (over: number) => renderDrum(36, SR, { tone: { sweep: 0, over } });
+    expect(power(flat(1), 90, 0, 9600)).toBeGreaterThan(8 * power(flat(0), 90, 0, 9600));
+    const at = (fall: number) => strongest(renderDrum(36, SR, { tone: { fall } }), 30, 200, Math.round(0.03 * SR), Math.round(0.07 * SR));
+    expect(at(0.3)).toBeLessThan(at(2) * 0.75);
+    // A plate: 9–12 kHz is gone while 500–2000 Hz still sounds; plain noise keeps its balance to the end.
+    const bright = (x: Float32Array, a: number) => {
+      const from = Math.round(a * SR);
+      let hi = 0;
+      let lo = 0;
+      for (let k = 0; k < 40; k++) {
+        hi += power(x, 9000 + 75 * k, from, from + 4800) ** 2;
+        lo += power(x, 500 + 37 * k, from, from + 4800) ** 2;
+      }
+      return hi / lo;
+    };
+    const plate = renderDrum(49, SR, { tone: { plate: 1 } });
+    expect(bright(plate, 0)).toBeGreaterThan(5 * bright(plate, 0.6));
+    // Hands: some land after the three claps (heard without the tail; the whole is kept to its peak, so by share).
+    const late = (hands: number) => {
+      const x = renderDrum(39, SR, { tone: { room: 0, hands } });
+      return ms(x, 36, 60) / ms(x, 0, 33);
+    };
+    expect(late(1)).toBeGreaterThan(0.1 + 2 * late(0));
+  });
+
+  it("each percussion key is an instrument of its own, at its pitch", () => {
+    const hits = PERCUSSION_KEYS.map((key) => renderDrum(key, SR, { tone: { own: 1 } }));
+    for (let a = 0; a < hits.length; a++) {
+      expect(peak(hits[a]), String(PERCUSSION_KEYS[a])).toBeGreaterThan(0.01);
+      expect(Math.abs(hits[a][0])).toBeLessThan(0.35);
+      for (let b = a + 1; b < hits.length; b++) {
+        let dot = 0;
+        const n = Math.min(hits[a].length, hits[b].length);
+        for (let i = 0; i < n; i++) dot += hits[a][i] * hits[b][i];
+        expect(Math.abs(dot) / (n * rms(hits[a], 0, n) * rms(hits[b], 0, n)), `${PERCUSSION_KEYS[a]} / ${PERCUSSION_KEYS[b]}`).toBeLessThan(0.9);
+      }
+    }
+    const pitch = (key: number, lo: number, hi: number) => strongest(hits[PERCUSSION_KEYS.indexOf(key)], lo, hi);
+    // (The low one of a pair is lower.)
+    for (const [hi, lo] of [[60, 61], [63, 64], [65, 66], [67, 68], [76, 77]]) expect(pitch(lo, 100, 4000), `${hi}`).toBeLessThan(pitch(hi, 100, 4000));
+    expect(pitch(64, 100, 1000)).toBeCloseTo(165, -1);
+  });
+
+  it("addModes: a damped sine at its pitch, from its phase, gone by its time", () => {
+    const x = new Float32Array(SR);
+    addModes(x, [{ hz: 1000, level: 0.5, t60: 0.5, phase: 0.25 }], 1, SR);
+    for (const i of [0, 7, 100, 5000]) expect(x[i]).toBeCloseTo(0.5 * Math.cos((2 * Math.PI * 1000 * i) / SR) * 10 ** ((-3 * i) / (0.5 * SR)), 4);
+    expect(rms(x, Math.round(0.51 * SR))).toBe(0);
   });
 
   it("a stored tone is repaired; a knob left out is the default", () => {

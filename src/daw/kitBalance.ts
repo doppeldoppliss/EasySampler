@@ -3,7 +3,7 @@
 // Measured on the hits made ahead (kitBake.ts), so nothing is rendered.
 
 import { kWeighting } from "../audio/loudness";
-import { drumKindOf, type DrumKind } from "../song/drumSynth";
+import { drumKindOf, toneOf, type DrumKind, type DrumTone } from "../song/drumSynth";
 
 /** The window a hit's loudness is read over (seconds), and its step. */
 const WINDOW_SEC = 0.05;
@@ -52,6 +52,15 @@ export function hitLevelDb(chans: readonly Float32Array[], sampleRate: number): 
  * percussion well under (short sounds read low on a 50 ms window, as they sound).
  */
 export const KIT_TARGET_DB: Record<DrumKind, number> = { kick: 0, snare: -3.5, clap: -3.5, rim: -9, hat: -17, openHat: -8, tom: -3, cymbal: -10, cowbell: -8, click: -16 };
+/** The hand percussion as instruments (楽器の音; design.md 99): drums under the kit's toms, wood and bells under those, shaken and scraped ones with the hats. */
+const PERCUSSION_TARGET_DB: Record<number, number> = {
+  54: -13, 58: -13, 60: -8, 61: -8, 62: -8, 63: -6, 64: -6, 65: -6, 66: -6, 67: -11, 68: -11, 69: -15, 70: -16, 71: -12, 72: -12, 73: -14, 74: -13, 75: -12, 76: -10, 77: -10, 78: -10, 79: -10, 80: -16, 81: -15,
+};
+/** Where a key's drum sits against the kick (dB), as it is made: a percussion key by whether it is its instrument or the tick. */
+export function kitTargetDb(key: number, tone?: DrumTone): number {
+  const own = drumKindOf(key) === "click" ? toneOf(tone, "own") : 0;
+  return own >= 0.5 ? PERCUSSION_TARGET_DB[key] ?? KIT_TARGET_DB.click : KIT_TARGET_DB[drumKindOf(key)];
+}
 /** A drum this far (dB) from its place is brought to it; nearer, it is left as it is (the plain kit stays as it was). */
 export const KIT_TOLERANCE_DB = 4;
 /** The 音量 a slot can take (its slider's top), and the least the balance sets. */
@@ -66,6 +75,8 @@ export interface BalanceItem {
   gain: number;
   /** Whether the balance may move it (not one set by hand). */
   free: boolean;
+  /** Its place against the kick, when it is not its kind's (kitTargetDb). */
+  targetDb?: number;
 }
 
 /**
@@ -78,7 +89,7 @@ export function kitBalance(items: readonly BalanceItem[]): { gains: Map<number, 
   const gains = new Map<number, number>();
   const valid = items.filter((it) => Number.isFinite(it.levelDb) && it.gain > 0);
   if (valid.length < 2) return { gains, anchor: null, downDb: 0 };
-  const offset = (it: BalanceItem) => it.levelDb - KIT_TARGET_DB[drumKindOf(it.key)];
+  const offset = (it: BalanceItem) => it.levelDb - (it.targetDb ?? KIT_TARGET_DB[drumKindOf(it.key)]);
   const byOffset = [...valid].sort((a, b) => offset(a) - offset(b));
   const anchor = valid.find((it) => it.key === 36) ?? valid.find((it) => drumKindOf(it.key) === "kick") ?? valid.find((it) => it.key === 38) ?? valid.find((it) => drumKindOf(it.key) === "snare") ?? byOffset[byOffset.length >> 1];
   const wanted = new Map<number, number>();

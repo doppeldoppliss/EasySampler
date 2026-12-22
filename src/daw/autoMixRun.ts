@@ -15,7 +15,7 @@ import type { MeasureAsk } from "./measureSong";
 import { audibility } from "../audio/ear";
 import { buriedPoints, heardCell } from "./buried";
 import { drumKeysText } from "./drumGuess";
-import { ensureSlot, shapingKey, slotFor, type Kit } from "./kit";
+import { baseFor, ensureSlot, shapingKey, slotFor, type Kit } from "./kit";
 import { hitLevelDb, kitBalance, kitTargetDb, type BalanceItem } from "./kitBalance";
 import { drumName } from "../song/parts";
 import { ROLE_NAMES } from "./roles";
@@ -273,7 +273,8 @@ export function installAutoMix(deps: AutoMixDeps): void {
       if (items.has(governs)) continue;
       const hit = deps.drumHit(plain, struck.has(governs) ? governs : key);
       if (!hit) continue;
-      const slot = slotFor(project.kit, governs);
+      // (With no slot of its own, a drum is as the chosen set makes it: design.md 100.)
+      const slot = slotFor(project.kit, governs) ?? baseFor(project.kit, governs);
       const gain = slot?.gain ?? 1;
       items.set(governs, { key: governs, levelDb: hitLevelDb(hit, deps.sampleRate()), gain, free: gain === 1 || slot?.balanced === gain, ...(slot?.sample ? {} : { targetDb: kitTargetDb(governs, slot?.tone) }) });
     }

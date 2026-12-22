@@ -11,7 +11,7 @@
     "test": "vitest run",
     "listen": "tsx tools/eval/listen.ts",
     "review": "tsx tools/review/song.ts",
-    "e2e": "tsx tools/e2e/smoke.ts && tsx tools/e2e/automix.ts"
+    "e2e": "tsx tools/e2e/smoke.ts && tsx tools/e2e/kitset.ts && tsx tools/e2e/automix.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",

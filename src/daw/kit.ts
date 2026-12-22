@@ -97,13 +97,13 @@ export function kitSampleIds(kit: Kit): string[] {
 
 /**
  * A key's own sound and 音作り taken off: its slot goes — unless sounds are laid under it, which stay, under the
- * plain drum as it is.
+ * plain drum as it is (as the chosen set makes it).
  */
 export function clearOwnSound(kit: Kit, key: number): void {
   const slot = slotFor(kit, key);
   if (!slot) return;
   if (!slot.layers?.length) kit.slots = kit.slots.filter((s) => s.key !== key);
-  else kit.slots = kit.slots.map((s) => (s === slot ? { ...newSlot(key, null, drumName(key)), layers: slot.layers } : s));
+  else kit.slots = kit.slots.map((s) => (s === slot ? { ...plainSlot(kit, key), layers: slot.layers } : s));
 }
 
 /** The effects one hit cannot take: they keep to the song's beats, or listen to another track (a drum track's own do those). */
@@ -146,6 +146,12 @@ export function isShaped(slot: KitSlot): boolean {
 
 export interface Kit {
   slots: KitSlot[];
+  /**
+   * What the plain drums are under the slots (design.md 100): the 簡易ドラムのセット chosen, as a slot per GM key — so a
+   * drum first struck after the set was chosen is the set's too. Kept as slots, not as the set's name: a set retuned
+   * later does not change a song made with it. Absent: the plain drum of the key (標準).
+   */
+  base?: KitSlot[];
   /** Keys that do not sound in the song (design.md 87); the kit view's ▶ and the keyboard still play them. */
   mute?: number[];
   /** With any here, only these keys sound among the drums (a muted one stays silent), and the drum tracks count as soloed (model.ts soloOf). */
@@ -175,6 +181,16 @@ export function emptyKit(): Kit {
 
 export function slotFor(kit: Kit, key: number): KitSlot | undefined {
   return kit.slots.find((s) => s.key === key);
+}
+
+/** What the chosen set makes a key's plain drum (none: 標準). */
+export function baseFor(kit: Kit, key: number): KitSlot | undefined {
+  return kit.base?.find((s) => s.key === key);
+}
+
+/** A slot for a key that has none yet: the plain drum as the chosen set makes it. */
+export function plainSlot(kit: Kit, key: number): KitSlot {
+  return structuredClone(baseFor(kit, key)) ?? newSlot(key, null, drumName(key));
 }
 
 export function newSlot(key: number, sample: string | null, name: string): KitSlot {
@@ -238,7 +254,7 @@ export function soundKey(kit: Kit, key: number, ready: (key: number) => boolean 
 
 /**
  * The slot that shapes a key's hit: its own, else (a key with neither a slot nor a partner's recording) its
- * partner's — the electric snare takes the snare's settings, the second kick the kick's.
+ * partner's — the electric snare takes the snare's settings, the second kick the kick's — else the chosen set's.
  */
 export function shapeFor(kit: Kit, key: number): KitSlot | undefined {
   const own = slotFor(kit, key);
@@ -248,7 +264,7 @@ export function shapeFor(kit: Kit, key: number): KitSlot | undefined {
     const partner = k !== key ? slotFor(kit, k) : undefined;
     if (partner) return partner;
   }
-  return undefined;
+  return baseFor(kit, key);
 }
 
 /**
@@ -259,11 +275,11 @@ export function shapingKey(kit: Kit, key: number): number {
   return soundKey(kit, key) ?? shapeFor(kit, key)?.key ?? key;
 }
 
-/** A key's own slot, made (the plain drum, untouched) when it has none. */
+/** A key's own slot, made (the plain drum as it sounds, untouched) when it has none. */
 export function ensureSlot(kit: Kit, key: number): KitSlot {
   let slot = slotFor(kit, key);
   if (!slot) {
-    slot = newSlot(key, null, drumName(key));
+    slot = plainSlot(kit, key);
     kit.slots.push(slot);
     kit.slots.sort((a, b) => a.key - b.key);
   }
@@ -285,7 +301,7 @@ export function rowName(kit: Kit, key: number): string {
 }
 
 export function sanitizeKit(raw: unknown): Kit {
-  const r = (raw && typeof raw === "object" ? raw : {}) as { slots?: unknown; mute?: unknown; solo?: unknown };
+  const r = (raw && typeof raw === "object" ? raw : {}) as { slots?: unknown; base?: unknown; mute?: unknown; solo?: unknown };
   const keyList = (v: unknown) => (Array.isArray(v) ? [...new Set(v.filter((k): k is number => Number.isInteger(k) && k >= 0 && k <= 127))].sort((a, b) => a - b) : []);
   if (!Array.isArray(r.slots)) return emptyKit();
   const num = (v: unknown, d: number, lo: number, hi: number) => (typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d);
@@ -332,9 +348,15 @@ export function sanitizeKit(raw: unknown): Kit {
     seen.add(slot.key);
     slots.push(slot);
   }
+  // (The set's slots are plain drums and nothing else: no recording, nothing laid under.)
+  const base = new Map<number, KitSlot>();
+  for (const s of Array.isArray(r.base) ? r.base : []) {
+    const slot = slotOf(s, true);
+    if (slot && !base.has(slot.key)) base.set(slot.key, { ...slot, sample: null });
+  }
   const mute = keyList(r.mute);
   const solo = keyList(r.solo);
-  return { slots: slots.sort((a, b) => a.key - b.key), ...(mute.length ? { mute } : {}), ...(solo.length ? { solo } : {}) };
+  return { slots: slots.sort((a, b) => a.key - b.key), ...(base.size ? { base: [...base.values()].sort((a, b) => a.key - b.key) } : {}), ...(mute.length ? { mute } : {}), ...(solo.length ? { solo } : {}) };
 }
 
 /**

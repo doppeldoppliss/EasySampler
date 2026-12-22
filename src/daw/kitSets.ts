@@ -1,10 +1,11 @@
 // 簡易ドラムのセット (design.md 99): the whole plain kit chosen at once — a real kit, an 808, a hard one — as a type
 // (kitTypes.ts) for each drum, and how much a strike's strength and its repeats change the sound. Like a type it is
-// no setting of its own: it sets what the slots hold, each drum can be changed after, and the set shown is the one
-// the drums hold, or none. Keys that play a recording are not touched, nor is any drum's パン, FX or what lies under it.
+// no setting of its own: it sets what the drums are, each can be changed after, and the set shown is the one the
+// drums hold, or none. It is laid under the slots for every GM key (Kit.base; design.md 100), so a drum the song first
+// strikes later is the set's as well; only drums that have a slot of their own are changed in place. Keys that play a recording are not touched, nor is any drum's パン, FX or what lies under it.
 
 import { drumKindOf, type DrumKind } from "../song/drumSynth";
-import { COMMON_KEYS, newSlot, shapeFor, slotFor, soundKey, type Kit, type KitSlot } from "./kit";
+import { COMMON_KEYS, newSlot, shapeFor, soundKey, type Kit, type KitSlot } from "./kit";
 import { chooseType, typeOf, typesFor, type DrumType } from "./kitTypes";
 import { drumName } from "../song/parts";
 
@@ -75,32 +76,31 @@ export function setType(set: KitSet, key: number): DrumType {
 /** A set's 揺らぎ on a key: none on a crash — struck once in a while, and every take of it kept is seconds long. */
 const varyOn = (set: KitSet, key: number) => (drumKindOf(key) === "cymbal" && key !== 51 && key !== 59 ? 0 : set.vary);
 
-/** The keys a set is for: the common drums, those the kit or the song has — but not one that plays a recording. */
+/** Every GM drum key. */
+export const GM_KEYS: readonly number[] = Array.from({ length: 47 }, (_, i) => 35 + i);
+
+/** The keys a set is shown by: the common drums, those the kit or the song has — but not one that plays a recording. */
 export function setKeys(kit: Kit, used: Iterable<number>): number[] {
   return [...new Set([...COMMON_KEYS, ...kit.slots.map((s) => s.key), ...used])].filter((key) => soundKey(kit, key) === null).sort((a, b) => a - b);
 }
 
 /**
  * Every plain drum made into the set's, each as loud as it was (chooseType; `level`: a hit as the kit balance measures
- * one). A key that has no slot and takes its partner's settings keeps taking them.
+ * one): those with a slot in place, the rest through the kit's base. A key that has no slot and takes its partner's
+ * settings keeps taking them.
  */
-export function applyKitSet(kit: Kit, set: KitSet, used: Iterable<number>, level: (key: number, slot: KitSlot) => number): void {
-  const keys = setKeys(kit, used);
-  // (Those with a slot first: what a partner without one plays follows from it.)
-  for (const key of [...keys.filter((k) => slotFor(kit, k)), ...keys.filter((k) => !slotFor(kit, k))]) {
-    let slot = slotFor(kit, key);
-    const type = setType(set, key);
-    if (!slot) {
-      if (shapeFor(kit, key)) continue;
-      if (type.id === "standard" && !set.velTone && !varyOn(set, key)) continue;
-      slot = newSlot(key, null, drumName(key));
-      kit.slots.push(slot);
-    }
-    chooseType(slot, type, (s) => level(key, s));
+export function applyKitSet(kit: Kit, set: KitSet, level: (key: number, slot: KitSlot) => number): void {
+  const make = (slot: KitSlot) => {
+    chooseType(slot, setType(set, slot.key), (s) => level(slot.key, s));
     slot.velTone = set.velTone;
-    slot.vary = varyOn(set, key);
-  }
-  kit.slots.sort((a, b) => a.key - b.key);
+    slot.vary = varyOn(set, slot.key);
+    return slot;
+  };
+  for (const slot of kit.slots) if (soundKey(kit, slot.key) === null) make(slot);
+  const plain = (key: number) => setType(set, key).id === "standard" && !set.velTone && !varyOn(set, key);
+  const base = GM_KEYS.filter((key) => !plain(key)).map((key) => make(newSlot(key, null, drumName(key))));
+  if (base.length) kit.base = base;
+  else delete kit.base;
 }
 
 /** The set the plain drums hold; null when they are of more than one, or changed by hand. */

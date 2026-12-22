@@ -3593,6 +3593,8 @@ export class RollPanel {
 
   /** Whether the page has a kit key's hit made (its recording's, or the plain drum's shaped by its slot: design.md 63). */
   kitSoundReady: (key: number) => boolean = () => true;
+  /** Before the engine is given the song again: the page makes what its notes now need (a drum struck for the first time). */
+  onBeforeLoad: () => void = () => {};
 
   /**
    * What the engine plays for each GM key: the kit's hit (by sample id) — a key's own, or its partner's recording —
@@ -4090,6 +4092,7 @@ export class RollPanel {
 
   /** The tracks to the engine again; a song playing goes on from where it is. */
   private reload(): void {
+    this.onBeforeLoad();
     const position = this.currentSec();
     this.client.loadTracks(this.startedAt !== null ? this.playSpecs() : this.trackSpecs());
     if (this.startedAt !== null) {

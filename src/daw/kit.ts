@@ -84,6 +84,50 @@ export interface KitSlot {
    * (A layer has no layers of its own.)
    */
   layers?: KitSlot[];
+  /**
+   * A recording that holds more than one strike (design.md 101): a drum of an imported kit, recorded from soft to
+   * hard, each strength a few times over. All of them are in the one recording, one after another; `start` and `end`
+   * are the usual strength's first, which is what plays wherever one hit is asked for.
+   */
+  strikes?: Strike[];
+  /** The kit it was imported from (its name): sounds of others' making, which may not be handed on (design.md 101). */
+  pack?: string;
+}
+
+/** One strength of a recording's strikes: played from this strength (0–1) up to the next one's; its takes (seconds) follow one another. */
+export interface Strike {
+  from: number;
+  takes: { start: number; end: number }[];
+}
+/** The most strengths, and takes of each, a key keeps. */
+export const STRIKES_MAX = 16;
+
+/** An imported kit as the project remembers it: its name, and what came with it about its use. */
+export interface KitPack {
+  name: string;
+  /** The licence and readme texts found in it ("" = none were). */
+  licence: string;
+}
+/** How much of a kit's licence text is kept (characters). */
+export const LICENCE_MAX = 40000;
+
+/** The recordings of imported kits among a kit's (its keys' own, and those laid under them). */
+export function packSampleIds(kit: Kit): string[] {
+  const ids = kit.slots.flatMap((s) => [s, ...(s.layers ?? [])]).flatMap((s) => (s.pack && s.sample ? [s.sample] : []));
+  return [...new Set(ids)];
+}
+
+/**
+ * A kit without the recordings of imported kits, to hand a project on (design.md 101): their keys keep everything
+ * else — the settings, which kit's sound it was — and play the plain drum until that kit is imported again.
+ */
+export function withoutPacks(kit: Kit): Kit {
+  const strip = (s: KitSlot): KitSlot => {
+    if (!s.pack) return s;
+    const { strikes: _, ...rest } = s;
+    return { ...rest, sample: null, start: 0, end: 0 };
+  };
+  return { ...kit, slots: kit.slots.map((s) => ({ ...strip(s), ...(s.layers ? { layers: s.layers.filter((l) => !l.pack) } : {}) })) };
 }
 
 /** How many sounds a key can have under its own. */
@@ -152,6 +196,8 @@ export interface Kit {
    * later does not change a song made with it. Absent: the plain drum of the key (標準).
    */
   base?: KitSlot[];
+  /** The kits sounds were imported from (design.md 101). */
+  packs?: KitPack[];
   /** Keys that do not sound in the song (design.md 87); the kit view's ▶ and the keyboard still play them. */
   mute?: number[];
   /** With any here, only these keys sound among the drums (a muted one stays silent), and the drum tracks count as soloed (model.ts soloOf). */
@@ -188,6 +234,12 @@ export function baseFor(kit: Kit, key: number): KitSlot | undefined {
   return kit.base?.find((s) => s.key === key);
 }
 
+/** A plain drum shaped as another slot is: a key that took its partner's settings gets a slot of its own. */
+export function plainCopy(from: KitSlot, key: number): KitSlot {
+  const { strikes: _, pack: __, ...rest } = structuredClone(from);
+  return { ...rest, key, sample: null, name: drumName(key) };
+}
+
 /** A slot for a key that has none yet: the plain drum as the chosen set makes it. */
 export function plainSlot(kit: Kit, key: number): KitSlot {
   return structuredClone(baseFor(kit, key)) ?? newSlot(key, null, drumName(key));
@@ -198,12 +250,12 @@ export function newSlot(key: number, sample: string | null, name: string): KitSl
 }
 
 const NAME_KEYS: [RegExp, number][] = [
-  [/open.?h|o\.?h\.?h|ohh|hat.?open|オープン/i, 46],
+  [/open.?h|o\.?h\.?h|ohh|(hat|hh).?open|オープン/i, 46],
   [/pedal|ペダル/i, 44],
   [/kick|bass.?drum|\bbd\b|キック|バスドラ/i, 36],
   [/snare|\bsd\b|snr|スネア/i, 38],
   [/clap|\bcp\b|クラップ|手拍子/i, 39],
-  [/rim|side.?stick|リム/i, 37],
+  [/rim|(side|cross).?stick|リム/i, 37],
   [/h\.?h|hi.?hat|hat|chh|ハイハット|ハット/i, 42],
   [/crash|クラッシュ/i, 49],
   [/ride|ライド/i, 51],
@@ -215,6 +267,11 @@ const NAME_KEYS: [RegExp, number][] = [
   [/splash|スプラッシュ/i, 55],
   [/china|チャイナ/i, 52],
 ];
+
+/** The drum a name says (a file's, a folder's), or null when it says none. */
+export function keyFromName(name: string): number | null {
+  return NAME_KEYS.find(([pattern]) => pattern.test(name))?.[1] ?? null;
+}
 
 /** The key a sound is likely for, from its name (a file name): the named drum, or the next common key not taken. */
 export function guessKey(name: string, taken: ReadonlySet<number>): number {
@@ -301,7 +358,7 @@ export function rowName(kit: Kit, key: number): string {
 }
 
 export function sanitizeKit(raw: unknown): Kit {
-  const r = (raw && typeof raw === "object" ? raw : {}) as { slots?: unknown; base?: unknown; mute?: unknown; solo?: unknown };
+  const r = (raw && typeof raw === "object" ? raw : {}) as { slots?: unknown; base?: unknown; packs?: unknown; mute?: unknown; solo?: unknown };
   const keyList = (v: unknown) => (Array.isArray(v) ? [...new Set(v.filter((k): k is number => Number.isInteger(k) && k >= 0 && k <= 127))].sort((a, b) => a - b) : []);
   if (!Array.isArray(r.slots)) return emptyKit();
   const num = (v: unknown, d: number, lo: number, hi: number) => (typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d);
@@ -340,7 +397,21 @@ export function sanitizeKit(raw: unknown): Kit {
       ...(o.fx && typeof o.fx === "object" ? { fx: sanitizeFx(o.fx) } : {}),
       ...(!layer && typeof o.balanced === "number" && Number.isFinite(o.balanced) ? { balanced: o.balanced } : {}),
       ...(layers.length ? { layers } : {}),
+      ...(typeof o.sample === "string" ? strikesOf(o.strikes) : {}),
+      ...(typeof o.pack === "string" && o.pack ? { pack: o.pack.slice(0, 200) } : {}),
     };
+  };
+  const strikesOf = (v: unknown): { strikes?: Strike[] } => {
+    if (!Array.isArray(v)) return {};
+    const strikes: Strike[] = [];
+    for (const x of v.slice(0, STRIKES_MAX) as { from?: unknown; takes?: unknown }[]) {
+      const takes = (Array.isArray(x?.takes) ? x.takes : [])
+        .slice(0, STRIKES_MAX)
+        .map((t: { start?: unknown; end?: unknown }) => ({ start: num(t?.start, 0, 0, 3600), end: num(t?.end, 0, 0, 3600) }))
+        .filter((t: { start: number; end: number }) => t.end > t.start);
+      if (takes.length) strikes.push({ from: num(x.from, 0, 0, 1), takes });
+    }
+    return strikes.length ? { strikes: strikes.sort((a, b) => a.from - b.from) } : {};
   };
   for (const s of r.slots) {
     const slot = slotOf(s, false);
@@ -354,9 +425,12 @@ export function sanitizeKit(raw: unknown): Kit {
     const slot = slotOf(s, true);
     if (slot && !base.has(slot.key)) base.set(slot.key, { ...slot, sample: null });
   }
+  const packs = (Array.isArray(r.packs) ? r.packs : []).flatMap((p: { name?: unknown; licence?: unknown }) =>
+    typeof p?.name === "string" && p.name ? [{ name: p.name.slice(0, 200), licence: typeof p.licence === "string" ? p.licence.slice(0, LICENCE_MAX) : "" }] : [],
+  );
   const mute = keyList(r.mute);
   const solo = keyList(r.solo);
-  return { slots: slots.sort((a, b) => a.key - b.key), ...(base.size ? { base: [...base.values()].sort((a, b) => a.key - b.key) } : {}), ...(mute.length ? { mute } : {}), ...(solo.length ? { solo } : {}) };
+  return { slots: slots.sort((a, b) => a.key - b.key), ...(base.size ? { base: [...base.values()].sort((a, b) => a.key - b.key) } : {}), ...(packs.length ? { packs } : {}), ...(mute.length ? { mute } : {}), ...(solo.length ? { solo } : {}) };
 }
 
 /**

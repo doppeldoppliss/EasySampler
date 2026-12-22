@@ -2070,3 +2070,44 @@ button.mix-auto {
   flex: 1 1 8em;
   overflow-wrap: anywhere;
 }
+
+/* 音源を取り込む (design.md 101): in the kit view, as the library is; a kit's licence is shown in full, in its own scroll. */
+.kit-import {
+  margin-top: 8px;
+}
+.kit-import-name {
+  overflow-wrap: anywhere;
+}
+.kit-import select {
+  max-width: 100%;
+}
+.kit-import .kit-list {
+  max-height: 50vh;
+  overflow-y: auto;
+}
+.kit-import-papers {
+  margin: 6px 0;
+}
+.kit-import-papers > summary {
+  cursor: pointer;
+}
+.kit-import-papers > pre {
+  max-height: 12em;
+  overflow: auto;
+  margin: 4px 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+.kit-import-may {
+  margin: 8px 0;
+}
+.pack-choice {
+  margin: 8px 0;
+  padding: 8px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+}

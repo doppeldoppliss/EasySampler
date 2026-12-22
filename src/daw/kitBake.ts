@@ -8,7 +8,7 @@ import { FxChain } from "../fx/chain";
 import { DEFAULT_FX, type FxSettings } from "../instrument/types";
 import { renderDrum, type DrumOptions } from "../song/drumSynth";
 import type { HitSet } from "../song/sounds";
-import { hitFx, type KitSlot } from "./kit";
+import { hitFx, type KitSlot, type Strike } from "./kit";
 
 /** Where 明るさ's shelf turns (Hz). */
 export const BRIGHT_HZ = 4000;
@@ -83,7 +83,7 @@ export function asRecording(hit: readonly Float32Array[], sampleRate: number): F
 export function hitSignature(key: number, shape: KitSlot | undefined, audio: HitAudio, outRate: number, bpm = 120): string {
   const s = shape;
   const rack = hitFx(s);
-  return JSON.stringify([key, audio ? s?.sample : null, outRate, s ? [audio ? [s.start, s.end, s.fade] : 0, s.gain, s.tune, s.decay, s.attackDb, s.bright, s.drive, s.pan, s.reverse, audio ? 0 : s.tone, s.velTone || 0, s.vary || 0, s.low || 0, audio ? [s.drop || 0, s.res ? [s.res, s.resNote, s.resSec] : 0] : 0] : 0, rack ? [rack, tempoSynced(rack) ? bpm : 0] : 0]);
+  return JSON.stringify([key, audio ? s?.sample : null, outRate, s ? [audio ? [s.start, s.end, s.fade] : 0, s.gain, s.tune, s.decay, s.attackDb, s.bright, s.drive, s.pan, s.reverse, audio ? 0 : s.tone, s.velTone || 0, s.vary || 0, s.low || 0, audio ? [s.drop || 0, s.res ? [s.res, s.resNote, s.resSec] : 0] : 0] : 0, rack ? [rack, tempoSynced(rack) ? bpm : 0] : 0, ...(audio && s?.strikes ? [s.strikes] : [])]);
 }
 
 /**
@@ -186,6 +186,7 @@ export function bakeHit(key: number, shape: KitSlot | undefined, audio: HitAudio
 export function bakeHits(key: number, shape: KitSlot | undefined, audio: HitAudio, outRate: number, resample: (x: Float32Array, ratio: number) => Float32Array, bpm = 120): HitSet {
   const tone = shape?.velTone || 0;
   const vary = shape?.vary || 0;
+  if (audio && shape?.strikes?.length) return bakeStrikes(key, shape, shape.strikes, audio, outRate, resample, bpm);
   const layers = shape && tone > 0 ? VELOCITY_LAYERS : [VELOCITY_LAYERS[1]];
   const takes = shape && vary > 0 ? TAKES : [TAKES[0]];
   return {
@@ -208,6 +209,55 @@ export function bakeHits(key: number, shape: KitSlot | undefined, audio: HitAudi
         return bakeHit(key, moved, audio, outRate, resample, bpm, take);
       }),
     ),
+  };
+}
+
+/** How a strike of `velocity` differs from the usual one with 強さで音色 at 100%: between the two VELOCITY_LAYERS around it. */
+function strengthOf(velocity: number): { brightDb: number; attackDb: number } {
+  const at = VELOCITY_LAYERS.findIndex((l) => l.velocity >= velocity);
+  if (at <= 0) return VELOCITY_LAYERS[at === 0 ? 0 : VELOCITY_LAYERS.length - 1];
+  const a = VELOCITY_LAYERS[at - 1];
+  const b = VELOCITY_LAYERS[at];
+  const t = (velocity - a.velocity) / (b.velocity - a.velocity);
+  return { brightDb: a.brightDb + t * (b.brightDb - a.brightDb), attackDb: a.attackDb + t * (b.attackDb - a.attackDb) };
+}
+
+/**
+ * The hits of a recording that holds many strikes (design.md 101): each made as any recording's hit is. The strengths
+ * are recordings of their own, so the engine goes from one to the next and never mixes two (`switched`: two
+ * recordings of a drum together cancel each other here and there). 強さで音色 moves each strength by where it lies,
+ * 揺らぎ each take by a take's share — neither makes more hits than were recorded, but for a drum recorded once.
+ */
+function bakeStrikes(key: number, shape: KitSlot, strikes: readonly Strike[], audio: HitAudio, outRate: number, resample: (x: Float32Array, ratio: number) => Float32Array, bpm: number): HitSet {
+  const tone = shape.velTone || 0;
+  const vary = shape.vary || 0;
+  // (One strength recorded: 強さで音色 makes its three of it, mixed as any one hit's are.)
+  const one = strikes.length === 1 && tone > 0;
+  const layers = one ? VELOCITY_LAYERS.map((l) => ({ ...l, takes: strikes[0].takes })) : strikes.map((s, i) => ({ velocity: s.from, ...strengthOf((s.from + (strikes[i + 1]?.from ?? 1)) / 2), takes: s.takes }));
+  return {
+    ...(one ? {} : { switched: true }),
+    velocities: layers.map((l) => l.velocity),
+    hits: layers.map((strength) => {
+      const takes = strength.takes.length === 1 && vary > 0 ? TAKES.map(() => strength.takes[0]) : strength.takes;
+      return takes.map((take, t) => {
+        const by = TAKES[t % TAKES.length];
+        return bakeHit(
+          key,
+          {
+            ...shape,
+            ...take,
+            bright: shape.bright + tone * strength.brightDb + vary * by.brightDb,
+            attackDb: shape.attackDb + tone * strength.attackDb,
+            tune: shape.tune + vary * by.tune,
+            gain: shape.gain * 10 ** ((vary * by.levelDb) / 20),
+          },
+          audio,
+          outRate,
+          resample,
+          bpm,
+        );
+      });
+    }),
   };
 }
 
@@ -313,6 +363,8 @@ export function withLayers(base: HitSet, under: readonly (readonly Float32Array[
 
 /** The hit as shaped among a key's hits: the usual strength's layer, its first take. */
 export function usualHit(set: HitSet): Float32Array[] {
+  // (Recorded strengths: the one the usual strength falls in.)
+  if (set.switched) return set.hits[Math.max(0, set.velocities.findLastIndex((v) => v <= USUAL_VELOCITY))][0];
   const at = set.velocities.indexOf(USUAL_VELOCITY);
   return set.hits[Math.max(0, at)][0];
 }

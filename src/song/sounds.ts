@@ -341,6 +341,11 @@ export class ChopSound implements TrackSound {
 export interface HitSet {
   velocities: number[];
   hits: Float32Array[][][];
+  /**
+   * The layers are recordings of their own (design.md 101): `velocities` are where each begins, and a strike plays
+   * the one it falls in, alone.
+   */
+  switched?: boolean;
 }
 /** What a drum row plays: one hit (its channels), or a set of them. */
 export type DrumHits = Float32Array[] | HitSet;
@@ -388,7 +393,7 @@ export class SampleSound implements TrackSound {
     const v = hits.velocities;
     let low = 0;
     while (low < v.length - 1 && velocity >= v[low + 1]) low++;
-    const mix = low < v.length - 1 && velocity > v[low] ? (velocity - v[low]) / (v[low + 1] - v[low]) : 0;
+    const mix = !hits.switched && low < v.length - 1 && velocity > v[low] ? (velocity - v[low]) / (v[low + 1] - v[low]) : 0;
     const take = this.take(row, hits.hits[low].length);
     const sample = hits.hits[low][take];
     if (!sample) return;

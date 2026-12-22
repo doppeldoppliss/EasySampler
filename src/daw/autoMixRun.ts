@@ -276,13 +276,15 @@ export function installAutoMix(deps: AutoMixDeps): void {
       // (With no slot of its own, a drum is as the chosen set makes it: design.md 100.)
       const slot = slotFor(project.kit, governs) ?? baseFor(project.kit, governs);
       const gain = slot?.gain ?? 1;
-      items.set(governs, { key: governs, levelDb: hitLevelDb(hit, deps.sampleRate()), gain, free: gain === 1 || slot?.balanced === gain, ...(slot?.sample ? {} : { targetDb: kitTargetDb(governs, slot?.tone) }) });
+      items.set(governs, { key: governs, levelDb: hitLevelDb(hit, deps.sampleRate()), gain, free: !slot?.pack && (gain === 1 || slot?.balanced === gain), ...(slot?.sample ? {} : { targetDb: kitTargetDb(governs, slot?.tone) }) });
     }
     const say = (text: string) => (rollPanel.info.textContent = text);
     if (items.size < 2) return say("ドラムトラックで鳴っている楽器が 2 つ以上ないので、キットの音量バランスは見ていません。");
     const { gains, anchor, downDb } = kitBalance([...items.values()]);
-    const kept = [...items.values()].filter((it) => !it.free).map((it) => `「${drumName(it.key)}」`);
-    const keptSays = kept.length ? ` 自分で音量を決めてある${kept.join("・")}はそのままです。` : "";
+    const imported = (it: BalanceItem) => !!slotFor(project.kit, it.key)?.pack;
+    const kept = [...items.values()].filter((it) => !it.free && !imported(it)).map((it) => `「${drumName(it.key)}」`);
+    // (An imported kit's drums are balanced by whoever made it: design.md 101.)
+    const keptSays = (kept.length ? ` 自分で音量を決めてある${kept.join("・")}はそのままです。` : "") + ([...items.values()].some(imported) ? " 取り込んだ音源の楽器は、その音源の音量のつり合いのままです。" : "");
     if (!gains.size) return say(`ドラムキットの楽器どうしの音量は、「${drumName(anchor!)}」を基準に目安の範囲に入っています(${items.size} 個を測りました)。${keptSays}`);
     rollPanel.updateKit((kit) => {
       // (One set by hand moves only with the whole kit, and stays the user's.)

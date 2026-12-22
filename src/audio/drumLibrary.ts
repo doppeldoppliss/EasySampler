@@ -99,7 +99,8 @@ export async function addDrumSound(id: string, slot: KitSlot, name: string, audi
     id,
     name: called,
     slot: soundOf(slot, called, audio ? id : null),
-    seconds: audio ? audio.channels[0].length / audio.sampleRate : 0,
+    // (A recording of many strikes: the usual one's.)
+    seconds: audio ? (slot.strikes ? slot.end - slot.start : audio.channels[0].length / audio.sampleRate) : 0,
     addedAt: Date.now(),
   };
   if (audio) await keep(`audio:${id}`, { name: called, sampleRate: audio.sampleRate, channels: audio.channels });

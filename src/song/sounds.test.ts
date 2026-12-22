@@ -134,6 +134,15 @@ describe("a drum row with more than one hit (design.md 68)", () => {
     expect(s.idle()).toBe(true);
   });
 
+  it("strengths that are recordings of their own: the one a strike falls in, alone", () => {
+    const s = new SampleSound();
+    s.rows = [{ switched: true, velocities: [0, 0.5], hits: [[flat(1)], [flat(4)]] }];
+    expect(play(s, 0, 0.3)).toBeCloseTo(0.3 * 1, 6);
+    expect(play(s, 0, 0.49)).toBeCloseTo(0.49 * 1, 6);
+    expect(play(s, 0, 0.5)).toBeCloseTo(0.5 * 4, 6);
+    expect(play(s, 0, 1)).toBeCloseTo(4, 6);
+  });
+
   it("two layers of different lengths: each to its own end", () => {
     const s = new SampleSound();
     s.rows = [{ velocities: [0, 1], hits: [[flat(1, 16)], [flat(1, 48)]] }];

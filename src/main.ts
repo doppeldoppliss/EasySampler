@@ -74,9 +74,11 @@ import { evenStems, type RenderTrack } from "./daw/songRender";
 import { renderOff } from "./daw/renderClient";
 import { installAutoMix } from "./daw/autoMixRun";
 import { writeMidi } from "./daw/midiWrite";
-import { baseFor, clearOwnSound, COMMON_KEYS, detectOnset, guessKey, kitSampleIds, LAYERS_MAX, hitFx, isShaped, KEY_FAMILIES, kitHears, toggleKitKey, newSlot, plainSlot, SHAPE_DEFAULT, SHAPE_RANGE, shapeFor, slotFor, soundKey, type Kit, type KitSlot, type ShapeKnob } from "./daw/kit";
-import { asRecording, bakeHit, bakeHits, hitSignature, layerShape, usualHit, withLayers, type HitAudio } from "./daw/kitBake";
+import { baseFor, clearOwnSound, COMMON_KEYS, detectOnset, guessKey, kitSampleIds, LAYERS_MAX, hitFx, isShaped, KEY_FAMILIES, kitHears, toggleKitKey, newSlot, packSampleIds, plainCopy, plainSlot, SHAPE_DEFAULT, SHAPE_RANGE, shapeFor, slotFor, soundKey, withoutPacks, type Kit, type KitSlot, type ShapeKnob } from "./daw/kit";
 import { hitLevelDb } from "./daw/kitBalance";
+import { droppedKit, ImportError, isKitFile, kitImportPanel } from "./ui/kitImportPanel";
+import type { ImportedDrum } from "./import/kitImport";
+import { asRecording, bakeHit, bakeHits, hitSignature, layerShape, usualHit, withLayers, type HitAudio } from "./daw/kitBake";
 import type { HitSet } from "./song/sounds";
 import { drumKindOf, TONE_KNOBS, TONE_RANGE, toneOf } from "./song/drumSynth";
 import { applyType, chooseType, typeOf, typesFor } from "./daw/kitTypes";
@@ -2004,6 +2006,10 @@ function openFiles(files: readonly File[]): void {
   }
   const isSettings = (f: File) => f.name.toLowerCase().endsWith(".json") || f.type === "application/json";
   const settings = files.filter(isSettings);
+  if (files.some((f) => isKitFile(f.name))) {
+    openKitImport(files.map((file) => ({ file })));
+    return;
+  }
   const midi = files.filter((f) => !isSettings(f) && isMidiFile(f));
   const audio = files.filter((f) => !isSettings(f) && !isMidiFile(f));
   const lastMidi = midi.at(-1);
@@ -2059,7 +2065,11 @@ async function switchProject(id: string): Promise<void> {
 /** A project file made but not yet shared (iPhone home-screen app: the share sheet needs a fresh tap). */
 let projectFileReady: { blob: Blob; fileName: string; at: number } | null = null;
 
-async function saveProjectFile(): Promise<void> {
+/**
+ * `packs`: whether the sounds of imported kits go into the file (design.md 101) — asked when there are any, for a
+ * file handed on hands their recordings on too.
+ */
+async function saveProjectFile(packs?: boolean): Promise<void> {
   if (SHARE_ONLY && projectFileReady && Date.now() - projectFileReady.at < 60_000) {
     const ready = projectFileReady;
     projectFileReady = null;
@@ -2071,8 +2081,16 @@ async function saveProjectFile(): Promise<void> {
     }
     return;
   }
+  if (packs === undefined && packSampleIds(rollPanel.kit).length) {
+    packChoice.hidden = false;
+    packChoice.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    return;
+  }
+  packChoice.hidden = true;
   await flushAll();
   const name = currentProject()?.name ?? "プロジェクト";
+  const project = rollPanel.snapshot();
+  if (packs === false) project.kit = withoutPacks(project.kit);
   const materials = [...library.values()].map(({ material: m, settings }) => ({
     id: m.id,
     name: m.name,
@@ -2082,14 +2100,14 @@ async function saveProjectFile(): Promise<void> {
   }));
   for (const [id, x] of longAudio) materials.push({ id, name: x.name, sampleRate: x.sampleRate, channels: x.channels, settings: null });
   // The kit's recordings travel as materials without settings (the song's kit lists them; they never join the material list).
-  for (const id of kitSampleIds(rollPanel.kit)) {
+  for (const id of kitSampleIds(project.kit)) {
     const audio = kitAudio.get(id);
     if (audio && !materials.some((m) => m.id === id)) materials.push({ id, name: audio.name, sampleRate: audio.sampleRate, channels: audio.channels, settings: null });
   }
-  const bytes = buildProjectFile({ name, project: rollPanel.snapshot(), materials });
+  const bytes = buildProjectFile({ name, project, materials });
   const fileName = `${safeBaseName(name)}${PROJECT_FILE_EXTENSION}`;
   const blob = new Blob([bytes], { type: "application/octet-stream" });
-  const size = `素材 ${materials.length} 個、${(bytes.byteLength / 1048576).toFixed(1)} MB`;
+  const size = `素材 ${materials.length} 個、${(bytes.byteLength / 1048576).toFixed(1)} MB${packs === false ? "、取り込んだ音源の音は入っていません" : ""}`;
   if (SHARE_ONLY && canShareFiles()) {
     try {
       await shareFile(blob, fileName, fileName);
@@ -2105,6 +2123,12 @@ async function saveProjectFile(): Promise<void> {
   downloadFile(blob, fileName);
   status.textContent = `「${fileName}」に保存しました(${size})。`;
 }
+
+/** Asked before a project with imported sounds is saved to a file. */
+const packChoice = el("div", { className: "pack-choice", hidden: true }, [
+  el("p", { className: "fine", textContent: "このプロジェクトには、取り込んだ音源の音が入っています。音源の音をほかの人に渡すことは、多くの利用規約で禁じられています。人に渡すファイルには、音を入れないでください(受け取った人が同じ音源を持っていれば、取り込み直すと同じ音で鳴ります)。" }),
+  el("div", { className: "row" }, [button("音を入れずに保存(人に渡す用)", "small primary", () => void saveProjectFile(false)), button("音も入れて保存(自分の控え用)", "small", () => void saveProjectFile(true))]),
+]);
 
 /** Whether two settings files (as kept) say the same, whenever they were saved. */
 function sameSettings(a: unknown, b: unknown): boolean {
@@ -2229,6 +2253,7 @@ async function openProjectPanel(): Promise<void> {
     room.textContent = `このブラウザの保存領域: ${megabytes(e.usage)} 使用 / 上限 約 ${megabytes(e.quota)}${share > 0.8 ? "。残りが少なくなっています。使っていないプロジェクトを削除するか、ファイルに保存してから削除してください。" : ""}`;
     room.classList.toggle("warn", share > 0.8);
   });
+  packChoice.hidden = true;
   projectDialog.replaceChildren(
     el("div", { className: "row" }, [el("span", { className: "control-label", textContent: "プロジェクト" }), el("span", { className: "spacer" }), button("閉じる", "small", () => (projectDialog.hidden = true))]),
     el("label", { className: "control" }, [el("span", { className: "control-label", textContent: "開いているプロジェクトの名前" }), nameInput]),
@@ -2243,6 +2268,7 @@ async function openProjectPanel(): Promise<void> {
         await switchProject(entry.id);
       }),
     ]),
+    packChoice,
     el("p", { className: "fine", textContent: "編集はこのブラウザに自動で保存されます。ファイルに保存すると、素材の音声・サンプリング済音源の設定・打ち込みが 1 つにまとまり、別の端末やブラウザで「ファイルから開く」で続きができます(ファイルはページにドロップしても開けます)。「新しいプロジェクト」は、今のプロジェクトの素材(サンプリング済音源つき)をそのまま使える状態で始まります。" }),
     el("div", { className: "project-list" }, rows),
     room,
@@ -2304,6 +2330,8 @@ function bakePlan(plan: HitPlan, bpm: number): HitSet {
   );
 }
 
+const hitBytes = (set: HitSet) => set.hits.flat(2).reduce((n, c) => n + 4 * c.length, 0);
+
 /** Hits of a kit that is not the one the engine plays (a snapshot the automatic mixing tries a setting on), by signature. */
 const triedHits = new Map<string, HitSet>();
 
@@ -2319,8 +2347,13 @@ function drumHits(project: { kit: Kit; bpm: number }, key: number): HitSet | nul
   let made = triedHits.get(sig);
   if (!made) {
     made = bakePlan(plan, project.bpm);
-    if (triedHits.size >= 32) triedHits.delete(triedHits.keys().next().value!);
     triedHits.set(sig, made);
+    // (An imported drum's hits are tens of MB: they are held to a size too.)
+    for (let bytes = [...triedHits.values()].reduce((n, h) => n + hitBytes(h), 0); triedHits.size > 1 && (triedHits.size > 32 || bytes > 96e6); ) {
+      const [oldest, hits] = triedHits.entries().next().value!;
+      triedHits.delete(oldest);
+      bytes -= hitBytes(hits);
+    }
   }
   return made;
 }
@@ -2358,6 +2391,12 @@ function rebuildKit(force = false): void {
     // sounds it. All its strengths and takes, for 47 drums, would be 50 MB: fillKit makes them when it is struck.)
     if (plan.shape && plan.shape === baseFor(kit, key) && !used.has(key) && !kitTried.has(key) && (plan.shape.velTone || plan.shape.vary)) {
       plan = { ...plan, shape: { ...plan.shape, velTone: 0, vary: 0 }, sig: `lite:${plan.sig}` };
+      kitLite.add(key);
+    }
+    // (So is an imported drum's: its usual strike.)
+    if (plan.audio && plan.shape?.strikes && !used.has(key) && !kitTried.has(key)) {
+      const { strikes: _, ...one } = plan.shape;
+      plan = { ...plan, shape: { ...one, velTone: 0, vary: 0 }, sig: `lite:${plan.sig}` };
       kitLite.add(key);
     }
     const { sig } = plan;
@@ -2424,17 +2463,139 @@ async function addKitSound(key: number, name: string, channels: Float32Array[], 
   const fresh = { ...newSlot(key, id, name), start: detectOnset(channels, sampleRate) };
   rollPanel.updateKit((kit) => {
     const slot = slotFor(kit, key);
-    if (slot) Object.assign(slot, fresh);
-    else kit.slots.push(fresh);
+    if (slot) {
+      // (It is no longer the imported kit's sound: design.md 101.)
+      delete slot.strikes;
+      delete slot.pack;
+      Object.assign(slot, fresh);
+    } else kit.slots.push(fresh);
   });
   forgetKitAudioIfUnused(old);
 }
 
 function forgetKitAudioIfUnused(id: string | null): void {
   if (!id || kitSampleIds(rollPanel.kit).includes(id)) return;
+  if (kitImportUndo?.ids.includes(id)) {
+    // (Taking the import back may still want it: let go at the next start.)
+    void kept(KIT_REPLACED).then((ids) => keep(KIT_REPLACED, [...new Set([...(Array.isArray(ids) ? ids : []), id])]));
+    return;
+  }
   kitAudio.delete(id);
   // The song that no longer lists it is saved first, so a page ended in between never points at missing audio.
   void rollPanel.flush().then(() => whenSaved()).then(() => forget(`audio:${id}`));
+}
+// ---- 音源を取り込む (design.md 101)
+
+/** The kit before the last import, and its recordings: held until the next import, or the page's end. */
+let kitImportUndo: { before: Kit; ids: string[] } | null = null;
+/** Recordings an import replaced, by id: they are let go at the next start (until then the import can be taken back). */
+const KIT_REPLACED = "kitReplaced";
+
+/** Imported drums onto their keys, all at once. A key that had this kit's sound before keeps its 音作り. */
+async function applyKitImport(drums: readonly ImportedDrum[], pack: { name: string; licence: string }): Promise<void> {
+  const made = drums.map((d) => ({ ...d, id: newMaterialId(), audio: { name: d.label, sampleRate: client.sampleRate, channels: d.made.channels } }));
+  // (Written first: a full disk is found before anything has changed.)
+  for (const [i, d] of made.entries()) {
+    if (await keep(`audio:${d.id}`, d.audio)) continue;
+    for (const x of made.slice(0, i)) await forget(`audio:${x.id}`);
+    throw new ImportError("ブラウザに保存できませんでした。空き容量が足りないかもしれません。「大きさ」を小さくするか、使っていないプロジェクトを削除してください。キットは変わっていません。");
+  }
+  await letReplacedGo();
+  const before = structuredClone(rollPanel.kit);
+  kitImportUndo = { before, ids: kitSampleIds(before) };
+  for (const d of made) kitAudio.set(d.id, d.audio);
+  rollPanel.updateKit((kit) => {
+    for (const { key, label, id, made: m } of made) {
+      const old = slotFor(kit, key);
+      const { strikes: _, ...own } = old?.pack === pack.name ? old : { ...newSlot(key, id, label), ...(old?.layers ? { layers: old.layers } : {}) };
+      const slot: KitSlot = { ...own, sample: id, name: label, start: m.start, end: m.end, pack: pack.name, ...(m.strikes ? { strikes: m.strikes } : {}) };
+      kit.slots = [...kit.slots.filter((s) => s.key !== key), slot];
+    }
+    const used = new Set(kit.slots.flatMap((s) => [s, ...(s.layers ?? [])]).map((s) => s.pack));
+    kit.packs = [...(kit.packs ?? []).filter((p) => p.name !== pack.name && used.has(p.name)), pack];
+  });
+  askToPersist();
+  await flushAll();
+  await keep(KIT_REPLACED, kitImportUndo.ids.filter((id) => !kitSampleIds(rollPanel.kit).includes(id)));
+}
+/** The recordings the import before replaced are let go. */
+async function letReplacedGo(): Promise<void> {
+  kitImportUndo = null;
+  const ids = (await kept(KIT_REPLACED)) as string[] | undefined;
+  if (!Array.isArray(ids) || !ids.length) return;
+  const inKit = kitSampleIds(rollPanel.kit);
+  for (const id of ids) {
+    if (inKit.includes(id)) continue;
+    kitAudio.delete(id);
+    await forget(`audio:${id}`);
+  }
+  await forget(KIT_REPLACED);
+}
+const kitImportBack = armedButton(
+  "取り込みを元に戻す",
+  "もう一度押すと戻す",
+  "small",
+  () => {
+    const undo = kitImportUndo;
+    if (!undo) return;
+    void (async () => {
+      await forget(KIT_REPLACED);
+      const now = kitSampleIds(rollPanel.kit);
+      kitImportUndo = null;
+      rollPanel.updateKit((k) => {
+        for (const field of Object.keys(k)) delete (k as unknown as Record<string, unknown>)[field];
+        Object.assign(k, undo.before);
+      });
+      for (const id of now) forgetKitAudioIfUnused(id);
+      kitStatus.textContent = "取り込む前のキットに戻しました。";
+    })();
+  },
+  "取り込む前のドラムキットに戻します(取り込んだあとにキットで変えたことも戻ります)。ページを閉じるまで戻せます",
+);
+const plainLevels = new Map<number, number>();
+const packDecoders = new Map<number, OfflineAudioContext>();
+const kitImport = kitImportPanel({
+  ios: IOS,
+  keys: () => GM_RANGE,
+  sampleRate: () => client.sampleRate,
+  resample,
+  decode: async (bytes, sampleRate) => {
+    // (At the file's own rate where that is known: a kit counts in the file's samples.)
+    let context = packDecoders.get(sampleRate);
+    if (!context) packDecoders.set(sampleRate, (context = new OfflineAudioContext(1, 1, sampleRate)));
+    const buffer = await context.decodeAudioData(bytes.buffer);
+    return { sampleRate: buffer.sampleRate, channels: [...Array(Math.min(2, buffer.numberOfChannels)).keys()].map((c) => buffer.getChannelData(c)) };
+  },
+  plainDb: (key) => {
+    let db = plainLevels.get(key);
+    if (db === undefined) plainLevels.set(key, (db = hitLevelDb(bakeHit(key, undefined, null, client.sampleRate, resample, rollPanel.bpm), client.sampleRate)));
+    return db;
+  },
+  hear: (channels, sampleRate) => client.playBuffer(channels, sampleRate),
+  apply: applyKitImport,
+});
+/** A kit's files, chosen or dropped anywhere on the page. */
+function openKitImport(files: { file: File; path?: string }[]): void {
+  if (view !== "kit") setView("kit");
+  void kitImport.open(files);
+}
+/** The imported kits in this one, each with what came with it about its use. */
+const kitPacks = el("div", { className: "kit-packs" });
+function showKitPacks(): void {
+  kitImportBack.hidden = !kitImportUndo;
+  const kit = rollPanel.kit;
+  const slots = kit.slots.flatMap((s) => [s, ...(s.layers ?? [])]);
+  kitPacks.replaceChildren(
+    ...[...new Set(slots.flatMap((s) => (s.pack ? [s.pack] : [])))].map((name) => {
+      const own = slots.filter((s) => s.pack === name);
+      const lost = own.filter((s) => !s.sample).length;
+      const licence = kit.packs?.find((p) => p.name === name)?.licence;
+      return el("details", { className: "fine kit-import-papers" }, [
+        el("summary", { textContent: `取り込んだ音源「${name}」(${own.length} 個)${lost ? `: ${lost} 個は音が入っていません。同じ音源を取り込むと鳴ります` : ""}` }),
+        el("pre", { textContent: licence || "利用規約のファイルは付いていませんでした。配布元で確かめてください。", tabIndex: 0 }),
+      ]);
+    }),
+  );
 }
 rollPanel.kitSoundReady = (key) => kitBuffers.has(key);
 rollPanel.recordingOf = (id) => library.get(id)?.material ?? longAudio.get(id) ?? null;
@@ -2659,6 +2820,13 @@ function kitWave(key: number, slot: KitSlot, audio: { sampleRate: number; channe
  * What a kit row says it plays: its sound, or its partner's (an electric snare playing the snare's), or the plain
  * drum; with how often the song strikes it, and which partners play this sound too.
  */
+/** A recording of many strikes, in words; null for one of one. */
+function strikesText(slot: KitSlot): string | null {
+  if (!slot.strikes) return null;
+  const takes = Math.max(...slot.strikes.map((s) => s.takes.length));
+  return [slot.strikes.length > 1 ? `強さ ${slot.strikes.length} 段` : "", takes > 1 ? `${takes} 回ぶん` : ""].filter(Boolean).join("・");
+}
+
 function kitSoundText(key: number, own: string | null, used: Map<number, number>): string {
   const kit = rollPanel.kit;
   const count = used.get(key);
@@ -2701,7 +2869,7 @@ function kitShapeFold(key: number, own: KitSlot | undefined, plain: boolean): HT
     rollPanel.updateKit((k) => {
       let target = slotFor(k, key);
       if (!target) {
-        target = { ...structuredClone(shown), key, sample: null, name: drumName(key) };
+        target = plainCopy(shown, key);
         k.slots.push(target);
       }
       apply(target);
@@ -2825,7 +2993,7 @@ function kitTypeSelect(key: number, own: KitSlot | undefined, audio: HitAudio = 
     rollPanel.updateKit((k) => {
       let target = slotFor(k, key);
       if (!target) {
-        target = shown ? { ...structuredClone(shown), key, sample: null, name: drumName(key) } : newSlot(key, null, drumName(key));
+        target = shown ? plainCopy(shown, key) : newSlot(key, null, drumName(key));
         k.slots.push(target);
       }
       // (As loud as it was: the hit before and after, measured as the kit balance measures one.)
@@ -2844,7 +3012,7 @@ function openDrumFx(key: number): void {
   // (A key that played with its partner's settings gets its own slot, from them.)
   if (!slotFor(rollPanel.kit, key)) {
     const from = shapeFor(rollPanel.kit, key);
-    rollPanel.kit.slots.push(from ? { ...structuredClone(from), key, sample: null, name: drumName(key) } : newSlot(key, null, drumName(key)));
+    rollPanel.kit.slots.push(from ? plainCopy(from, key) : newSlot(key, null, drumName(key)));
   }
   fxTarget = "drum";
   fxDrum = key;
@@ -2875,7 +3043,7 @@ function slotToLayer(kit: Kit, key: number): KitSlot {
   let slot = slotFor(kit, key);
   if (!slot) {
     const like = soundKey(kit, key) === null ? shapeFor(kit, key) : undefined;
-    slot = like ? { ...structuredClone(like), key, sample: null, name: drumName(key) } : newSlot(key, null, drumName(key));
+    slot = like ? plainCopy(like, key) : newSlot(key, null, drumName(key));
     kit.slots.push(slot);
   }
   return slot;
@@ -3161,7 +3329,7 @@ function renderKitPanel(): void {
     const parts: HTMLElement[] = [
       el("span", { className: "kit-key num", textContent: `${pitchLabel(key)}` }),
       el("strong", { className: "kit-drum", textContent: drumName(key) }),
-      el("span", { className: "fine kit-name", textContent: kitSoundText(key, slot?.sample ? `${slot.name}(${lengthSec.toFixed(2)} 秒)` : null, used) }),
+      el("span", { className: "fine kit-name", textContent: kitSoundText(key, slot?.sample ? `${slot.name}(${strikesText(slot) ?? `${lengthSec.toFixed(2)} 秒`})` : null, used) + (slot?.pack && !slot.sample ? `(「${slot.pack}」の音は、このプロジェクトに入っていません)` : "") }),
       play,
       mute,
       solo,
@@ -3173,7 +3341,8 @@ function renderKitPanel(): void {
       gain.dataset.kitField = `${key}:音量`;
       gain.addEventListener("change", () => edit((s) => (s.gain = Number(gain.value))));
       gain.addEventListener("dblclick", () => edit((s) => (s.gain = 1)));
-      parts.push(
+      // (A recording of many strikes has a cut for each: they are not moved by hand.)
+      const cut = slot.strikes ? [] : [
         kitWave(key, slot, audio!),
         button("頭を合わせる", "small", () => {
           edit((s) => (s.start = detectOnset(audio!.channels, audio!.sampleRate)));
@@ -3181,6 +3350,9 @@ function renderKitPanel(): void {
         }),
         number("始まり ms", slot.start, (s, v) => (s.start = Math.min(v, lengthSec)), "録音のどこから鳴らすか"),
         number("終わり ms", slot.end, (s, v) => (s.end = v), "どこまで鳴らすか(0 = 最後まで)"),
+      ];
+      parts.push(
+        ...cut,
         number("フェード ms", slot.fade, (s, v) => (s.fade = v), "終わりを何ミリ秒かけて消すか"),
         el("label", { className: "inline fine" }, ["音量 ", gain]),
         armedButton(
@@ -3229,6 +3401,8 @@ function renderKitPanel(): void {
       e.preventDefault();
       e.stopPropagation();
       row.classList.remove("drop");
+      const pack = droppedKit(e.dataTransfer, true);
+      if (pack) return void pack.then(openKitImport);
       const files = [...(e.dataTransfer?.files ?? [])];
       if (files[0]) void addKitFiles([files[0]], key);
     });
@@ -3240,6 +3414,7 @@ function renderKitPanel(): void {
   kitAddKey.replaceChildren(el("option", { value: "", textContent: "(鍵を選ぶ)" }), ...GM_RANGE.filter((k) => !keys.includes(k)).map((k) => el("option", { value: String(k), textContent: `${pitchLabel(k)} ${drumName(k)}` })));
   kitTabInfo.textContent = `自分の音 ${kit.slots.filter((x) => x.sample).length}`;
   showKitSet();
+  showKitPacks();
 }
 kitAddKey.addEventListener("change", () => {
   const key = Number(kitAddKey.value);
@@ -3430,11 +3605,15 @@ const kitPanel = el("section", { className: "panel kit-panel" }, [
     el("span", { className: "control-label", textContent: "ドラムキット" }),
     button("ドラムの音を追加(複数可)", "small primary", () => kitFileInput.click()),
     button("＋ ドラムの音ライブラリ", "small", () => void toggleDrumLibrary()),
+    button("音源を取り込む(SFZ・SF2・WAV)", "small", () => kitImport.toggle()),
+    kitImportBack,
     kitFileInput,
     kitOneInput,
     kitLayerInput,
   ]),
   drumLibraryBox,
+  kitImport.element,
+  kitPacks,
   el("p", {
     className: "fine help",
     textContent: "鍵(GM ドラムの配置)ごとに 1 つの音を、録音どおりに 1 回鳴らします。ファイル名(kick・snare・hihat・clap・crash など)から鍵を自動で決めます。行にファイルをドロップするとその鍵に入ります。素材の画面で波形を選んで「ドラムキットへ」でも送れます。音のない鍵は簡易ドラム(合成)で鳴ります。「簡易ドラムのセット」で生ドラム・EDM・808 風などをまとめて選べ、行の「種類」で楽器ごとに選べます。選ぶと「音作り」のつまみがまとめて変わり、そこから手で直せます。入れた音は「響き」で鳴り方(太く、胴鳴りを足す、タイトなど)を選べます。どの鍵も「音作り」で、高さ・長さ・アタック・明るさ・太さ・歪み・パン・逆再生を楽器ごとに変えられます(簡易ドラムは音色のつまみと音量も。入れた音は、頭の音程の落ち方と、決めた高さで鳴り続ける「共鳴」も)。「強さで音色」は音符の強さで音色も変え、「揺らぎ」は連打を毎回少し違う音にします。「音作り」の中の「FX」で、EQ・コンプ・ディレイ・リバーブなどもその楽器だけにかけられます。ドラムトラックの FX は、その後ろに全体へかかります。この画面では鍵盤がキットを鳴らします。",
@@ -5102,7 +5281,10 @@ fileInput.addEventListener("change", () => {
 document.addEventListener("dragover", (event) => event.preventDefault());
 document.addEventListener("drop", (event) => {
   event.preventDefault();
-  openFiles([...(event.dataTransfer?.files ?? [])]);
+  // (A folder is a drum kit only where the kit is being made.)
+  const kit = droppedKit(event.dataTransfer, view === "kit");
+  if (kit) void kit.then(openKitImport);
+  else openFiles([...(event.dataTransfer?.files ?? [])]);
 });
 
 // ---------------------------------------------------------------- editor & keys
@@ -5335,6 +5517,7 @@ void (async () => {
     safeSession(NOTICE_KEY, null);
   }
   await loadKitAudio();
+  void letReplacedGo();
   // The kit's sounds are in: the tracks are given them (they played the plain drums until now), the keyboard too.
   rollPanel.updateKit(() => {});
 })();

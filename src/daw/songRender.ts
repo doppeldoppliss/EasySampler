@@ -6,6 +6,7 @@ import { matchLoudness } from "../audio/loudness";
 import type { LongVibrato, NoteBends, PreparedSource } from "../engine/engine";
 import { FxChain } from "../fx/chain";
 import type { AmpOver, FxSettings, InstrumentParams, Markers, NoteFades } from "../instrument/types";
+import type { Drumize } from "../engine/drumize";
 import type { SeqNote } from "../song/parts";
 import { SongPlayer, type AutoPoint, type PlayerTrack, type Room, type TrackSound } from "../song/player";
 import { BackingSound, ChopSound, ClipSound, EngineSound, SampleSound, type ClipSpec, type DrumHits } from "../song/sounds";
@@ -42,6 +43,8 @@ export interface RenderTrack {
   stop?: boolean | null;
   /** The track's own 強弱の効き方 and 音の消え方, in place of its cuts' (null or absent = each cut's own). */
   amp?: AmpOver | null;
+  /** ドラム化 (null or absent = none). */
+  drumize?: Drumize | null;
   /** 長い音にビブラート (null or absent = off). */
   vibrato?: LongVibrato | null;
   /** しゃくり・フォール (null or absent = off). */
@@ -174,6 +177,7 @@ export async function renderSong(input: SongRenderInput, progress?: (share: numb
     sound.setFades?.(t.fades ?? null);
     sound.setStop?.(t.stop ?? null);
     sound.setAmp?.(t.amp ?? null);
+    sound.setDrumize?.(t.drumize ?? null);
     sounds.push(sound);
     tracks.push({ id: t.id, sound, notes: t.notes, kicks: !!t.samples, fx: t.fx, gain: t.gain, pan: t.pan, mute: t.mute, solo: t.solo, volumeAuto: t.volumeAuto, panAuto: t.panAuto });
   }

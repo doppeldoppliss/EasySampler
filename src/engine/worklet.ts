@@ -187,6 +187,7 @@ class EngineProcessor extends AudioWorkletProcessor {
       if (sound instanceof EngineSound || sound instanceof ChopSound) {
         sound.setStop(t.stop ?? null);
         sound.setAmp(t.amp ?? null);
+        sound.setDrumize(t.drumize ?? null);
       }
       if (sound instanceof BackingSound) sound.setPreset(t.synth);
       if (sound instanceof EngineSound && sound.instrument !== t.instrument) this.apply(sound, t.instrument);
@@ -235,6 +236,8 @@ class EngineProcessor extends AudioWorkletProcessor {
         this.liveChop.setStop(message.stop ?? null);
         this.live.setAmp(message.amp ?? null);
         this.liveChop.setAmp(message.amp ?? null);
+        this.live.setDrumize(message.drumize ?? null);
+        this.liveChop.setDrumize(message.drumize ?? null);
         // A 音階セット track: the keys go to its names' cuts (what was held on the other lets go).
         if (message.chop) {
           this.setChop(this.liveChop, message.chop);
@@ -294,6 +297,7 @@ class EngineProcessor extends AudioWorkletProcessor {
         this.preview.setFades(message.fades ?? null);
         this.preview.setStop(message.stop ?? null);
         this.preview.setAmp(message.amp ?? null);
+        this.preview.setDrumize(message.drumize ?? null);
         this.preview.noteOn(message.note, 0.8);
         this.previewNote = message.note;
         this.previewLeft = Math.round(message.sec * sampleRate);

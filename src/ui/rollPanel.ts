@@ -14,6 +14,7 @@ import { FINENESS, soundHeads, type Fineness, type SoundHead } from "../analysis
 import { sourceAt, stretches } from "../song/warp";
 import { RATE_MAX, RATE_MIN } from "../song/stretch";
 import { peaksOf } from "./peaks";
+import { DrumizePanel } from "./drumizePanel";
 import type { TrackSpec } from "../engine/messages";
 import {
   autoToSec,
@@ -597,6 +598,20 @@ export class RollPanel {
     el("label", { className: "inline", title: "音符の強弱(下の欄の「強弱」)を、どれだけ音量に効かせるか。0% はどの強さでも同じ音量、100% は強弱どおり" }, ["強弱の効き方 ", this.velSensSelect]),
     el("label", { className: "inline", title: "鳴り始めから音量がだんだん下がる形にするか(打楽器・ピアノ・ベルのような音)、音符の間鳴り続けるか。秒数は聞こえなくなるまでの目安" }, ["音の消え方 ", this.decaySelect]),
   ]);
+  // ドラム化 (design.md 116): the track's cuts struck like a drum.
+  private readonly drumizePanel = new DrumizePanel((d) => {
+    this.track.drumize = d;
+    this.showFades();
+    this.showDrumGuess();
+    this.reload();
+    this.renderTracks();
+    this.renderMix();
+    this.onLiveChange();
+    this.scheduleSave();
+    this.commit();
+    // (Heard at once, on a note the track plays — while the song is not playing it.)
+    if (!this.playing) this.strike();
+  });
   private readonly fadesRow = el("div", { className: "track-options track-fades" }, [
     this.ampRow,
     this.noteEndRow,
@@ -1175,6 +1190,7 @@ export class RollPanel {
       }, "長い音声(原曲・オフボーカルなど)を、曲の頭から鳴る音声トラックとして置きます(音程の解析はしません)"), this.longInput]),
       this.longList,
       this.padList,
+      this.drumizePanel.element,
       this.fadesRow,
       this.glideRow,
       el("div", { className: "row roll-defaults" }, [
@@ -1413,6 +1429,10 @@ export class RollPanel {
   /** フェード: the selected track's own fades (shown for a track of cuts or clips). */
   private showFades(): void {
     const t = this.track;
+    // (ドラム化: for a track that plays cuts.)
+    const cutTrack = t.kind === "melodic" && !!t.instrument && t.instrument !== BACKING;
+    this.drumizePanel.element.hidden = !cutTrack;
+    this.drumizePanel.show(cutTrack ? t.drumize : null);
     this.fadesRow.hidden = !hasFades(t);
     if (!hasFades(t)) return;
     const audio = t.kind === "audio";
@@ -1448,6 +1468,8 @@ export class RollPanel {
     const set = t.instrument === CHOP;
     this.noteEndNote.textContent = !cuts.length
       ? ""
+      : t.drumize
+        ? over === true ? "ドラム化した音も、音符の終わりで止まります。" : "ドラム化した音は、音符が終わっても自分の長さで鳴り切ります(「止める」にすると音符の終わりで止まります)。"
       : set
         ? ringing === 0
           ? `割り当てた ${cuts.length} 個とも、音符の終わりで止まります${over === false && held ? "(伸ばす音源は鳴らし切れません)" : ""}。`
@@ -1461,7 +1483,7 @@ export class RollPanel {
             : "音符の終わりで止まります。";
     // (A cut that plays on: nothing ends at the note's end, so the 終わり fade has nothing to do.)
     this.fadesWarn.textContent =
-      t.fades.out && ringing ? `${set ? `割り当てた音源のうち ${ringing} 個は` : "この音源は"}録音の終わりまで鳴るので、「終わり」はかかりません(「音符の終わりで」を「止める」にするとかかります)。` : "";
+      t.fades.out && ringing && !t.drumize ? `${set ? `割り当てた音源のうち ${ringing} 個は` : "この音源は"}録音の終わりまで鳴るので、「終わり」はかかりません(「音符の終わりで」を「止める」にするとかかります)。` : "";
   }
 
   private showHarmony(): void {
@@ -2031,7 +2053,8 @@ export class RollPanel {
   /** A drum part on this melodic track (design.md 59), or null. */
   drumGuessOf(i: number): DrumGuess | null {
     const t = this.project.tracks[i];
-    if (!t || t.kind !== "melodic" || t.role) return null;
+    // (ドラム化: its cuts are the drum already.)
+    if (!t || t.kind !== "melodic" || t.role || t.drumize) return null;
     return drumGuess(t.notes, songScale(this.project.tracks));
   }
 
@@ -2053,6 +2076,7 @@ export class RollPanel {
     const g = this.drumGuessOf(i);
     t.kind = "drum";
     t.instrument = null;
+    t.drumize = null;
     t.glide = 0;
     t.harmony = { ...t.harmony, on: false };
     t.vibrato = { ...t.vibrato, on: false };
@@ -4316,6 +4340,17 @@ export class RollPanel {
   }
 
   // ------------------------------------------------------------- playback
+
+  /** One hit of the selected track, on the note it plays most (its cut's own pitch while it has none). */
+  private strike(): void {
+    const t = this.track;
+    const count = new Map<number, number>();
+    for (const n of t.notes) count.set(n.pitch, (count.get(n.pitch) ?? 0) + 1);
+    const most = [...count].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const first = t.instrument === CHOP ? t.chop.slots.findIndex((x) => x !== null) : -1;
+    const root = playsCut(t) ? this.options.find((o) => o.id === t.instrument)?.root : undefined;
+    this.preview(Math.round(most ?? root ?? (first >= 0 ? 60 + first : 60)));
+  }
 
   private preview(pitch: number): void {
     if (this.playing || this.track.kind === "audio") return;

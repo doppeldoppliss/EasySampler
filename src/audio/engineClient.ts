@@ -236,7 +236,7 @@ export class EngineClient {
   setLive(instrument: string | null, fx: FxSettings | null, master = false, chop: ChopSpec | null = null, play: PlayOver = {}): void {
     if (instrument) this.liveInstrument = instrument;
     this.pending = this.pending.filter((m) => m.type !== "live");
-    this.post({ type: "live", instrument, fx, master, chop, fades: play.fades ?? null, stop: play.stop ?? null, amp: play.amp ?? null });
+    this.post({ type: "live", instrument, fx, master, chop, fades: play.fades ?? null, stop: play.stop ?? null, amp: play.amp ?? null, drumize: play.drumize ?? null });
   }
 
   /**

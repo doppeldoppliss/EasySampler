@@ -35,6 +35,7 @@
 import { normalizeRemoved, playedParts } from "../instrument/layout";
 import { DECAY_CHOICES, DECAY_RELEASE_SEC, DECAY_TO_SILENCE, fadeSec, type AmpOver, type InstrumentParams, type Markers, type NoteFades } from "../instrument/types";
 import { ForceState, vocoderBands } from "./force";
+import { bodyPitch, drumizeAt, DrumHit, measureCut, type DrumCut, type Drumize, type DrumizeKnobs } from "./drumize";
 
 export interface PreparedSource {
   /** The engine's sample rate (the material was resampled to it). */
@@ -315,6 +316,9 @@ class Voice {
   readonly forced = new Float32Array(BLOCK);
   readonly bufL = new Float32Array(BLOCK);
   readonly bufR = new Float32Array(BLOCK);
+  /** ドラム化 (design.md 116): whether this note is struck, and its state (made at the first note that is). */
+  struck = false;
+  hit: DrumHit | null = null;
 }
 
 export class Engine {
@@ -364,6 +368,12 @@ export class Engine {
   private stopOver: boolean | null = null;
   /** The track's own 強弱の効き方 and 音の消え方, in place of the instrument's (null: the instrument's). */
   private ampOver: AmpOver | null = null;
+  /** The track's ドラム化 as it works at its amount (null: none), that amount, and the cut as it takes it (null: not worked out yet). */
+  private drum: DrumizeKnobs | null = null;
+  private drumAmount = 1;
+  private drumCut: DrumCut | null = null;
+  private readonly drumGain = new Float32Array(BLOCK);
+  private readonly next = () => this.random();
   /** 長い音にビブラート (a song track's setting; null = off): notes written at least `minSec` long get it. */
   private longVibrato: LongVibrato | null = null;
   /** しゃくり・フォール (a song track's setting; null = off). */
@@ -385,6 +395,7 @@ export class Engine {
   setSource(source: PreparedSource | null): void {
     this.allOff(true);
     this.source = source;
+    this.drumCut = null;
     const count = source?.marks.length ?? 0;
     this.left = new Float32Array(count);
     this.right = new Float32Array(count);
@@ -499,6 +510,7 @@ export class Engine {
     this.removedEnd = Float64Array.from(removed, (r) => r.end * sr);
     const smoothChanged = this.params?.wobble.smoothSec !== params.wobble.smoothSec;
     this.params = params;
+    this.drumCut = null;
     this.ensureVoices(params.maxVoices);
     this.rebuildPool();
     if (smoothChanged) this.rebuildF0();
@@ -559,6 +571,25 @@ export class Engine {
    */
   setAmp(over: AmpOver | null): void {
     this.ampOver = over && (over.velocitySens !== null || over.decay !== null) ? { velocitySens: over.velocitySens, decay: over.decay } : null;
+  }
+
+  /**
+   * ドラム化 (design.md 116): the notes struck like a drum, by the track's knobs; null (or an amount of 0): as the cut
+   * is. A note sounding goes on with the knobs as they are moved; turned on, it is the next note's.
+   */
+  setDrumize(d: Drumize | null): void {
+    this.drum = d && d.amount > 0 ? drumizeAt(d) : null;
+    this.drumAmount = d?.amount ?? 1;
+    this.drumCut = null;
+    for (const v of this.voices) {
+      if (!v.active || !v.struck) continue;
+      if (this.drum) v.hit!.start(this.drum, true);
+      else this.fadeOut(v, STEAL_FADE_SEC); // (A struck note does not wait for its end: nothing else would stop it.)
+    }
+  }
+
+  private cutStruck(knobs: DrumizeKnobs): DrumCut {
+    return (this.drumCut ??= measureCut(this.source!.channels, this.rangeStart, this.rangeEnd, knobs, this.drumAmount, this.sampleRate));
   }
 
   /**
@@ -685,7 +716,8 @@ export class Engine {
     const params = this.params;
     const { phrase, fromSemis } = expr;
     const exprGain = expr.gainDb ? 10 ** (expr.gainDb / 20) : 1;
-    if (this.glideSec > 0) {
+    // (A struck note is always a new one: nothing slides into it.)
+    if (this.glideSec > 0 && !this.drum) {
       // The note still held, if any: the new one slides from its pitch (as it is just now, mid-slide or not).
       let held: Voice | null = null;
       for (const v of this.voices) if (v.active && !v.released && v.fadeStep === 0 && v.phase !== Phase.Done && (!held || v.startOrder > held.startOrder)) held = v;
@@ -849,6 +881,12 @@ export class Engine {
     v.phase = Phase.Head;
     v.cycleIndex = 0;
     v.srcTime = this.skipRemoved(this.rangeStart);
+    v.struck = this.drum !== null;
+    if (this.drum) {
+      v.hit ??= new DrumHit(this.sampleRate);
+      v.hit.start(this.drum);
+      if (this.drum.onset || this.drum.skip > 0) v.srcTime = this.skipRemoved(this.cutStruck(this.drum).from);
+    }
     v.wsPrev = -1;
     v.clock = 0;
     v.poolIndex = Math.floor(this.pool.length / 2);
@@ -888,6 +926,12 @@ export class Engine {
     v.released = true;
     v.releasedAt = v.clock / this.sampleRate;
     const params = this.params!;
+    // ドラム化: a struck note rings for its own time, unless the track says 止める.
+    if (v.struck) {
+      const over = this.fades?.out;
+      if (this.stopOver === true) this.fadeOut(v, Math.max(STEAL_FADE_SEC, over ? fadeSec(over.sec, over.beats, this.bpm) : fadeSec(params.amp.release, params.amp.releaseBeats, this.bpm)));
+      return;
+    }
     // Sustain off: the head plays out whatever the key does. A one-shot (伸ばさない) plays through the same way.
     // With 離したら止める, it ends where the key is let go instead (over the release).
     if (!params.sustainEnabled || params.sustainMode === "none") {
@@ -1033,6 +1077,9 @@ export class Engine {
     const seconds = v.nextCenter / this.sampleRate;
     const shift = this.shiftOf(v.note, v.bend);
     const wobble = this.wobbleAt(v, seconds);
+    // (ドラム化: 高さ and the fall move the whole sound, its colour with it, as a tape does.)
+    const struck = v.struck ? v.hit!.shift(seconds) : 0;
+    const tape = struck !== 0 ? 2 ** (struck / 12) : 1;
     const period = this.period[k];
     const voiced = source.voiced[k] === 1;
     let spacing: number;
@@ -1041,7 +1088,7 @@ export class Engine {
     let reverse = false;
 
     if (resample) {
-      alpha = 2 ** ((shift + wobble) / 12);
+      alpha = 2 ** ((shift + wobble) / 12) * tape;
       spacing = period / alpha;
     } else if (voiced) {
       const f0 = this.f0[k];
@@ -1078,12 +1125,12 @@ export class Engine {
         v.retuneCorr += (correction - v.retuneCorr) * a;
         correction = v.retuneCorr;
       } else v.retuneCorr = correction;
-      const offset = shift + wobble + correction;
+      const offset = shift + wobble + correction + struck;
       // The output period comes from the pitch itself where it is known, not from the mark spacing:
       // the two disagree by some cents per period on a real voice, and the pool's jumps between
       // periods would turn that into jitter. Without a pitch, the mark spacing stands in for it.
       spacing = Number.isFinite(f0) ? this.sampleRate / (440 * 2 ** ((f0 + offset - 69) / 12)) : period * 2 ** (-offset / 12);
-      alpha = this.formantAlpha(shift);
+      alpha = this.formantAlpha(shift) * tape;
       gain = Math.sqrt((spacing * alpha) / period);
       if (params.wobble.micro && !params.transposeOnly && !(headKept && v.phase === Phase.Head)) {
         spacing *= 1 + (this.random() * 2 - 1) * JITTER;
@@ -1096,12 +1143,12 @@ export class Engine {
         // and (not 移調, not the head kept as recorded) onto the note — read faster or slower, as the noise is.
         const headKept = params.keepHeadContour && params.sustainEnabled && params.sustainMode !== "none" && v.phase === Phase.Head;
         const correction = params.transposeOnly || headKept ? 0 : (params.root - bridged) * params.flatten;
-        alpha = 2 ** ((shift + wobble + correction) / 12);
+        alpha = 2 ** ((shift + wobble + correction) / 12) * tape;
         spacing = period / alpha;
       } else {
         // No pitch here. Optionally the grains are read at the shift's rate (and laid down as densely),
         // so the noise's colour follows the note while the length stays: a 音MAD-style "s" that goes up.
-        alpha = params.unvoicedFollow ? 2 ** (shift / 12) : 1;
+        alpha = (params.unvoicedFollow ? 2 ** (shift / 12) : 1) * tape;
         spacing = period / alpha;
         gain = params.unvoicedGainDb <= -60 ? 0 : 10 ** (params.unvoicedGainDb / 20);
       }
@@ -1164,7 +1211,7 @@ export class Engine {
       return false;
     }
     const seconds = v.nextCenter / this.sampleRate;
-    const alpha = 2 ** ((this.shiftOf(v.note, v.bend) + this.wobbleAt(v, seconds)) / 12);
+    const alpha = 2 ** ((this.shiftOf(v.note, v.bend) + this.wobbleAt(v, seconds) + (v.struck ? v.hit!.shift(seconds) : 0)) / 12);
     const half = Math.round(WS_HALF_SEC * this.sampleRate);
     const hop = half >> 1;
     const ideal = v.srcTime;
@@ -1258,7 +1305,7 @@ export class Engine {
     } else {
       return Infinity;
     }
-    if (params.pitchMode === "resample") out /= 2 ** (this.shiftOf(v.note, v.bend) / 12);
+    if (params.pitchMode === "resample") out /= 2 ** ((this.shiftOf(v.note, v.bend) + (v.struck ? v.hit!.knobs.tune : 0)) / 12);
     return out;
   }
 
@@ -1281,6 +1328,8 @@ export class Engine {
     const blockStart = v.clock;
     const blockEnd = v.clock + frames;
 
+    // (A struck note whose voice has died away needs no more of it.)
+    if (v.struck && v.hit!.voiceDone) v.phase = Phase.Done;
     // Schedule every grain that starts before the end of this block (the next
     // grain's width is not known yet: the last one's, doubled, is a safe guess).
     while (v.phase !== Phase.Done && v.nextCenter - 2 * v.lastLeft < blockEnd) {
@@ -1404,6 +1453,11 @@ export class Engine {
       }
       if (v.fadeStep > 0) v.fadeGain = Math.max(0, v.fadeGain - v.fadeStep);
       let gain = v.level * v.fadeGain * v.velocityGain * (g0 + gStep * i);
+      if (v.struck) {
+        // (A struck note: its voice is shaped here, and how loud the note is comes after its body and its noise.)
+        this.drumGain[i] = v.fadeGain * v.velocityGain * (g0 + gStep * i);
+        gain = v.level;
+      }
       if (remaining !== Infinity) gain *= Math.max(0, Math.min(1, (remaining - i) / fadeOutSamples));
       if (tremolo > 0) {
         // Amplitude vibrato at the vibrato's rate and envelope (VocalShifter's DYN ビブラート).
@@ -1415,6 +1469,17 @@ export class Engine {
     }
 
     v.clock = blockEnd;
+    if (v.struck) {
+      const hit = v.hit!;
+      const hz = 440 * 2 ** ((bodyPitch(hit.knobs, v.note + v.bend, params.root) - 69) / 12);
+      hit.run(bufL, bufR, frames, right === left, this.cutStruck(hit.knobs), hz, this.next);
+      for (let i = 0; i < frames; i++) {
+        bufL[i] *= this.drumGain[i];
+        bufR[i] *= this.drumGain[i];
+      }
+      if (v.fadeGain <= 0 || (hit.restDone && (hit.voiceDone || v.env === Env.Off || (v.phase === Phase.Done && !anyGrain)))) v.active = false;
+      return;
+    }
     // Out of material: fade the last grains briefly (they've all been placed).
     if (v.phase === Phase.Done && v.fadeStep === 0) this.fadeOut(v, END_FADE_SEC);
     if (v.env === Env.Off || v.fadeGain <= 0 || (v.phase === Phase.Done && !anyGrain)) v.active = false;

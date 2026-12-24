@@ -6,12 +6,13 @@
 // notes go from the pitch its cut was recorded at (崩れ・こもり).
 
 import type { Note, Track } from "./model";
+import { drumizeOn } from "./model";
 import { drumGuess, songScale } from "./drumGuess";
 
 export type Role = "drum" | "audio" | "bass" | "lead" | "chords" | "backing" | "harmony";
 
 /** A track as the roles read it: its kind, its notes, and the role set by hand (null / absent: worked out). */
-type RoleTrack = Pick<Track, "kind" | "notes"> & { role?: Role | null };
+type RoleTrack = Pick<Track, "kind" | "notes"> & { role?: Role | null; instrument?: Track["instrument"]; drumize?: Track["drumize"] };
 
 export interface TrackRole {
   role: Role;
@@ -63,6 +64,11 @@ export function trackRoles(tracks: readonly RoleTrack[]): TrackRole[] {
       return;
     }
     if (t.kind !== "melodic" || !t.notes.length) return;
+    // (A cut struck like a drum — ドラム化, design.md 116 — is the drums, whatever its notes look like.)
+    if (t.drumize && drumizeOn({ kind: t.kind, instrument: t.instrument ?? null, drumize: t.drumize })) {
+      roles[i].role = "drum";
+      return;
+    }
     if (drumGuess(t.notes, scale)?.sure) {
       roles[i].role = "drum";
       return;

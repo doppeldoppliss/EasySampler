@@ -4,6 +4,8 @@
 // nothing is rendered until the file is written — so any of it can be
 // changed at any time. Times are seconds within the material.
 
+import type { Drumize } from "../engine/drumize";
+
 /** How the sustain fills the note: a random walk over steady periods, a loop, a wavetable of a few periods,
  * the whole region slowed to fit ("stretch": its natural change kept, VocalShifter-style), or not at all. */
 
@@ -414,6 +416,8 @@ export interface PlayOver {
   fades?: NoteFades | null;
   stop?: boolean | null;
   amp?: AmpOver | null;
+  /** ドラム化 (design.md 116): its notes struck like a drum. */
+  drumize?: Drumize | null;
 }
 
 /** A decaying sound stops this fast when let go (a damper), unless its release is longer — as a ready 音の消え方 sets on a cut. */

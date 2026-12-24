@@ -5,6 +5,7 @@
 import { sanitizeFx } from "../export/settings";
 import { emptyKit, sanitizeKit, type Kit } from "./kit";
 import { DEFAULT_FX, sanitizeAmpOver, sanitizeNoteFades, type AmpOver, type FxSettings, type NoteFades, type PlayOver } from "../instrument/types";
+import { sanitizeDrumize, type Drumize } from "../engine/drumize";
 import { DEFAULT_SYNTH, isSynthPreset, type SynthPreset } from "../song/backing";
 import { CHOP_NAMES } from "../song/chop";
 import type { Role } from "./roles";
@@ -82,6 +83,8 @@ export interface Track {
   noteEnd: NoteEnd;
   /** 強弱の効き方・音の消え方 (design.md 78): the track's own, in place of its cuts'; a side left null is the cut's own. */
   amp: AmpOver;
+  /** ドラム化 (design.md 116): its cuts struck like a drum, by these knobs; null = as the cuts are. The cuts are not touched. */
+  drumize: Drumize | null;
   /** On the 簡易シンセ (instrument BACKING): its 音色 (SYNTH_PRESETS). */
   synth: SynthPreset;
   /** Its part in the song set by hand (ミックス view), or null: worked out from the notes (roles.ts). */
@@ -295,8 +298,10 @@ export function stopOf(t: Pick<Track, "kind" | "instrument" | "noteEnd">): boole
 export function ampOf(t: Pick<Track, "kind" | "instrument" | "amp">): AmpOver | null {
   return t.kind === "melodic" && t.instrument !== BACKING && (t.amp.velocitySens !== null || t.amp.decay !== null) ? { velocitySens: t.amp.velocitySens, decay: t.amp.decay } : null;
 }
-/** How a track plays its cuts, in place of their own settings: its fades, its 音符の終わりで, its level shape. */
-export const playOf = (t: Pick<Track, "kind" | "instrument" | "fades" | "noteEnd" | "amp">): Required<PlayOver> => ({ fades: fadesOf(t), stop: stopOf(t), amp: ampOf(t) });
+/** The track's ドラム化 as its sound takes it: null when it has none, or plays no cuts. */
+export const drumizeOn = (t: Pick<Track, "kind" | "instrument" | "drumize">): Drumize | null => (t.kind === "melodic" && !!t.instrument && t.instrument !== BACKING && t.drumize && t.drumize.amount > 0 ? { ...t.drumize } : null);
+/** How a track plays its cuts, in place of their own settings: its fades, its 音符の終わりで, its level shape, its ドラム化. */
+export const playOf = (t: Pick<Track, "kind" | "instrument" | "fades" | "noteEnd" | "amp" | "drumize">): Required<PlayOver> => ({ fades: fadesOf(t), stop: stopOf(t), amp: ampOf(t), drumize: drumizeOn(t) });
 
 /** Whether a track has fades of its own to set (design.md 75): one that plays cuts — one or a 音階セット — or clips. */
 export const hasFades = (t: Pick<Track, "kind" | "instrument">): boolean => t.kind === "audio" || (t.kind === "melodic" && t.instrument !== BACKING);
@@ -486,7 +491,7 @@ export function longVibratoOf(t: Pick<Track, "vibrato">, bpm: number): { minSec:
 }
 
 export function newTrack(name: string, instrument: string | null = null): Track {
-  return { id: newTrackId(), name, kind: "melodic", instrument, chop: emptyChop(), notes: [], fx: structuredClone(DEFAULT_FX), gain: 1, pan: 0, mute: false, solo: false, glide: 0, fades: { in: null, out: null }, noteEnd: "cut", amp: { velocitySens: null, decay: null }, synth: DEFAULT_SYNTH, role: null, main: false, emphasis: false, vibrato: { ...DEFAULT_TRACK_VIBRATO }, bends: { ...DEFAULT_TRACK_BENDS }, harmony: structuredClone(DEFAULT_HARMONY), noteLength: 1, noteVelocity: DEFAULT_VELOCITY, volumeAuto: [], panAuto: [] };
+  return { id: newTrackId(), name, kind: "melodic", instrument, chop: emptyChop(), notes: [], fx: structuredClone(DEFAULT_FX), gain: 1, pan: 0, mute: false, solo: false, glide: 0, fades: { in: null, out: null }, noteEnd: "cut", amp: { velocitySens: null, decay: null }, drumize: null, synth: DEFAULT_SYNTH, role: null, main: false, emphasis: false, vibrato: { ...DEFAULT_TRACK_VIBRATO }, bends: { ...DEFAULT_TRACK_BENDS }, harmony: structuredClone(DEFAULT_HARMONY), noteLength: 1, noteVelocity: DEFAULT_VELOCITY, volumeAuto: [], panAuto: [] };
 }
 
 /** An audio track: clips of materials on the timeline (a new clip plays `material`). */
@@ -1002,6 +1007,7 @@ export function sanitizeProject(raw: unknown): Project {
           fades: sanitizeNoteFades(tr.fades),
           noteEnd: (tr.noteEnd === "stop" || tr.noteEnd === "ring" ? tr.noteEnd : "cut") as NoteEnd,
           amp: sanitizeAmpOver(tr.amp),
+          drumize: sanitizeDrumize(tr.drumize),
           synth: isSynthPreset(tr.synth) ? tr.synth : DEFAULT_SYNTH,
           role: typeof tr.role === "string" && ROLES.includes(tr.role as Role) ? (tr.role as Role) : null,
           main: tr.main === true,

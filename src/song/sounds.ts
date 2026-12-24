@@ -9,6 +9,7 @@ import type { TrackSound } from "./player";
 import { StretchReader } from "./stretch";
 import { sourceAt, stretches, type WarpMark } from "./warp";
 import { fadeSec, type AmpOver, type NoteFades } from "../instrument/types";
+import type { Drumize } from "../engine/drumize";
 
 /** Drum keys that cut each other off (open / closed / pedal hi-hat). */
 const CHOKE: ReadonlyMap<number, number> = new Map([
@@ -200,6 +201,10 @@ export class EngineSound implements TrackSound {
   setAmp(over: AmpOver | null): void {
     this.engine.setAmp(over);
   }
+  /** The track's ドラム化 (design.md 116). */
+  setDrumize(d: Drumize | null): void {
+    this.engine.setDrumize(d);
+  }
   setLongVibrato(v: LongVibrato | null): void {
     this.engine.setLongVibrato(v);
   }
@@ -244,6 +249,7 @@ export class ChopSound implements TrackSound {
   private fades: NoteFades | null = null;
   private stop: boolean | null = null;
   private amp: AmpOver | null = null;
+  private drumize: Drumize | null = null;
   private bufL = new Float32Array(128);
   private bufR = new Float32Array(128);
 
@@ -255,6 +261,7 @@ export class ChopSound implements TrackSound {
       p.setFades(this.fades);
       p.setStop(this.stop);
       p.setAmp(this.amp);
+      p.setDrumize(this.drumize);
     }
     for (const [note, p] of this.held) if (!parts.includes(p)) this.held.delete(note);
     this.parts = parts;
@@ -323,6 +330,11 @@ export class ChopSound implements TrackSound {
   setAmp(over: AmpOver | null): void {
     this.amp = over;
     for (const p of this.parts) p.setAmp(over);
+  }
+  /** The track's ドラム化: every cut of the set. */
+  setDrumize(d: Drumize | null): void {
+    this.drumize = d;
+    for (const p of this.parts) p.setDrumize(d);
   }
   /** Voices sounding, over all its cuts. */
   get sounding(): number {

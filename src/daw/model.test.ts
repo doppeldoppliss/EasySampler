@@ -206,7 +206,7 @@ describe("強弱の効き方・音の消え方 on the track (design.md 78)", () 
     expect(ampOf({ ...newTrack("a"), instrument: BACKING, amp: { velocitySens: 0, decay: "short" } })).toBeNull();
     expect(ampOf({ ...newDrumTrack("d"), amp: { velocitySens: 0, decay: "short" } })).toBeNull();
     expect(ampOf({ ...newAudioTrack("a"), amp: { velocitySens: 0, decay: "short" } })).toBeNull();
-    expect(playOf(newTrack("a", "m/c"))).toEqual({ fades: null, stop: null, amp: null });
+    expect(playOf(newTrack("a", "m/c"))).toEqual({ fades: null, stop: null, amp: null, drumize: null });
   });
 });
 

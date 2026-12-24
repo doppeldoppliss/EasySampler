@@ -540,6 +540,10 @@ export interface Project {
   bassLevelDb: number;
   /** 和音・伴奏の強さ: the same for the chords, the accompaniment and the harmonies (dB; 0, 3 or 6). */
   chordsLevelDb: number;
+  /** ドラムの前後 (design.md 115): how far off their usual level the automatic mixing puts the drums (dB; −4, 0 or 3). */
+  drumsLevelDb: number;
+  /** ドラムも整える (design.md 115): whether the song's automatic mixing touches the drums (off: as the kit view left them). */
+  drumsAuto: boolean;
   /** 厚み: how far 厚みを出す rounds the parts' peaks (autoMix.ts THICK; "off": not at all). */
   thick: Thick;
   /** 広がり: how wide 広げる makes the chord and backing parts with a chorus (autoMix.ts WIDE; "off": not at all). */
@@ -597,7 +601,7 @@ export function roomOf(project: Pick<Project, "room">): { size: number; damping:
 }
 
 export function emptyProject(): Project {
-  return { version: 1, bpm: 120, timeSig: { num: 4, den: 4 }, beatsPerBar: 4, tracks: [newTrack("トラック 1")], materials: [], editing: null, loop: { start: 0, end: 16, on: false }, tempos: [], masterFx: structuredClone(DEFAULT_FX), masterAuto: [], room: { ...DEFAULT_ROOM }, bassLevelDb: 0, chordsLevelDb: 0, thick: "light", wide: "light", echo: "light", dynamics: "light", masterAutoScenes: false, kit: emptyKit(), markers: [] };
+  return { version: 1, bpm: 120, timeSig: { num: 4, den: 4 }, beatsPerBar: 4, tracks: [newTrack("トラック 1")], materials: [], editing: null, loop: { start: 0, end: 16, on: false }, tempos: [], masterFx: structuredClone(DEFAULT_FX), masterAuto: [], room: { ...DEFAULT_ROOM }, bassLevelDb: 0, chordsLevelDb: 0, drumsLevelDb: 0, drumsAuto: true, thick: "light", wide: "light", echo: "light", dynamics: "light", masterAutoScenes: false, kit: emptyKit(), markers: [] };
 }
 
 let nextId = 1;
@@ -1044,6 +1048,8 @@ export function sanitizeProject(raw: unknown): Project {
     })(),
     bassLevelDb: num(r.bassLevelDb, 0, 0, 12),
     chordsLevelDb: num(r.chordsLevelDb, 0, 0, 12),
+    drumsLevelDb: num(r.drumsLevelDb, 0, -12, 12),
+    drumsAuto: r.drumsAuto !== false,
     thick: (r.thick === "off" || r.thick === "strong" ? r.thick : "light") as Thick,
     wide: (r.wide === "off" || r.wide === "strong" ? r.wide : "light") as Wide,
     echo: (r.echo === "off" || r.echo === "strong" ? r.echo : "light") as Echo,

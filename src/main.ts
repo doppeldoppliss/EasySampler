@@ -3272,6 +3272,50 @@ kitSetSelect.addEventListener("change", () => {
   kitStatus.textContent = `簡易ドラムを「${typeName(set)}」のセットにしました。${own ? `録音を入れた ${own} 個の鍵はそのままです。` : ""}あとから足す楽器もこのセットで鳴ります。楽器ごとの「種類」と「音作り」で変えられます。`;
   hearKitBar();
 });
+// ---- ドラムを整える (design.md 115): the automatic mixing of the drums alone, and the way back to compare.
+
+/** The drums before the last ドラムを整える and as it left them: the button goes between the two while nothing else has changed them. */
+let drumMixed: { before: string; after: string } | null = null;
+/** What it did, right under its button (the kit's own line is under the whole list). */
+const drumMixSaid = el("p", { className: "fine drum-mix-said", role: "status" });
+const drumState = () => JSON.stringify(rollPanel.drumState());
+const drumMixButton = button("ドラムを整える", "small primary", async () => {
+  const before = drumState();
+  drumMixed = null;
+  drumMixButton.disabled = true;
+  // (How far it has come is said in the song's own line, which is not on this side.)
+  const follow = new MutationObserver(() => (drumMixSaid.textContent = rollPanel.info.textContent));
+  follow.observe(rollPanel.info, { childList: true, characterData: true, subtree: true });
+  try {
+    const said = await rollPanel.onMixDrums();
+    const after = drumState();
+    if (after !== before) drumMixed = { before, after };
+    drumMixSaid.textContent = said;
+  } catch (error) {
+    drumMixSaid.textContent = `ドラムを整えられませんでした: ${error instanceof Error ? error.message : error}`;
+  } finally {
+    follow.disconnect();
+    drumMixButton.disabled = false;
+    showDrumMixed();
+  }
+});
+drumMixButton.title = "ドラムだけの自動ミックスです。楽器どうしの音量をそろえ、曲があれば、ドラム全体の大きさとキックの立ち上がりを曲に合わせます。ほかのトラックと、自分で決めた楽器の音量は変えません";
+const drumMixBack = button("整える前に戻す", "small", () => {
+  showDrumMixed();
+  if (!drumMixed) return;
+  const back = drumState() === drumMixed.after;
+  rollPanel.setDrumState(JSON.parse(back ? drumMixed.before : drumMixed.after));
+  drumMixSaid.textContent = back ? "整える前の音にしました。もう一度押すと、整えたあとの音になります。" : "整えたあとの音にしました。もう一度押すと、整える前の音に戻ります。";
+  showDrumMixed();
+});
+function showDrumMixed(): void {
+  const now = drumMixed && drumState();
+  if (now !== drumMixed?.before && now !== drumMixed?.after) drumMixed = null;
+  drumMixBack.hidden = !drumMixed || drumMixButton.disabled;
+  drumMixBack.textContent = now === drumMixed?.before ? "整えたあとの音にする" : "整える前に戻す";
+}
+showDrumMixed();
+
 /** The list as the kit now is: the set its plain drums hold, or that they are of none. */
 function showKitSet(): void {
   const now = kitSetOf(rollPanel.kit, rollPanel.drumKeyCounts().keys());
@@ -3282,6 +3326,7 @@ function showKitSet(): void {
   kitSetSelect.value = now?.id ?? "";
   if (kitSetUndo && JSON.stringify(kitSounds()) !== kitSetUndo.after) kitSetUndo = null;
   kitSetBack.hidden = !kitSetUndo;
+  if (!drumMixButton.disabled) showDrumMixed();
 }
 
 /** (The library is read once, when the kit is first shown: its sounds are offered on every row.) */
@@ -3641,6 +3686,13 @@ const kitPanel = el("section", { className: "panel kit-panel" }, [
   }),
   el("div", { className: "row" }, [el("label", { className: "inline" }, ["簡易ドラムのセット ", kitSetSelect]), kitSetHear, kitSetBack]),
   el("div", { className: "row" }, [
+    drumMixButton,
+    el("label", { className: "inline" }, ["前後 ", rollPanel.drumsLevelSelect]),
+    drumMixBack,
+    el("span", { className: "fine", textContent: "ドラムだけの自動ミックス。ほかのトラックは変えません。" }),
+  ]),
+  drumMixSaid,
+  el("div", { className: "row" }, [
     el("label", { className: "inline fine", title: "曲で鳴らしておらず、自分の音も音作りも入れていない楽器を一覧から外します(下の「鍵を追加」でいつでも出せます)。この設定はブラウザに残り、どのプロジェクトにも効きます" }, [kitHideUnused, " 使っていない楽器を隠す"]),
     kitHiddenNote,
     kitSilence,
@@ -3648,8 +3700,8 @@ const kitPanel = el("section", { className: "panel kit-panel" }, [
   kitList,
   el("div", { className: "row" }, [
     el("label", { className: "inline fine" }, ["鍵を追加 ", kitAddKey]),
-    button("音量バランスをそろえる", "small", () => (kitStatus.textContent = rollPanel.onBalanceKit())),
-    el("span", { className: "fine", textContent: "曲で使っている楽器の 1 打の大きさを測り、キックを基準に、大きく外れた楽器だけ「音量」を直します(まとめて自動ミックスにも入っています)。" }),
+    button("音量バランスだけそろえる", "small", () => (kitStatus.textContent = rollPanel.onBalanceKit())),
+    el("span", { className: "fine", textContent: "曲で使っている楽器の 1 打の大きさを測り、キックを基準に、大きく外れた楽器だけ「音量」を直します(「ドラムを整える」にも入っています)。" }),
   ]),
   kitStatus,
 ]);

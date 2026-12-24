@@ -1,12 +1,43 @@
 import { describe, expect, it } from "vitest";
 import { widthFor } from "./autoMixRun";
-import { balanceGains, EMPHASIS_DB, cleanEq, kickDuck, madeByAuto, together, lowCutFor, maskingDip, octaveFit, roomFor, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus, bareForEcho, ECHO, ECHO_REF_MIX, echoable, echoDelay, echoMixFor, withoutAutoDelay } from "./autoMix";
+import { balanceGains, drumGains, EMPHASIS_DB, cleanEq, kickDuck, madeByAuto, together, lowCutFor, maskingDip, octaveFit, roomFor, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus, bareForEcho, ECHO, ECHO_REF_MIX, echoable, echoDelay, echoMixFor, withoutAutoDelay } from "./autoMix";
 import { BAND_HZ } from "../fx/balance";
 import { DEFAULT_FX } from "../instrument/types";
 import type { Note } from "./model";
 import { trackRoles } from "./roles";
 
 const note = (pitch: number, start = 0): Note => ({ id: pitch * 1000 + start, start, length: 1, pitch, velocity: 0.8 });
+
+describe("ドラムを整える (design.md 115)", () => {
+  const song = [
+    { role: "lead" as const, lufs: -14, gain: 1 },
+    { role: "bass" as const, lufs: -20, gain: 1 },
+    { role: "drum" as const, lufs: -23, gain: 0.5 },
+    { role: "drum" as const, lufs: -30, gain: 0.5 },
+  ];
+  it("moves the drums alone, to where the whole song's volumes would put them", () => {
+    const { gains, shortDb } = drumGains(song, 100, { drum: -4 });
+    const all = balanceGains(song, 100, { drum: -4 }).gains;
+    expect(gains).toEqual([null, null, all[2], all[3]]);
+    expect(shortDb).toBeCloseTo(0, 9);
+    // One dB under the lead, four more for 控えめ, shared by two.
+    expect(-23 + 20 * Math.log10(gains[2]! / 0.5)).toBeCloseTo(-14 - 5 - 10 * Math.log10(2), 6);
+  });
+  it("stops at the fader's top, the drums still level with one another; alone, there is nothing to set them against", () => {
+    const { gains, shortDb } = drumGains(song, 1, {});
+    expect(Math.max(...gains.map((g) => g ?? 0))).toBeCloseTo(1, 9);
+    expect(gains[3]! / gains[2]!).toBeCloseTo(10 ** (7 / 20), 6);
+    expect(shortDb).toBeGreaterThan(0);
+    expect(drumGains(song.slice(2), 2).reference).toBe(-1);
+  });
+  it("kept drums stay while the song is balanced, and only follow it down", () => {
+    const kept = song.map((t) => ({ ...t, keep: t.role === "drum" }));
+    expect(balanceGains(kept, 100).gains.slice(2)).toEqual([null, null]);
+    const { gains, loweredDb } = balanceGains(kept, 1);
+    expect(loweredDb).toBeCloseTo(6, 6);
+    expect(gains[2]! / 0.5).toBeCloseTo(gains[0]!, 9);
+  });
+});
 
 describe("自動ミックス", () => {
   it("volumes: the lead stays, the rest go to their parts' levels; parts shared by several tracks share the level", () => {

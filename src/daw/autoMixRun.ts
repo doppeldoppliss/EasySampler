@@ -7,7 +7,7 @@ import { DEFAULT_FX, type FxSettings } from "../instrument/types";
 import { fitBalance, nearestStyle, type BalanceChoice } from "../fx/balance";
 import type { AutoPoint } from "../song/player";
 import type { RollPanel } from "../ui/rollPanel";
-import { balanceGains, EMPHASIS_DB, cleanEq, lowCutFor, madeByAuto, maskingDip, PUNCH_DB, PUNCH_STEPS, punchAttack, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_NEAR_DB, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus, bareForEcho, ECHO, echoable, echoDelay, echoMixFor, medianLength, withoutAutoDelay } from "./autoMix";
+import { balanceGains, drumGains, EMPHASIS_DB, cleanEq, lowCutFor, madeByAuto, maskingDip, PUNCH_DB, PUNCH_STEPS, punchAttack, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_NEAR_DB, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus, bareForEcho, ECHO, echoable, echoDelay, echoMixFor, medianLength, withoutAutoDelay } from "./autoMix";
 import { KICK_KEYS } from "../song/player";
 import { BACKING, MAX_TRACK_GAIN, roomOf, soloOf, tempoMapSec, withHarmony, type Tempo } from "./model";
 import { renderOff, type RenderMeasure } from "./renderClient";
@@ -264,6 +264,8 @@ export function installAutoMix(deps: AutoMixDeps): void {
     const project = rollPanel.snapshot();
     const heard = new Set(heardTracks(project));
     const struck = new Set(project.tracks.flatMap((t, i) => (heard.has(i) && t.kind === "drum" ? t.notes.map((n) => n.pitch) : [])));
+    // (A kit made before its song: the sounds put in it, beside the kick, the snare and the hats.)
+    if (!project.tracks.some((t) => t.kind === "drum" && t.notes.length)) for (const key of [36, 38, 42, 46, ...project.kit.slots.map((s) => s.key)]) struck.add(key);
     const plain = structuredClone(project);
     withoutAutoAttack(plain.kit);
     // One entry per governing slot (the electric snare on the snare's recording is the snare).
@@ -511,12 +513,17 @@ export function installAutoMix(deps: AutoMixDeps): void {
   }
   rollPanel.onThicken = () => void thicken();
 
-  /** 音量を合わせる (design.md 36): each heard track measured alone (LUFS), then brought to its part's level. */
-  async function autoLevels(): Promise<void> {
+  /**
+   * 音量を合わせる (design.md 36): each heard track measured alone (LUFS), then brought to its part's level.
+   * `drumsOnly`: ドラムを整える — the drums alone are moved (and only what they are set against is measured with them).
+   */
+  async function autoLevels(drumsOnly = false): Promise<void> {
     if (lock.busy) return;
     const project = rollPanel.snapshot();
     const roles = rollPanel.roles();
-    const heard = heardTracks(project);
+    const all = heardTracks(project);
+    const against = all.filter((i) => roles[i] === "audio" || roles[i] === "lead");
+    const heard = drumsOnly && against.length ? all.filter((i) => against.includes(i) || roles[i] === "drum") : all;
     if (!heard.length) {
       rollPanel.info.textContent = "測れるトラック(音符があり、ミュートしていないもの)がありません。";
       return;
@@ -534,13 +541,25 @@ export function installAutoMix(deps: AutoMixDeps): void {
         const l = measured.get(i)!.lufs;
         lufs[i] = Number.isFinite(l) && l > -70 ? l : null;
       }
-      const { gains, reference, loweredDb } = balanceGains(
+      const keep = (i: number) => !project.drumsAuto && (roles[i] === "drum" || project.tracks[i].kind === "drum");
+      const levels = [
         // (The bass set as the main one takes three times a plain voice bass's share; a bass on the 簡易シンセ, the
         // floor of the lows, twice.)
-        project.tracks.map((t, i) => ({ role: roles[i], lufs: lufs[i], gain: t.gain, notes: t.notes, weight: roles[i] !== "bass" ? 1 : t.main ? 3 : t.instrument === BACKING ? 2 : 1, liftDb: t.emphasis ? EMPHASIS_DB : 0 })),
-        MAX_TRACK_GAIN,
-        { bass: project.bassLevelDb, chords: project.chordsLevelDb, backing: project.chordsLevelDb, harmony: project.chordsLevelDb },
-      );
+        ...project.tracks.map((t, i) => ({ role: roles[i], lufs: lufs[i], gain: t.gain, notes: t.notes, weight: roles[i] !== "bass" ? 1 : t.main ? 3 : t.instrument === BACKING ? 2 : 1, liftDb: t.emphasis ? EMPHASIS_DB : 0, keep: !drumsOnly && keep(i) })),
+      ];
+      const extra = { bass: project.bassLevelDb, chords: project.chordsLevelDb, backing: project.chordsLevelDb, harmony: project.chordsLevelDb, drum: project.drumsLevelDb };
+      if (drumsOnly) {
+        const { gains, reference, shortDb } = drumGains(levels, MAX_TRACK_GAIN, extra);
+        rollPanel.applyGains(gains, reference);
+        const db = (g: number) => 20 * Math.log10(Math.max(1e-6, g));
+        const moved = gains.flatMap((g, i) => (g !== null && Math.abs(db(g) - db(project.tracks[i].gain)) >= 0.1 ? [`「${project.tracks[i].name}」${db(g) > db(project.tracks[i].gain) ? "+" : "−"}${Math.abs(db(g) - db(project.tracks[i].gain)).toFixed(1)} dB`] : []));
+        rollPanel.info.textContent =
+          reference < 0
+            ? "ドラムの音量を比べる相手が測れなかったので、ドラム全体の音量は変えていません。"
+            : `${moved.length ? `ドラム全体の音量を、「${project.tracks[reference].name}」に対する目安に合わせました: ${moved.join("、")}。` : `ドラム全体の音量は、「${project.tracks[reference].name}」に対する目安どおりです。`}${shortDb > 0.05 ? `音量の上限に当たったので、目安より ${shortDb.toFixed(1)} dB 小さめです。` : ""}`;
+        return;
+      }
+      const { gains, reference, loweredDb } = balanceGains(levels, MAX_TRACK_GAIN, extra);
       rollPanel.applyGains(gains, reference, loweredDb);
     } finally {
       lock.busy = false;
@@ -647,24 +666,21 @@ export function installAutoMix(deps: AutoMixDeps): void {
    */
   async function autoMixAll(): Promise<void> {
     if (lock.busy) return;
+    // ドラムも整える (design.md 115): off, the drums stay as they are — their kit, their volume, their effects.
+    const withDrums = rollPanel.snapshot().drumsAuto;
     const said: string[] = [];
     const note = (label: string) => said.push(`${label}: ${rollPanel.info.textContent}`);
     // (The transient キックの立ち上がり put in last time comes out first: it puts it back near the end, and left in,
     // the master EQ, the width and the punch were measured with it — a second run set a stronger attack, another
     // master EQ and another rounding.)
-    const project = rollPanel.snapshot();
-    if (project.tracks.some((t) => t.fx.transient.on && t.fx.transient.auto))
-      rollPanel.applyTrackFx(
-        project.tracks.map((t) => (t.fx.transient.on && t.fx.transient.auto ? { ...structuredClone(t.fx), transient: { ...DEFAULT_FX.transient } } : null)),
-        "",
-      );
-    // (The kick's own attack likewise: off the kit's hits until キックの立ち上がり sets it again.)
-    if (withoutAutoAttack(project.kit)) rollPanel.updateKit((k) => (k.slots = project.kit.slots));
+    if (withDrums) takeAttackOff();
     rollPanel.nameTracks();
     note("トラック名");
     // (First of what changes the sound: the EQ and the volumes measure the drum track as its kit then is.)
-    balanceKit();
-    note("キットの音量");
+    if (withDrums) {
+      balanceKit();
+      note("キットの音量");
+    } else said.push("ドラム: 「ドラムも整える」がオフなので、ドラムはそのままにしました(曲全体を下げるときだけ、一緒に下げます)。");
     rollPanel.spreadPans(true);
     note("パン(真ん中のトラックだけ)");
     const tidy = rollPanel.tidyOwn();
@@ -696,8 +712,10 @@ export function installAutoMix(deps: AutoMixDeps): void {
     await autoWidth();
     note("広がり");
     // (Before 密度を上げる: a sharper kick moves the peaks it rounds.)
-    await keepPunch();
-    note("キックの立ち上がり");
+    if (withDrums) {
+      await keepPunch();
+      note("キックの立ち上がり");
+    }
     await densify();
     note("密度");
     // (A line the user drew is left: `true`.)
@@ -709,6 +727,44 @@ export function installAutoMix(deps: AutoMixDeps): void {
     rollPanel.info.textContent = `まとめて自動ミックスをしました。${said.map((s, k) => `${k + 1}. ${s}`).join(" ")}`;
   }
   rollPanel.onAutoMixAll = () => void autoMixAll();
+
+  /** The attack キックの立ち上がり put in, off the kit and the drum tracks (it is measured, and set, without it). */
+  function takeAttackOff(): void {
+    const project = rollPanel.snapshot();
+    if (project.tracks.some((t) => t.fx.transient.on && t.fx.transient.auto))
+      rollPanel.applyTrackFx(
+        project.tracks.map((t) => (t.fx.transient.on && t.fx.transient.auto ? { ...structuredClone(t.fx), transient: { ...DEFAULT_FX.transient } } : null)),
+        "",
+      );
+    if (withoutAutoAttack(project.kit)) rollPanel.updateKit((k) => (k.slots = project.kit.slots));
+  }
+
+  /**
+   * ドラムを整える (design.md 115), the kit view's own run: the drums against one another, then — with something else in
+   * the song to set them against — their volume (ドラムの前後) and the kick's punch, as まとめて自動ミックス does them.
+   * No other track changes. What it did, in words.
+   */
+  async function mixDrums(): Promise<string> {
+    if (lock.busy) return "ほかの書き出しや計測の途中です。終わってからもう一度押してください。";
+    const said: string[] = [];
+    takeAttackOff();
+    said.push(balanceKit());
+    const project = rollPanel.snapshot();
+    const roles = rollPanel.roles();
+    const heard = heardTracks(project);
+    if (!heard.some((i) => roles[i] === "drum")) said.push("曲に鳴っているドラムの音符がないので、曲に合わせる調整はしていません。");
+    else if (!heard.some((i) => roles[i] !== "drum")) said.push("ほかに鳴っているトラックがないので、曲に合わせる調整はしていません。");
+    else {
+      await autoLevels(true);
+      said.push(rollPanel.info.textContent ?? "");
+      await keepPunch();
+      said.push(rollPanel.info.textContent ?? "");
+    }
+    const text = `ドラムを整えました。\n${said.map((s, k) => `${k + 1}. ${s}`).join("\n")}`;
+    rollPanel.info.textContent = text;
+    return text;
+  }
+  rollPanel.onMixDrums = mixDrums;
 
   /**
    * ミックスを診断する (design.md 37): each heard track alone and the whole song (through the master, before the

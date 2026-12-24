@@ -37,6 +37,8 @@ export interface LevelIn {
   /** Its loudness as it plays now (integrated LUFS, with its gain), null when it was not measured (silent, muted). */
   lufs: number | null;
   gain: number;
+  /** Not to be moved against the others (the drums, with ドラムも整える off): it only follows the whole song down. */
+  keep?: boolean;
 }
 
 /**
@@ -67,15 +69,29 @@ export function balanceGains(tracks: readonly LevelIn[], maxGain: number, extraD
   for (const t of measured) {
     if (t === ref) continue;
     const want = lead + levelOf(t.role) - share(t.role) + tilt(t) + lift(t);
-    wanted[t.i] = t.gain * 10 ** ((want - t.lufs) / 20);
+    if (!t.keep) wanted[t.i] = t.gain * 10 ** ((want - t.lufs) / 20);
   }
   // A track that would need more than the fader gives: everything (the reference too) comes down by the
   // difference instead, so the balance holds (a quiet kit would otherwise stop at the top, under its level).
   const most = Math.max(...wanted.map((g) => g ?? 0));
   const lower = most > maxGain ? maxGain / most : 1;
   const gains = wanted.map((g) => (g === null ? null : Math.max(0.01, g * lower)));
-  if (lower < 1) gains[ref.i] = Math.max(0.01, ref.gain * lower);
+  if (lower < 1) for (const t of measured) if (t === ref || t.keep) gains[t.i] = Math.max(0.01, t.gain * lower);
   return { gains, reference: ref.i, loweredDb: -20 * Math.log10(lower) };
+}
+
+/**
+ * ドラムを整える (design.md 115): the drums alone brought to their level, as balanceGains would, the other tracks left
+ * (null). Drums that would need more than the fader gives stop at its top together, `shortDb` under their level —
+ * nothing else comes down for them. With the drums themselves the reference (nothing to set them against): none.
+ */
+export function drumGains(tracks: readonly LevelIn[], maxGain: number, extraDb: Partial<Record<Role, number>> = {}): { gains: (number | null)[]; reference: number; shortDb: number } {
+  const { gains, reference } = balanceGains(tracks, Infinity, extraDb);
+  if (reference < 0 || tracks[reference].role === "drum") return { gains: tracks.map(() => null), reference: -1, shortDb: 0 };
+  const drums = gains.map((g, i) => (tracks[i].role === "drum" ? g : null));
+  const most = Math.max(0, ...drums.map((g) => g ?? 0));
+  const held = most > maxGain ? maxGain / most : 1;
+  return { gains: drums.map((g) => (g === null ? null : g * held)), reference, shortDb: -20 * Math.log10(held) };
 }
 
 /** How many of these tracks sound at once, on average, wherever any of them does (in quarter-beat steps). */

@@ -2146,3 +2146,12 @@ button.mix-auto {
   border: 1px solid var(--accent);
   border-radius: 8px;
 }
+
+/* ドラムを整える: what each step did, a line each. */
+.drum-mix-said {
+  white-space: pre-line;
+}
+
+.drum-mix-said:empty {
+  display: none;
+}

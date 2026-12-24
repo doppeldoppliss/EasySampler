@@ -161,8 +161,8 @@ try {
   const snare = await hits(38);
   check(Math.abs(snare.seconds - 0.2) < 0.02, `the FLAC snare starts where the kit says, in the file's own samples (${snare.seconds.toFixed(3)} s)`);
   check((await hits(42)).sides === 2 && (await slot(70)).name === "shaker", "a stereo hat stays stereo, and a drum put on a key by hand is there");
-  await page.locator("button", { hasText: "音量バランスをそろえる" }).click();
-  check((await kit()).slots.every((s: any) => s.gain === 1), "音量バランスをそろえる leaves the maker's balance");
+  await page.locator("button", { hasText: "音量バランスだけそろえる" }).click();
+  check((await kit()).slots.every((s: any) => s.gain === 1), "音量バランスだけそろえる leaves the maker's balance");
   check((await row("C2").locator("canvas").count()) === 0 && (await row("C2").locator(".kit-name").textContent())!.includes("強さ 2 段・2 回ぶん"), "the row says what it holds, and offers no cut to move");
   await settle();
   check((await stored()).includes(`audio:${mine}`), "the sound it replaced is still held");

@@ -305,6 +305,8 @@ export class RollPanel {
   onKitChange: () => void = () => {};
   /** The kit view's 音量バランスをそろえる (design.md 65): the automatic mixing's kit balance; what it did, in words. */
   onBalanceKit: () => string = () => "";
+  /** The kit view's ドラムを整える (design.md 115): the automatic mixing of the drums alone; what it did, in words. */
+  onMixDrums: () => Promise<string> = async () => "";
   /** The song's (first) tempo changed: a drum's own delay keeps to it (design.md 64). */
   onTempoChange: () => void = () => {};
   /** What the keyboard plays in the 曲 view changed (another track, its cut or its effects). */
@@ -740,6 +742,14 @@ export class RollPanel {
     el("option", { value: "3", textContent: "和音・伴奏: 強め(+3 dB)" }),
     el("option", { value: "6", textContent: "和音・伴奏: かなり強め(+6 dB)" }),
   ]);
+  /** ドラムの前後 (design.md 115), in the kit view beside ドラムを整える: what both runs aim the drums at (kept with the project). */
+  readonly drumsLevelSelect = el("select", { ariaLabel: "ドラムの前後", title: "曲の中で、ドラム全体をどのくらい前に出すか。標準はメロディより 1 dB 小さく。控えめは 5 dB 小さく(歌ものに近い)、前に出すは 2 dB 大きく。「ドラムを整える」か「まとめて自動ミックス」を押すと反映されます。" }, [
+    el("option", { value: "-4", textContent: "控えめ" }),
+    el("option", { value: "0", textContent: "標準" }),
+    el("option", { value: "3", textContent: "前に出す" }),
+  ]);
+  /** ドラムも整える (design.md 115): whether the song's automatic mixing touches the drums. */
+  private readonly drumsAutoBox = el("input", { type: "checkbox", ariaLabel: "ドラムも整える" });
   /** 広がり: how wide 広げる makes the chord and backing parts (design.md 82). */
   private readonly wideSelect = el("select", { ariaLabel: "広がり", title: "「和音・伴奏を広げる」(「まとめて自動ミックス」の中でも行います)が、モノラルの和音・伴奏・ハモリのトラックにコーラスをどのくらい入れるか。そのトラックだけで聞いた中高域の横の成分を、控えめは −15 dB、強めは −12 dB(コーラスを初期値のまま入れたときとほぼ同じ)にします。なし: 入れません(前に自動で入れたコーラスは外します)。メロディ・ベース・ドラムは真ん中のまま" }, [
     el("option", { value: "off", textContent: "広がり: なし" }),
@@ -1218,6 +1228,7 @@ export class RollPanel {
           el("label", { className: "inline fine" }, [this.echoSelect]),
           el("label", { className: "inline fine" }, [this.thickSelect]),
           el("label", { className: "inline fine" }, [this.dynamicsSelect]),
+          el("label", { className: "inline fine", title: "オフにすると、「まとめて自動ミックス」と「音量を合わせる」は、ドラム(キット・音量・FX)を変えません(曲全体を下げるときだけ、一緒に下げます)。「ドラムキット」の画面の「ドラムを整える」で決めた状態を残したいときに" }, [this.drumsAutoBox, " ドラムも整える"]),
           el("label", { className: "inline fine", title: "オンにすると、自分で入れた FX も整えます: リバーブは量を役割の目安に(響きの質はそのまま。ベース・ドラム・速いパートは外す)、サイドチェーンは自動の目安に、EQ はつまみを残してローカットを足す(ベースは低い音を削らない位置に)、ベースのコーラス・ステレオ幅・オートパン・ディレイ・リバーブは外す、ディレイは 30% まで。コンプ・サチュレーションなど音色の FX は触りません" }, [this.tidyOwnBox, " 自分で入れた FX も整える"]),
         ]),
         el("details", { className: "automix-steps" }, [
@@ -1320,6 +1331,17 @@ export class RollPanel {
       this.scheduleSave();
       this.commit();
       this.info.textContent = "ベースの強さを変えました。「音量を合わせる」(または「まとめて自動ミックス」)を押すと反映されます。";
+    });
+    this.drumsLevelSelect.addEventListener("change", () => {
+      this.project.drumsLevelDb = Number(this.drumsLevelSelect.value) || 0;
+      this.scheduleSave();
+      this.commit();
+    });
+    this.drumsAutoBox.addEventListener("change", () => {
+      this.project.drumsAuto = this.drumsAutoBox.checked;
+      this.scheduleSave();
+      this.commit();
+      this.info.textContent = this.drumsAutoBox.checked ? "自動ミックスは、ドラムも整えます。" : "自動ミックスは、ドラム(キット・音量・FX)をそのままにします。ドラムだけは「ドラムキット」の画面の「ドラムを整える」で。";
     });
     this.roomShared.addEventListener("change", () => {
       this.project.room = { ...this.project.room, shared: this.roomShared.checked };
@@ -2700,6 +2722,39 @@ export class RollPanel {
     this.info.textContent = `「${t.name}」の音符を ${Math.abs(k)} オクターブ${k > 0 ? "上げ" : "下げ"}て、音源の録音した高さに近づけました。「元に戻す」で戻せます。`;
   }
 
+  /** With ドラムも整える off, a drum track is not the song's automatic mixing's to change (design.md 115). */
+  private holdsDrum(t: Track, role: Role): boolean {
+    return !this.project.drumsAuto && (t.kind === "drum" || role === "drum");
+  }
+
+  /** What ドラムを整える changes (design.md 115): the kit's sounds, and the drum tracks' volume and effects. */
+  drumState(): { slots: Kit["slots"]; base: Kit["base"]; tracks: { id: string; gain: number; fx: FxSettings }[] } {
+    const roles = this.roles();
+    const { slots, base } = this.project.kit;
+    return structuredClone({ slots, base, tracks: this.project.tracks.filter((t, i) => t.kind === "drum" || roles[i] === "drum").map((t) => ({ id: t.id, gain: t.gain, fx: t.fx })) });
+  }
+
+  /** The drums as they were (整える前) or came out (整えたあと). */
+  setDrumState(state: ReturnType<RollPanel["drumState"]>): void {
+    const { slots, base, tracks } = structuredClone(state);
+    for (const was of tracks) {
+      const t = this.project.tracks.find((x) => x.id === was.id);
+      if (!t) continue;
+      t.gain = was.gain;
+      t.fx = was.fx;
+      this.client.setTrackMix(t.id, this.mixOf(t));
+    }
+    this.updateKit((k) => {
+      k.slots = slots;
+      if (base) k.base = base;
+      else delete k.base;
+    });
+    this.renderMix();
+    this.onTrackChange();
+    this.onLiveChange();
+    this.commit();
+  }
+
   /** New gains from 音量を合わせる (null: left), applied as one step to undo. */
   applyGains(gains: readonly (number | null)[], reference: number, loweredDb = 0): void {
     let moved = 0;
@@ -2756,7 +2811,9 @@ export class RollPanel {
     let removed = 0;
     let tidied = 0;
     const done: string[] = [];
+    const roles = this.roles();
     const fxs = this.project.tracks.map((t, i) => {
+      if (this.holdsDrum(t, roles[i])) return null;
       const next = t.notes.length ? want(t, i) : null;
       const mine = madeByAuto(t.fx, kind, bpm);
       if (!mine && own) {
@@ -2835,6 +2892,7 @@ export class RollPanel {
     const roles = this.roles();
     const said: string[] = [];
     const fxs = this.project.tracks.map((t, i) => {
+      if (this.holdsDrum(t, roles[i])) return null;
       const fx = structuredClone(t.fx);
       const off: string[] = [];
       if (roles[i] === "bass") {
@@ -4772,6 +4830,8 @@ export class RollPanel {
     this.loopButton.classList.toggle("on", loop.on);
     this.bassLevelSelect.value = String(this.project.bassLevelDb);
     this.chordsLevelSelect.value = String(this.project.chordsLevelDb);
+    this.drumsLevelSelect.value = String(this.project.drumsLevelDb);
+    this.drumsAutoBox.checked = this.project.drumsAuto;
     this.thickSelect.value = this.project.thick;
     this.echoSelect.value = this.project.echo;
     this.dynamicsSelect.value = this.project.dynamics;

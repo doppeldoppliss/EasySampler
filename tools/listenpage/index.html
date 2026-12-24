@@ -38,8 +38,8 @@ button{font:inherit;color:inherit;cursor:pointer;min-height:44px;border:0;backgr
 .marks{display:flex;gap:6px;padding:0 14px 12px 70px}
 .marks button,.choose button{flex:1;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:6px 8px;font-weight:700;font-size:15px;line-height:1.3}
 .marks button[aria-pressed=true],.choose button[aria-pressed=true]{background:var(--on);border-color:var(--on);color:var(--onink)}
-.choose{display:flex;gap:8px;margin-top:14px}.choose button{min-height:52px;font-size:16px}
-.choose .none{flex:1.4;font-size:14px}
+.choose{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}.choose button{flex:1 1 26%;min-height:52px;font-size:16px}
+.choose .none{flex:1 1 40%;font-size:14px}
 .after{margin:12px 0 0;font-size:14px;color:var(--soft)}
 label{display:block;margin-top:16px;font-size:14px;color:var(--soft)}
 textarea{display:block;width:100%;margin-top:4px;font:inherit;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-height:52px;resize:vertical}
@@ -217,8 +217,8 @@ function build() {
     }
     if (q.kind === "pick") {
       const c = el("div", "choose"); c.setAttribute("role", "group"); c.setAttribute("aria-label", "回答");
-      for (const [id, text] of [...judged(q).map((k) => [k.id, k.label]), ["same", "違いが分からない"]]) {
-        const b = el("button", id === "same" ? "none" : "", id === "same" ? text : `${text} が良い`); b.type = "button";
+      for (const [id, text] of [...judged(q).map((k) => [k.id, k.label]), ["same", "違いが分からない"], ["none", "どれも悪い"]]) {
+        const b = el("button", id === "same" || id === "none" ? "none" : "", id === "same" || id === "none" ? text : `${text} が良い`); b.type = "button";
         b.addEventListener("click", () => { const a = answers.get(q.id); a.pick = id; a.first ??= id; changed(q); });
         q.picks.set(id, b); c.append(b);
       }

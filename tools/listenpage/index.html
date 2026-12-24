@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>聴き比べ</title>
+<meta name="claude:search" content="A listening test (A/B test) for sounds made by a music app, in Japanese. A person plays short loops, switches between them without losing the place, rates each one or picks the best, and adds a comment; the answers are saved. Violet header, a list of waveforms with large buttons.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700;900&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#15121f);--ink:light-dark(#1c1a24,#efecf8);--soft:light-dark(#5e5975,#aaa4c2);--band:light-dark(#5b3fd0,#38248f);--line:light-dark(#d9d4e8,#393350);--row:light-dark(#f4f1fc,#1f1a2f);--on:light-dark(#5b3fd0,#a992ff);--onink:light-dark(#fff,#15121f);--wave:light-dark(#b9aee6,#5a4f86);--hot:light-dark(#d14a00,#ff9a52)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 16px/1.6 "Zen Kaku Gothic New","Hiragino Sans","Yu Gothic UI",sans-serif;overflow-x:clip}
+header,section,footer{padding-inline:max(16px,calc(50vw - 440px))}
+header{background:var(--band);color:#fff;padding-block:28px 22px}
+h1{margin:0;font-size:clamp(34px,8vw,52px);font-weight:900;line-height:1.05}
+header p{margin:10px 0 0;max-width:34em}
+nav{display:flex;gap:6px;margin-top:20px}
+nav a{flex:1;color:#fff;text-decoration:none;font-size:13px;line-height:1.35;padding-top:8px;border-top:6px solid #ffffff4d;overflow-wrap:anywhere}
+nav a.done{border-color:#fff}
+#state{font-size:14px;margin-top:14px;min-height:1.6em}
+section{padding-block:34px;border-bottom:1px solid var(--line);scroll-margin-top:0}
+h2{margin:0;font-size:26px;font-weight:900;line-height:1.25}
+section>p{margin:6px 0 16px;max-width:38em}
+button{font:inherit;color:inherit;cursor:pointer;min-height:44px;border:0;background:none}
+:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+.clip{background:var(--row);border-radius:12px;margin-bottom:10px;overflow:hidden}
+.clip.on{box-shadow:inset 0 0 0 2px var(--on)}
+.play{display:grid;grid-template-columns:44px minmax(0,1fr);gap:4px 12px;align-items:center;width:100%;text-align:start;padding:10px 14px 8px}
+.icon{width:44px;height:44px;border-radius:50%;background:var(--on);color:var(--onink);display:grid;place-items:center;grid-row:span 2}
+.icon svg{width:20px;height:20px;fill:currentColor}
+.name{font-weight:700;line-height:1.35}
+.wave{height:34px;width:100%;display:block}
+.wave path{fill:var(--wave)}.wave .past{fill:var(--on)}
+.pick .name{font-size:20px;font-weight:900}.pick .wave{height:48px}
+.reveal{font-size:14px;font-weight:500;color:var(--hot)}
+.marks{display:flex;gap:6px;padding:0 14px 12px 70px}
+.marks button,.choose button{flex:1;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:6px 8px;font-weight:700;font-size:15px;line-height:1.3}
+.marks button[aria-pressed=true],.choose button[aria-pressed=true]{background:var(--on);border-color:var(--on);color:var(--onink)}
+.choose{display:flex;gap:8px;margin-top:14px}.choose button{min-height:52px;font-size:16px}
+.choose .none{flex:1.4;font-size:14px}
+.after{margin:12px 0 0;font-size:14px;color:var(--soft)}
+label{display:block;margin-top:16px;font-size:14px;color:var(--soft)}
+textarea{display:block;width:100%;margin-top:4px;font:inherit;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-height:52px;resize:vertical}
+footer{padding-block:30px 60px}
+footer h2{font-size:22px}
+footer button{border:1px solid var(--line);border-radius:8px;padding:8px 16px;font-weight:700}
+.bad{color:var(--hot);font-weight:700}
+@media(max-width:480px){.marks{padding-inline:14px}nav a{font-size:0;padding-top:0}}
+</style>
+</head>
+<body>
+<header>
+  <h1>聴き比べ</h1>
+  <p id="intro">再生して、感じたとおりに押すだけです。</p>
+  <nav id="nav" aria-label="質問"></nav>
+  <div id="state" role="status">音の一覧を読み込んでいます…</div>
+</header>
+<main id="main"></main>
+<footer id="end" hidden>
+  <h2 id="endTitle"></h2>
+  <p>チャットで「答えた」と送ってください。回答を読んで、次の調整に使います。途中まででもかまいません。</p>
+  <button id="copy" type="button">回答を文字でコピー</button>
+</footer>
+<script>
+{
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const PLAY = "M6 3.5v17l14-8.5z", STOP = "M5 5h14v14H5z";
+const svg = (w, h, ...paths) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", `0 0 ${w} ${h}`); s.setAttribute("aria-hidden", "true"); for (const [d, cls] of paths) { const p = document.createElementNS(s.namespaceURI, "path"); p.setAttribute("d", d); if (cls) p.setAttribute("class", cls); s.append(p); } return s; };
+
+// ---- Sound: one clip at a time, looping; another clip takes over at the same share of the way through.
+let ctx = null, now = null, want = null;
+const buffers = new Map();
+function audio() {
+  if (!ctx) {
+    // (On an iPhone: heard with the silent switch on too.)
+    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch {}
+    ctx = new AudioContext();
+  }
+  if (ctx.state !== "running") ctx.resume().catch(() => {});
+  return ctx;
+}
+function load(clip) {
+  if (!buffers.has(clip.file)) {
+    const p = fetch(clip.file).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.arrayBuffer(); }).then((b) => ctx.decodeAudioData(b));
+    p.catch(() => buffers.delete(clip.file));
+    buffers.set(clip.file, p);
+  }
+  return buffers.get(clip.file);
+}
+const placeOf = (n) => (((ctx.currentTime - n.at) % n.sec) + n.sec) % n.sec;
+function stop(n, fade = 0.012) {
+  const t = ctx.currentTime;
+  n.gain.gain.setValueAtTime(1, t);
+  n.gain.gain.linearRampToValueAtTime(0, t + fade);
+  n.src.stop(t + fade + 0.01);
+}
+async function press(row) {
+  audio();
+  if (want === row) { want = null; if (now) stop(now); now = null; paint(); return; }
+  want = row;
+  paint();
+  let buffer;
+  try { buffer = await load(row.clip); } catch { if (want === row) { want = null; row.name.textContent = row.clip.label + "(読み込めませんでした。もう一度押してください)"; paint(); } return; }
+  if (want !== row) return;
+  const from = now && now.row.q === row.q ? (placeOf(now) / now.sec) * buffer.duration : 0;
+  if (now) stop(now);
+  const src = ctx.createBufferSource(), gain = ctx.createGain(), t = ctx.currentTime;
+  src.buffer = buffer; src.loop = true;
+  gain.gain.setValueAtTime(from ? 0 : 1, t);
+  if (from) gain.gain.linearRampToValueAtTime(1, t + 0.012);
+  src.connect(gain).connect(ctx.destination);
+  src.start(t, from);
+  now = { row, src, gain, sec: buffer.duration, at: t - from };
+  paint();
+  requestAnimationFrame(follow);
+  for (const r of row.q.rows) load(r.clip).catch(() => {});
+}
+const rows = [];
+function paint() {
+  for (const r of rows) {
+    const on = want === r;
+    if (r.on === on) continue;
+    r.on = on;
+    r.box.classList.toggle("on", on);
+    r.icon.firstChild.setAttribute("d", on ? STOP : PLAY);
+    r.button.setAttribute("aria-label", `${r.clip.label} を${on ? "止める" : "再生"}`);
+    if (!on) r.past.style.clipPath = "inset(0 100% 0 0)";
+  }
+}
+function follow() {
+  if (!now) return;
+  now.row.past.style.clipPath = `inset(0 ${100 - (100 * placeOf(now)) / now.sec}% 0 0)`;
+  requestAnimationFrame(follow);
+}
+
+// ---- Answers: a document per question, `answers/<round>-<question>`, written whole by one page at a time.
+let round = null, store = null, ready = false, trouble = "";
+const answers = new Map(); // question id → {marks, pick, first, note}
+const touched = new Set(), dirty = new Set(), busy = new Set(), timers = new Map();
+const blank = () => ({ marks: {}, pick: null, first: null, note: "" });
+const answered = (q) => { const a = answers.get(q.id); return q.kind === "pick" ? !!a.pick : q.clips.every((c) => a.marks[c.id]); };
+const draftKey = () => `kikikurabe-${round.id}`;
+function keep() { try { localStorage.setItem(draftKey(), JSON.stringify(Object.fromEntries([...touched].map((id) => [id, answers.get(id)])))); } catch {} }
+function changed(q, wait = 0) {
+  touched.add(q.id); dirty.add(q.id); keep(); show();
+  clearTimeout(timers.get(q.id));
+  timers.set(q.id, setTimeout(() => save(q), wait));
+}
+async function save(q) {
+  if (!store || !ready || busy.has(q.id) || !dirty.has(q.id)) return;
+  busy.add(q.id); dirty.delete(q.id); show();
+  const a = answers.get(q.id);
+  try {
+    await store.doc(`answers/${round.id}-${q.id}`).set({ round: round.id, question: q.id, marks: { ...a.marks }, pick: a.pick, first: a.first, note: a.note, at: new Date().toISOString() });
+    trouble = "";
+  } catch (e) {
+    dirty.add(q.id);
+    trouble = "保存できませんでした。下の「回答を文字でコピー」でチャットに貼ってください。";
+    if (e && e.code === "unavailable") setTimeout(() => save(q), 3000 + 2000 * Math.random());
+  }
+  busy.delete(q.id); show();
+  if (dirty.has(q.id) && !trouble) save(q);
+}
+function show() {
+  if (!round) return;
+  const done = round.questions.filter(answered).length, all = round.questions.length;
+  round.questions.forEach((q) => {
+    const a = answers.get(q.id);
+    q.link.classList.toggle("done", answered(q));
+    q.link.setAttribute("aria-label", `${q.title}${answered(q) ? "(回答済み)" : ""}`);
+    for (const r of q.rows) {
+      for (const [id, b] of r.marks) b.setAttribute("aria-pressed", String(a.marks[r.clip.id] === id));
+      if (r.reveal) r.reveal.hidden = !a.pick;
+    }
+    for (const [id, b] of q.picks) b.setAttribute("aria-pressed", String(a.pick === id));
+    q.afterEl.hidden = !(q.after && a.pick);
+    if (document.activeElement !== q.noteEl && q.noteEl.value !== a.note) q.noteEl.value = a.note;
+  });
+  const s = $("state");
+  s.classList.toggle("bad", false);
+  s.textContent = `${all} 問中 ${done} 問に回答済み。` + (trouble || (!store || !ready ? (touched.size ? "保存の準備をしています…" : "") : dirty.size || busy.size ? "保存しています…" : touched.size ? "保存しました。" : ""));
+  $("end").hidden = false;
+  $("endTitle").textContent = done === all ? "全部終わりました。ありがとうございます" : `あと ${all - done} 問です`;
+}
+function build() {
+  $("intro").textContent = `${round.intro}再生して、感じたとおりに押してください。再生中に別の音を押すと、同じ場所のまま切り替わります。`;
+  for (const q of round.questions) {
+    answers.set(q.id, blank());
+    q.rows = []; q.picks = new Map();
+    const sec = el("section", q.kind); sec.id = `q-${q.id}`;
+    q.link = el("a", "", q.title); q.link.href = `#q-${q.id}`; $("nav").append(q.link);
+    sec.append(el("h2", "", q.title), el("p", "", q.ask));
+    for (const clip of q.clips) {
+      const box = el("div", "clip"), button = el("button", "play"); button.type = "button";
+      const icon = el("span", "icon"), pic = svg(24, 24, [PLAY]); icon.append(pic);
+      const name = el("span", "name", clip.label), n = clip.peaks.length, top = Math.max(...clip.peaks, 0.01);
+      const d = clip.peaks.map((p, i) => { const h = Math.max(0.6, (19 * p) / top); return `M${i * 4} ${20 - h}h3v${2 * h}h-3z`; }).join("");
+      const wave = svg(n * 4, 40, [d], [d, "past"]); wave.setAttribute("class", "wave"); wave.setAttribute("preserveAspectRatio", "none");
+      const row = { q, clip, box, button, icon: pic, name, past: wave.lastChild, marks: new Map(), on: null };
+      button.append(icon, name, wave); box.append(button);
+      button.addEventListener("click", () => press(row));
+      if (clip.reveal) { row.reveal = el("span", "reveal", ` ${clip.reveal}`); name.append(row.reveal); row.reveal.hidden = true; }
+      if (q.kind === "rate") {
+        const marks = el("div", "marks"); marks.setAttribute("role", "group"); marks.setAttribute("aria-label", `${clip.label} の評価`);
+        for (const o of q.options) {
+          const b = el("button", "", o.label); b.type = "button";
+          b.addEventListener("click", () => { const a = answers.get(q.id); if (a.marks[clip.id] === o.id) delete a.marks[clip.id]; else a.marks[clip.id] = o.id; changed(q); });
+          row.marks.set(o.id, b); marks.append(b);
+        }
+        box.append(marks);
+      }
+      q.rows.push(row); rows.push(row); sec.append(box);
+    }
+    if (q.kind === "pick") {
+      const c = el("div", "choose"); c.setAttribute("role", "group"); c.setAttribute("aria-label", "回答");
+      for (const [id, text] of [...q.clips.map((k) => [k.id, k.label]), ["same", "違いが分からない"]]) {
+        const b = el("button", id === "same" ? "none" : "", id === "same" ? text : `${text} が良い`); b.type = "button";
+        b.addEventListener("click", () => { const a = answers.get(q.id); a.pick = id; a.first ??= id; changed(q); });
+        q.picks.set(id, b); c.append(b);
+      }
+      sec.append(c);
+    }
+    q.afterEl = el("p", "after", q.after ?? ""); q.afterEl.hidden = true;
+    const label = el("label", "", "気づいたこと(なくてもかまいません)"); q.noteEl = el("textarea"); q.noteEl.id = `note-${q.id}`; q.noteEl.rows = 1; label.append(q.noteEl);
+    q.noteEl.addEventListener("input", () => { answers.get(q.id).note = q.noteEl.value; changed(q, 900); });
+    q.noteEl.addEventListener("blur", () => { if (dirty.has(q.id)) save(q); });
+    sec.append(q.afterEl, label); $("main").append(sec);
+  }
+  paint(); show();
+}
+const clean = (d) => ({ marks: d.marks && typeof d.marks === "object" ? { ...d.marks } : {}, pick: typeof d.pick === "string" ? d.pick : null, first: typeof d.first === "string" ? d.first : null, note: typeof d.note === "string" ? d.note : "" });
+async function connect() {
+  // What was answered here and never reached the store (it was away, the page was closed).
+  let draft = {};
+  try { draft = JSON.parse(localStorage.getItem(draftKey()) || "{}") || {}; } catch {}
+  const useDraft = () => { for (const q of round.questions) if (draft[q.id] && !touched.has(q.id)) { answers.set(q.id, clean(draft[q.id])); } show(); };
+  try { store = window.claude?.use ? await window.claude.use("db") : null; } catch { store = null; }
+  if (!store) { useDraft(); trouble = "この画面では自動で保存できません。最後に「回答を文字でコピー」を押して、チャットに貼ってください。"; show(); return; }
+  const slow = setTimeout(() => { if (!ready) { trouble = "保存先につながりません。つながりしだい保存します。"; show(); } }, 10000);
+  store.collection("answers").where("round", "==", round.id).onSnapshot((snap) => {
+    if (snap.metadata.fromCache) return;
+    for (const doc of snap.docs) {
+      const d = doc.data(), q = round.questions.find((x) => x.id === d.question);
+      // (What is being answered here stands; the rest follows the store.)
+      if (q && !dirty.has(q.id) && !busy.has(q.id) && !doc.metadata.hasPendingWrites && !(ready && document.activeElement === q.noteEl) && !(touched.has(q.id) && !ready)) answers.set(q.id, clean(d));
+    }
+    if (!ready) {
+      ready = true; clearTimeout(slow); trouble = "";
+      for (const q of round.questions) if (draft[q.id] && !touched.has(q.id) && !snap.docs.some((d) => d.data().question === q.id)) { answers.set(q.id, clean(draft[q.id])); dirty.add(q.id); }
+      for (const q of round.questions) save(q);
+    }
+    show();
+  }, () => { clearTimeout(slow); store = null; trouble = "保存先が使えなくなりました。「回答を文字でコピー」でチャットに貼ってください。"; show(); });
+}
+$("copy").addEventListener("click", async () => {
+  const text = round.questions.map((q) => {
+    const a = answers.get(q.id);
+    const said = q.kind === "pick" ? `${a.pick ?? "未回答"}${a.first && a.first !== a.pick ? `(はじめは ${a.first})` : ""}` : q.clips.map((c) => `${c.label}=${q.options.find((o) => o.id === a.marks[c.id])?.label ?? "未回答"}`).join("、");
+    return `${q.title}: ${said}${a.note ? ` / ${a.note}` : ""}`;
+  }).join("\n");
+  try { await navigator.clipboard.writeText(`聴き比べ ${round.id}\n${text}`); $("copy").textContent = "コピーしました"; } catch { $("copy").textContent = "コピーできませんでした"; }
+  setTimeout(() => ($("copy").textContent = "回答を文字でコピー"), 2500);
+});
+document.addEventListener("visibilitychange", () => { if (document.hidden) for (const q of round?.questions ?? []) if (dirty.has(q.id)) save(q); });
+fetch("round.json").then((r) => { if (!r.ok) throw 0; return r.json(); }).then((r) => { round = r; build(); return connect(); }).catch((e) => { if (!round) { $("state").textContent = "音の一覧を読み込めませんでした。ページを開き直してください。"; } else throw e; });
+}
+</script>
+</body>
+</html>

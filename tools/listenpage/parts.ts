@@ -45,14 +45,15 @@ export const alive = await loopOf(8 * BEAT, 140, [drums(real, ROLL, BEAT)]);
 
 // --- The voice: the PC's own speech synthesis (tools/tmp/out/tts, not in the repository), 「私は猫が大好きです」, with the
 // times its phonemes begin.
-function wav(file: string): { sampleRate: number; x: Float32Array } {
+export function wav(file: string): { sampleRate: number; x: Float32Array } {
   const b = readFileSync(file);
   let at = 12;
   while (b.toString("ascii", at, at + 4) !== "data") at += 8 + b.readUInt32LE(at + 4);
   return { sampleRate: b.readUInt32LE(24), x: new Float32Array(b.readUInt32LE(at + 4) / 2).map((_, i) => b.readInt16LE(at + 8 + i * 2) / 32768) };
 }
 const VOICE = "tools/tmp/out/tts/h6-0";
-const recorded = wav(`${VOICE}.wav`);
+// (At its own 16 kHz: asked for 44.1 kHz, Windows puts a click at every other block — 43 in this line, down from −33 dB.)
+const recorded = wav("tools/tmp/out/tts2/n16000.wav");
 export const voice = [recorded.sampleRate === SR ? recorded.x : resample(recorded.x, SR / recorded.sampleRate)];
 /** Each sound's start and its vowel's (the times are in 1/2.75625 s: the synthesis counts bytes of 16 kHz sound). */
 export const sounds = readFileSync(`${VOICE}.txt`, "utf8").replace(/^\uFEFF/, "").trim().split(/\r?\n/).map((l) => l.split(" "))

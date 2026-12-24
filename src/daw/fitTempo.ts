@@ -2,9 +2,9 @@
 // pointed at by hand, give its BPM and where its bars are. The recordings keep every second they had, among one
 // another too — it is the grid that is laid under them; what is written in notes stays on its bars and beats.
 
-import { sourceAt, timeOf } from "../song/warp";
-import { trimClip, MIN_CLIP_SEC } from "./clips";
-import { beatsToSec, secToBeats, setTempoList, warpOf, type BeatPoint, type Note, type Project, type Tempo, type Track } from "./model";
+import { sourceAt, timeOf, type Warp } from "../song/warp";
+import { headBeat, trimClip, MIN_CLIP_SEC, MIN_MARK_SEC } from "./clips";
+import { beatsToSec, secToBeats, setTempoList, sortNotes, warpOf, type BeatPoint, type Note, type Project, type Tempo, type TempoChange, type Track } from "./model";
 
 /** How far from where it was pointed at a sound's beginning is looked for (seconds). */
 export const ATTACK_REACH = 0.03;
@@ -125,4 +125,62 @@ export function fitSong(project: Project, ref: Track, sec: number, bar: number, 
   }
   if (bpm !== null) setTempoList(project, [{ beat: 0, bpm }]);
   return { cut };
+}
+
+/** Two clips play on from one to the other when the recording is at the same place in both there (seconds). */
+const JOINED_SEC = 0.002;
+
+/** An audio track's clips at another tempo (see setTempoKeepingClips), and where in the song a beat of the old one went. */
+function relaid(notes: readonly Note[], old: Tempo, next: Tempo): { notes: Note[]; beatOf: (beat: number) => number } {
+  const done: { was: Note; from: number; to: number; w: Warp; now: Note; at: number; wNow: Warp }[] = [];
+  const out = [...notes].sort((a, b) => a.start - b.start).map((n): Note => {
+    if (!n.clip) return n;
+    const w = warpOf(n, old);
+    const from = beatsToSec(n.start, old);
+    const to = beatsToSec(n.start + n.length, old);
+    const { offset, marks, head } = n.clip;
+    const lay = (start: number): Note => ({ ...n, start, clip: { ...n.clip!, ...(marks ? { marks: marks.map((m) => ({ beat: n.start + m.beat - start, src: m.src })) } : {}) } });
+    // A piece the one before it runs on into: right where it does. Else on its beat (拍に置く点, when it has one).
+    const before = done.findLast((d) => d.was.clip!.material === n.clip!.material && from > d.from + 1e-6 && from <= d.to + JOINED_SEC && Math.abs(sourceAt(d.w, from - d.from) - offset) < JOINED_SEC);
+    let now = lay(n.start);
+    if (before) now = lay(secToBeats(before.at + timeOf(before.wNow, offset), next));
+    else if (!marks && head !== undefined && head > offset) now = lay(secToBeats(Math.max(0, beatsToSec(headBeat(n, old), next) - timeOf(w, head)), next));
+    // (Its markers stay on their beats: a start that would come up to one stays on its own.)
+    if (now.clip!.marks?.length && beatsToSec(now.start + now.clip!.marks[0].beat, next) - beatsToSec(now.start, next) < MIN_MARK_SEC) now = lay(n.start);
+    const wNow = warpOf(now, next);
+    const at = beatsToSec(now.start, next);
+    // As far into its recording as it went.
+    now.length = secToBeats(at + timeOf(wNow, sourceAt(w, to - from)), next) - now.start;
+    done.push({ was: n, from, to, w, now, at, wNow });
+    return now;
+  });
+  return {
+    notes: out,
+    beatOf: (beat) => {
+      const sec = beatsToSec(beat, old);
+      const d = done.findLast((x) => sec >= x.from - 1e-9 && sec <= x.to + 1e-9);
+      return d ? Math.max(0, secToBeats(d.at + timeOf(d.wNow, sourceAt(d.w, sec - d.from)), next)) : beat;
+    },
+  };
+}
+
+/**
+ * Another tempo (or tempo map) typed in or read from a MIDI file: what is in beats stays on its beats, and a recording
+ * goes on for as long as it did — a clip starts on the beat it started on and ends where in its recording it ended
+ * (design.md 114). Its stretch markers stay on their beats, as what was put there was; a clip cut in pieces that play on
+ * from one another still does; the volume and pan lines stay over the sound they were drawn over.
+ */
+export function setTempoKeepingClips(project: Project, list: readonly TempoChange[]): void {
+  const old = { bpm: project.bpm, tempos: [...project.tempos] };
+  setTempoList(project, list);
+  const next = { bpm: project.bpm, tempos: project.tempos };
+  if (JSON.stringify(old) === JSON.stringify(next)) return;
+  for (const t of project.tracks) {
+    if (t.kind !== "audio" || !t.notes.length) continue;
+    const { notes, beatOf } = relaid(t.notes, old, next);
+    t.notes = sortNotes(notes);
+    const moved = (points: readonly BeatPoint[]) => points.map((q) => ({ ...q, beat: beatOf(q.beat) })).sort((a, b) => a.beat - b.beat);
+    t.volumeAuto = moved(t.volumeAuto);
+    t.panAuto = moved(t.panAuto);
+  }
 }

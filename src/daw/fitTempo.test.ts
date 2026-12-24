@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { attackInSong, attackNear, barFor, barsBetween, bpmOf, fitSong, HAND_SEC, roundBpm, SOUND_SEC } from "./fitTempo";
+import { attackInSong, attackNear, barFor, barsBetween, bpmOf, fitSong, HAND_SEC, roundBpm, setTempoKeepingClips, SOUND_SEC } from "./fitTempo";
+import { addMark, headBeat, moveMark, splitClip, withHead } from "./clips";
 import { beatsToSec, emptyProject, newAudioTrack, newTrack, warpOf, type Note, type Project, type Track } from "./model";
 import { sourceAt } from "../song/warp";
 
@@ -106,5 +107,72 @@ describe("the grid laid under a recording (design.md 113)", () => {
     // (2 s in the recording: 1.5 s past its offset, at half the speed 3 s after the clip's start at 2 s.)
     expect(Math.abs(got! - 5)).toBeLessThan(0.004);
     expect(attackInSong(t, 1, 120, () => ({ channels: [x], sampleRate: rate }))).toBeNull();
+  });
+});
+
+describe("another tempo, the recordings whole (design.md 114)", () => {
+  const with1 = (notes: Note[]) => {
+    const p = emptyProject();
+    p.bpm = 120;
+    const t = { ...newAudioTrack("a"), id: "a", notes };
+    p.tracks = [t];
+    return { p, t };
+  };
+  /** From where to where in its recording a clip plays. */
+  const played = (n: Note, p: Project) => [n.clip!.offset, sourceAt(warpOf(n, p), beatsToSec(n.start + n.length, p) - beatsToSec(n.start, p))];
+
+  it("a clip starts on its beat and plays as much of its recording, up, down and through a change on the way", () => {
+    for (const list of [[{ beat: 0, bpm: 180 }], [{ beat: 0, bpm: 77.7 }], [{ beat: 0, bpm: 120 }, { beat: 10, bpm: 60 }]]) {
+      const { p, t } = with1([clip(1, 0, 400), clip(2, 420, 3, { offset: 2, rate: 1.5 })]);
+      const was = t.notes.map((n) => played(n, p));
+      setTempoKeepingClips(p, list);
+      expect(t.notes.map((n) => n.start)).toEqual([0, 420]);
+      t.notes.forEach((n, i) => played(n, p).forEach((s, k) => expect(s).toBeCloseTo(was[i][k], 6)));
+      // And back: as it was.
+      setTempoKeepingClips(p, [{ beat: 0, bpm: 120 }]);
+      expect(t.notes[0].length).toBeCloseTo(400, 6);
+      expect(t.notes[1].length).toBeCloseTo(3, 6);
+    }
+  });
+
+  it("the same tempo again changes nothing at all", () => {
+    const { p } = with1([clip(1, 0.1, 7.3, { offset: 0.123, rate: 1.1 })]);
+    const was = JSON.stringify(p);
+    setTempoKeepingClips(p, [{ beat: 0, bpm: 120 }]);
+    expect(JSON.stringify(p)).toBe(was);
+  });
+
+  it("pieces cut from one another play on from one another; one moved away goes with its beat", () => {
+    const [a, rest] = splitClip(clip(1, 4, 16), 7.3, 120)!;
+    const [b, c] = splitClip(rest, 11.1, 120)!;
+    const { p, t } = with1([a, b, { ...c, start: 30 }]);
+    setTempoKeepingClips(p, [{ beat: 0, bpm: 173 }]);
+    expect(t.notes[0].start).toBe(4);
+    expect(t.notes[1].start).toBeCloseTo(t.notes[0].start + t.notes[0].length, 6);
+    expect(played(t.notes[0], p)[1]).toBeCloseTo(t.notes[1].clip!.offset, 6);
+    expect(t.notes[2].start).toBe(30);
+  });
+
+  it("the place on the beat stays on its beat, the markers on theirs; the end is still where it was in the recording", () => {
+    const headed = withHead(clip(1, 3.7, 4), 4, 120);
+    const marked = moveMark(addMark(clip(2, 12, 6), 14, 120)!, 0, 14.5, 120);
+    const { p, t } = with1([headed, marked]);
+    const was = t.notes.map((n) => played(n, p)[1]);
+    setTempoKeepingClips(p, [{ beat: 0, bpm: 150 }]);
+    expect(headBeat(t.notes[0], p)).toBeCloseTo(4, 6);
+    expect(t.notes[1].start + t.notes[1].clip!.marks![0].beat).toBeCloseTo(14.5, 6);
+    t.notes.forEach((n, i) => expect(played(n, p)[1]).toBeCloseTo(was[i], 6));
+  });
+
+  it("lines stay over the sound they were drawn over; notes stay on their beats", () => {
+    const { p, t } = with1([clip(1, 0, 100)]);
+    t.volumeAuto = [{ beat: 80, value: 1 }, { beat: 100, value: 0 }, { beat: 130, value: 1 }];
+    const lead = { ...newTrack("メロディ", null), id: "lead", notes: [{ id: 3, start: 8, length: 1, pitch: 60, velocity: 1 }], volumeAuto: [{ beat: 8, value: 1 }] };
+    p.tracks.push(lead);
+    const was = JSON.stringify(lead);
+    setTempoKeepingClips(p, [{ beat: 0, bpm: 150 }]);
+    expect(beatsToSec(t.volumeAuto[0].beat, p)).toBeCloseTo(40, 6);
+    expect(t.volumeAuto.map((q) => q.value)).toEqual([1, 0, 1]);
+    expect(JSON.stringify(lead)).toBe(was);
   });
 });

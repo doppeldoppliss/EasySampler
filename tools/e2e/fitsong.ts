@@ -88,6 +88,19 @@ try {
     await place("ファイルを置く", "voice.wav", x.slice(0, RATE));
     const was = await state();
 
+    // A BPM typed in (design.md 114): the recordings as long as they were, on the beats they were on; and as drawn.
+    const bpm = page.locator('input[aria-label="BPM"]');
+    const beatOfVoice = () => page.evaluate(() => (window as any).__easysampler.rollPanel.roll.notes[0] as { start: number; length: number });
+    const beats = await beatOfVoice();
+    await bpm.fill(String(was.bpm * 1.5));
+    await page.keyboard.press("Enter");
+    const typed = await state();
+    const shown = await beatOfVoice();
+    check(typed.bpm === was.bpm * 1.5 && Math.abs(typed.song.sec - was.song.sec) < 1e-6 && Math.abs(typed.voice.sec - was.voice.sec) < 1e-6, "a faster BPM typed in cuts nothing off the recordings");
+    check(shown.start === beats.start && Math.abs(shown.length - beats.length * 1.5) < 1e-6, "they start on the beats they did, and are drawn so");
+    await page.locator(".roll-tools button", { hasText: /^元に戻す$/ }).first().click();
+    check(JSON.stringify(await state().then(({ info: _, ...s }) => s)) === JSON.stringify((({ info: _, ...s }) => s)(was)), "one step to undo");
+
     await page.locator("button", { hasText: "BPM と小節を原曲に合わせる" }).click();
     check(await page.locator(".fit-row button", { hasText: "②" }).isDisabled(), "② waits for ①");
     // (A hand's precision: some hundredths off.)

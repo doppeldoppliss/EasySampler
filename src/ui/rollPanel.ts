@@ -8,7 +8,7 @@
 import type { EngineClient } from "../audio/engineClient";
 import { keep, kept } from "../audio/store";
 import { aimLines, aimTrack, refTrack } from "../daw/aims";
-import { attackInSong, barFor, barsBetween, bpmOf, fitSong, HAND_SEC, roundBpm, SOUND_SEC } from "../daw/fitTempo";
+import { attackInSong, barFor, barsBetween, bpmOf, fitSong, HAND_SEC, roundBpm, setTempoKeepingClips, SOUND_SEC } from "../daw/fitTempo";
 import { addMark, asRecorded, clipEnd, clipRate, clipSec, cutAtSounds, headBeat, markPlaces, marksToGrid, moveMark, removeMark, slideMark, splitClip, stretchClips, trimClip, withHead, withRate } from "../daw/clips";
 import { FINENESS, soundHeads, type Fineness, type SoundHead } from "../analysis/soundHeads";
 import { sourceAt, stretches } from "../song/warp";
@@ -45,7 +45,6 @@ import {
   newTrack,
   sanitizeProject,
   secToBeats,
-  setTempoList,
   songEnd,
   tempoAt,
   tempoMapSec,
@@ -1928,7 +1927,7 @@ export class RollPanel {
     const exact = (bpm: number) => Math.round(bpm * 1000) / 1000;
     setTimeSig(this.project, song.timeSig?.num ?? 4, song.timeSig?.den ?? 4);
     this.showTimeSig();
-    setTempoList(this.project, [{ beat: 0, bpm: exact(song.bpm) }, ...song.tempos.map((c) => ({ beat: c.beat, bpm: exact(c.bpm) }))]);
+    setTempoKeepingClips(this.project, [{ beat: 0, bpm: exact(song.bpm) }, ...song.tempos.map((c) => ({ beat: c.beat, bpm: exact(c.bpm) }))]);
     this.bpmInput.value = String(this.project.bpm);
     this.renderTempos();
     this.from = 0;
@@ -2319,7 +2318,9 @@ export class RollPanel {
   /** A new tempo list (the start's first): the playing position stays on its beat. */
   private setTempos(list: TempoChange[]): void {
     const position = this.currentBeat();
-    setTempoList(this.project, list);
+    setTempoKeepingClips(this.project, list);
+    // (The clips are as long as they were: in beats, another length.)
+    if (this.track.kind === "audio") this.showTrackInRoll();
     this.bpmInput.value = String(this.project.bpm);
     if (!this.playing) this.client.setTempo(this.project.bpm);
     this.onTempoChange();

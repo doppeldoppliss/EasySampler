@@ -140,8 +140,9 @@ function follow() {
 let round = null, store = null, ready = false, trouble = "";
 const answers = new Map(); // question id → {marks, pick, first, note}
 const touched = new Set(), dirty = new Set(), busy = new Set(), timers = new Map();
+const judged = (q) => q.clips.filter((c) => !c.reference);
 const blank = () => ({ marks: {}, pick: null, first: null, note: "" });
-const answered = (q) => { const a = answers.get(q.id); return q.kind === "pick" ? !!a.pick : q.clips.every((c) => a.marks[c.id]); };
+const answered = (q) => { const a = answers.get(q.id); return q.kind === "pick" ? !!a.pick : judged(q).every((c) => a.marks[c.id]); };
 const draftKey = () => `kikikurabe-${round.id}`;
 function keep() { try { localStorage.setItem(draftKey(), JSON.stringify(Object.fromEntries([...touched].map((id) => [id, answers.get(id)])))); } catch {} }
 function changed(q, wait = 0) {
@@ -203,7 +204,7 @@ function build() {
       button.append(icon, name, wave); box.append(button);
       button.addEventListener("click", () => press(row));
       if (clip.reveal) { row.reveal = el("span", "reveal", ` ${clip.reveal}`); name.append(row.reveal); row.reveal.hidden = true; }
-      if (q.kind === "rate") {
+      if (q.kind === "rate" && !clip.reference) {
         const marks = el("div", "marks"); marks.setAttribute("role", "group"); marks.setAttribute("aria-label", `${clip.label} の評価`);
         for (const o of q.options) {
           const b = el("button", "", o.label); b.type = "button";
@@ -216,7 +217,7 @@ function build() {
     }
     if (q.kind === "pick") {
       const c = el("div", "choose"); c.setAttribute("role", "group"); c.setAttribute("aria-label", "回答");
-      for (const [id, text] of [...q.clips.map((k) => [k.id, k.label]), ["same", "違いが分からない"]]) {
+      for (const [id, text] of [...judged(q).map((k) => [k.id, k.label]), ["same", "違いが分からない"]]) {
         const b = el("button", id === "same" ? "none" : "", id === "same" ? text : `${text} が良い`); b.type = "button";
         b.addEventListener("click", () => { const a = answers.get(q.id); a.pick = id; a.first ??= id; changed(q); });
         q.picks.set(id, b); c.append(b);
@@ -258,7 +259,7 @@ async function connect() {
 $("copy").addEventListener("click", async () => {
   const text = round.questions.map((q) => {
     const a = answers.get(q.id);
-    const said = q.kind === "pick" ? `${a.pick ?? "未回答"}${a.first && a.first !== a.pick ? `(はじめは ${a.first})` : ""}` : q.clips.map((c) => `${c.label}=${q.options.find((o) => o.id === a.marks[c.id])?.label ?? "未回答"}`).join("、");
+    const said = q.kind === "pick" ? `${a.pick ?? "未回答"}${a.first && a.first !== a.pick ? `(はじめは ${a.first})` : ""}` : judged(q).map((c) => `${c.label}=${q.options.find((o) => o.id === a.marks[c.id])?.label ?? "未回答"}`).join("、");
     return `${q.title}: ${said}${a.note ? ` / ${a.note}` : ""}`;
   }).join("\n");
   try { await navigator.clipboard.writeText(`聴き比べ ${round.id}\n${text}`); $("copy").textContent = "コピーしました"; } catch { $("copy").textContent = "コピーできませんでした"; }

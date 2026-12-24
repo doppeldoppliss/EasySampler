@@ -20,6 +20,8 @@ export interface Clip {
   label: string;
   /** What it was, shown once answered (a blind question). */
   reveal?: string;
+  /** To compare with: not judged, not to be chosen. */
+  reference?: boolean;
   /** Exactly one loop of it. */
   channels: Float32Array[];
 }
@@ -92,7 +94,7 @@ export function writeRound(round: Round, dir: string): void {
       });
       const seam = Math.abs(out[0][0] - out[0][n - 1]);
       console.log(`  ${c.id.padEnd(9)} ${(n / SR).toFixed(2)} s  ${lufsOf(out).toFixed(1)} LUFS  peak ${dB(peakOf(out)).toFixed(1)} dBTP  seam ${seam.toFixed(4)}  ${(bytes.length / 1024).toFixed(0)} KB  ${c.reveal ?? c.label}`);
-      return { id: c.id, label: c.label, ...(c.reveal ? { reveal: c.reveal } : {}), file, sec: n / SR, peaks };
+      return { id: c.id, label: c.label, ...(c.reveal ? { reveal: c.reveal } : {}), ...(c.reference ? { reference: true } : {}), file, sec: n / SR, peaks };
     });
     return { ...q, clips };
   });

@@ -8,6 +8,7 @@
 import type { EngineClient } from "../audio/engineClient";
 import { keep, kept } from "../audio/store";
 import { aimLines, aimTrack, refTrack } from "../daw/aims";
+import { attackInSong, barFor, barsBetween, bpmOf, fitSong, HAND_SEC, roundBpm, SOUND_SEC } from "../daw/fitTempo";
 import { addMark, asRecorded, clipEnd, clipRate, clipSec, cutAtSounds, headBeat, markPlaces, marksToGrid, moveMark, removeMark, slideMark, splitClip, stretchClips, trimClip, withHead, withRate } from "../daw/clips";
 import { FINENESS, soundHeads, type Fineness, type SoundHead } from "../analysis/soundHeads";
 import { sourceAt, stretches } from "../song/warp";
@@ -270,6 +271,9 @@ function shiftText(semitones: number): string | null {
   return `${a < 0.995 ? `${Math.round(a * 100)}¢` : `${Number(a.toFixed(1))} 半音`} ${semitones > 0 ? "上げて" : "下げて"}`;
 }
 
+/** Nothing pointed at yet (原曲に BPM と小節を合わせる). */
+const NO_FIT = { a: null, b: null, bar: null, bars: null, of: "", onSound: { a: false, b: false } };
+
 /** Where a recording goes: an audio track, and the beat it starts at. */
 export interface ClipPlace {
   track: string;
@@ -466,6 +470,26 @@ export class RollPanel {
   private readonly aimDrumBox = el("input", { type: "checkbox", ariaLabel: "キック・スネアも線にする" });
   // 原曲の波形 (design.md 112): another audio track's, over this one's.
   private readonly refSelect = el("select", { ariaLabel: "上に出す波形", title: "この音声トラックの波形の上に、どの音声トラック(原曲など)の波形を同じ時間で並べて出すか。「自動」は、いちばん長く録音が置かれた音声トラックです。見るだけで、鳴り方は変わりません" });
+  // 原曲に BPM と小節を合わせる (design.md 113): two places in it that are the heads of bars.
+  private fit: { a: number | null; b: number | null; bar: number | null; bars: number | null; of: string; onSound: { a: boolean; b: boolean } } | null = null;
+  private readonly fitToggle = button("", "small toggle", () => {
+    this.fit = this.fit ? null : { ...NO_FIT };
+    this.refreshFit();
+  }, "原曲の中の「小節の頭」を 2 か所指すと、曲の BPM と、小節の位置を原曲に合わせます");
+  private readonly fitRow = el("div", { className: "row roll-tools clip-tools fit-row", hidden: true });
+  private readonly fitBar = el("input", { type: "number", min: "1", max: "999", step: "1", inputMode: "numeric", ariaLabel: "① は何小節目の頭か", className: "velocity-input" });
+  private readonly fitBar2 = el("input", { type: "number", min: "2", max: "1999", step: "1", inputMode: "numeric", ariaLabel: "② は何小節目の頭か", className: "velocity-input" });
+  private readonly fitRound = el("input", { type: "checkbox", checked: true, ariaLabel: "きりのよい BPM にする" });
+  private readonly fitSays = el("strong", { className: "num", role: "status" });
+  private readonly fitApply = button("合わせる", "small primary", () => this.applyFit());
+  private readonly fitClear = button("点を消す", "small", () => {
+    if (this.fit) this.fit = { ...NO_FIT };
+    this.refreshFit();
+  });
+  private readonly fitPins = [
+    button("① ここが小節の頭", "small", () => this.pinFit("a"), "再生位置を 1 つ目の点にします。近く(±0.03 秒)に音の立ち上がりがあれば、そこに付けます"),
+    button("② ここも小節の頭", "small", () => this.pinFit("b"), "①より後ろの、もう 1 つの小節の頭へ再生位置を動かしてから押します。離れているほど BPM が正確になります"),
+  ];
   private readonly aimSays = el("span", { className: "fine" });
   /** Where the recordings chosen next go (null: a track of their own from the song's start). */
   private longTo: ClipPlace | null = null;
@@ -872,11 +896,33 @@ export class RollPanel {
     };
     this.aimRow.append(
       el("label", { className: "inline" }, ["原曲の波形 ", this.refSelect]),
+      this.fitToggle,
       this.aimToggle,
       el("label", { className: "inline" }, [swatch("melody"), "音符 ", this.aimSelect]),
       el("label", { className: "inline" }, [this.aimDrumBox, swatch("kick"), "キック", swatch("snare"), "スネア"]),
       this.aimSays,
     );
+    this.fitRow.append(
+      this.fitPins[0],
+      el("label", { className: "inline" }, ["= ", this.fitBar, " 小節目"]),
+      this.fitPins[1],
+      el("label", { className: "inline" }, ["= ", this.fitBar2, " 小節目"]),
+      this.fitSays,
+      el("label", { className: "inline", title: "オン: 指した位置の誤差の範囲で整数(か .5)の BPM になるなら、その数にします。オフ: 測ったままの BPM" }, [this.fitRound, " きりのよい数に"]),
+      this.fitApply,
+      this.fitClear,
+      el("p", { className: "fine", textContent: "波形で小節の頭の音を押して再生位置を置き、①。4 小節ほど先の小節の頭で ②。小節の数を確かめて「合わせる」。そのあと曲の終わり近くで ② を取り直してもう一度合わせると、細かいずれまで取れます。音声のクリップは原曲との前後を保って一緒に動き、打ち込みの音符は小節の位置のままです。" }),
+    );
+    this.fitBar.addEventListener("change", () => {
+      if (this.fit) this.fit.bar = Math.max(1, Math.min(999, Math.round(Number(this.fitBar.value) || 1)));
+      this.refreshFit();
+    });
+    this.fitBar2.addEventListener("change", () => {
+      const bar = Number(this.fitBar.value);
+      if (this.fit) this.fit.bars = Math.max(1, Math.round(Number(this.fitBar2.value) || 0) - bar);
+      this.refreshFit();
+    });
+    this.fitRound.addEventListener("change", () => this.refreshFit());
     this.aimSelect.addEventListener("change", () => {
       if (this.aimSelect.value === "auto") delete this.track.aim;
       else this.track.aim = this.aimSelect.value;
@@ -1136,6 +1182,7 @@ export class RollPanel {
       el("div", { className: "row roll-tools arrange-row" }, [this.arrangeLabel, this.insertButton, this.removeRangeButton, this.duplicateRangeButton]),
       el("div", { className: "row step-input" }, [this.stepToggle, this.stepRestButton, this.stepTieButton, this.stepBackButton, this.stepHelp]),
       this.sourceRow,
+      this.fitRow,
       this.roll.element,
       el("p", {
         className: "fine help",
@@ -1748,6 +1795,7 @@ export class RollPanel {
     this.commitTimer = 0;
     const now = this.state();
     if (now === this.lastState) return;
+    if (this.fit) this.refreshFit();
     if (this.lastState) {
       this.undoStack.push(this.lastState);
       if (this.undoStack.length > 200) this.undoStack.shift();
@@ -3761,6 +3809,7 @@ export class RollPanel {
   /** 原曲の波形 over the audio track shown. */
   private refreshRef(): void {
     const t = this.track;
+    this.refreshFit();
     if (t.kind !== "audio") return this.roll.setRef(null);
     const { tracks } = this.project;
     const auto = refTrack(tracks, t, undefined);
@@ -3773,6 +3822,97 @@ export class RollPanel {
     this.refSelect.value = t.ref === "" ? "" : others.some((o) => o.id === t.ref) ? t.ref! : "auto";
     const ref = refTrack(tracks, t, t.ref);
     this.roll.setRef(ref && { name: ref.name, clips: ref.notes });
+  }
+
+  /** The recording the bars are fitted to: the one shown over this track, or this track itself (it is the 原曲). */
+  private get fitTrack(): Track {
+    const { tracks } = this.project;
+    const auto = refTrack(tracks, this.track, undefined);
+    return auto ? (refTrack(tracks, this.track, this.track.ref || undefined) ?? auto) : this.track;
+  }
+
+  /** What the places pointed at were pointed at on: gone when it or the tempo changes (they are the song's seconds). */
+  private get fitOf(): string {
+    const { bpm, tempos, beatsPerBar } = this.project;
+    const t = this.fitTrack;
+    return JSON.stringify([t.id, t.notes, bpm, tempos, beatsPerBar]);
+  }
+
+  /** ① and ②, the bars they are, and the BPM that makes. */
+  private fitted(): { bar: number; bars: number; bpm: number | null; raw: number } | null {
+    const f = this.fit;
+    if (!f || f.a === null) return null;
+    const bars = f.b === null ? 0 : (f.bars ?? barsBetween(f.a, f.b, this.project));
+    const raw = f.b === null ? 0 : bpmOf(f.b - f.a, bars, this.project.beatsPerBar);
+    const bpm = f.b === null ? null : this.fitRound.checked ? roundBpm(raw, f.b - f.a, f.onSound.a && f.onSound.b ? SOUND_SEC : HAND_SEC) : Math.round(raw * 1000) / 1000;
+    return { bar: f.bar ?? barFor(this.project, this.fitTrack, f.a, bpm), bars, bpm, raw };
+  }
+
+  private refreshFit(): void {
+    const on = this.fit !== null && this.track.kind === "audio";
+    this.fitToggle.textContent = "BPM と小節を原曲に合わせる";
+    this.fitToggle.classList.toggle("on", this.fit !== null);
+    this.fitRow.hidden = !on;
+    if (!on) return this.roll.setPins([]);
+    const f = this.fit!;
+    if (f.a !== null && f.of !== this.fitOf) this.fit = { ...NO_FIT };
+    const { a, b } = this.fit!;
+    const r = this.fitted();
+    this.fitPins[1].disabled = this.fitClear.disabled = this.fitBar.disabled = r === null;
+    this.fitBar2.disabled = this.fitRound.disabled = !r || r.bpm === null;
+    this.fitBar.value = r ? String(r.bar) : "";
+    this.fitBar2.value = r && r.bpm !== null ? String(r.bar + r.bars) : "";
+    const possible = !r || r.bpm === null || (r.bpm >= 20 && r.bpm <= 400);
+    this.fitApply.disabled = !r || !possible;
+    this.fitApply.textContent = r && r.bpm === null ? "位置だけ合わせる" : "合わせる";
+    this.fitApply.title = r && r.bpm === null ? "BPM は今のまま、① をその小節の頭に動かします" : "BPM と小節の位置を原曲に合わせます(元に戻せます)";
+    const lost = r && r.bpm !== null && this.project.tempos.length ? `(途中のテンポ変更 ${this.project.tempos.length} か所は消えます)` : "";
+    this.fitSays.textContent = !r || r.bpm === null ? "" : !possible ? `${r.raw.toFixed(1)} BPM は使えません(20〜400)。小節の数を確かめてください` : `${r.bpm} BPM${Math.abs(r.raw - r.bpm) >= 0.0005 ? `(測ったまま ${r.raw.toFixed(2)})` : ""}${lost}`;
+    const beat = (sec: number) => secToBeats(sec, this.project);
+    this.roll.setPins([...(a === null ? [] : [{ beat: beat(a), label: "1" }]), ...(b === null ? [] : [{ beat: beat(b), label: "2" }])]);
+  }
+
+  /** ① or ② put at the position (on the beginning of a sound that is right there). */
+  private pinFit(which: "a" | "b"): void {
+    const f = this.fit;
+    if (!f) return;
+    const at = beatsToSec(this.positionBeat, this.project);
+    const t = this.fitTrack;
+    const sound = attackInSong(t, at, this.project, (id) => this.recordingOf(id));
+    const sec = sound ?? at;
+    if (which === "b" && f.a !== null && sec - f.a < 0.2) {
+      this.info.textContent = "② は ① より後ろに置きます。① より先の小節の頭へ再生位置を動かしてから押してください。";
+      return;
+    }
+    // (A new ①: ② and the bars said of the old one go.)
+    this.fit = which === "a" ? { ...NO_FIT, a: sec, of: this.fitOf, onSound: { a: sound !== null, b: false } } : { ...f, b: sec, bars: null, onSound: { ...f.onSound, b: sound !== null } };
+    const ms = Math.round((sec - at) * 1000);
+    this.info.textContent = `${which === "a" ? "①" : "②"} を置きました${sound === null ? "(近くに音の立ち上がりがないので、再生位置そのまま)" : Math.abs(ms) < 1 ? "" : `(${Math.abs(ms)} ミリ秒${ms > 0 ? "後ろ" : "前"}の音の立ち上がりに付けました)`}。`;
+    this.refreshFit();
+  }
+
+  private applyFit(): void {
+    const r = this.fitted();
+    const f = this.fit;
+    if (!r || !f || f.a === null) return;
+    this.stop();
+    const { bar, bpm } = r;
+    const t = this.fitTrack;
+    const done = fitSong(this.project, t, f.a, bar, bpm);
+    if ("blocked" in done) {
+      this.info.textContent = `① を ${bar} 小節目にすると、「${done.blocked.name}」のクリップが曲の頭より前に出ます。① の小節の数を大きくしてください。`;
+      return;
+    }
+    const beat = (bar - 1) * this.project.beatsPerBar;
+    this.from = beatsToSec(beat, this.project);
+    // (① stays, on its bar now: a second ② far off fits the rest.)
+    this.fit = { ...f, a: this.from, b: null, bar, bars: null, of: this.fitOf };
+    this.applyProject();
+    this.reload();
+    this.roll.show(beat);
+    this.scheduleSave();
+    this.commit();
+    this.info.textContent = `「${t.name}」に合わせました: ${bpm === null ? "" : `${bpm} BPM、`}① が ${bar} 小節目の頭。${done.cut > 0 ? `曲の頭より前になる ${done.cut.toFixed(2)} 秒は切り詰めました(クリップの左端のドラッグで戻せます)。` : ""}「元に戻す」で戻せます。`;
   }
 
   /** 狙う線 of the audio track shown: the other tracks' notes as they are now. */

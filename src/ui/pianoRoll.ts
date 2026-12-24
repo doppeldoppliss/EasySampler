@@ -172,6 +172,8 @@ export class PianoRoll {
   private aims: readonly AimLine[] | null = null;
   /** Another audio track's clips, shown over this one's (原曲の波形), and its name; or null. */
   private ref: { name: string; clips: readonly Note[] } | null = null;
+  /** The places pointed at to fit the song's bars to (design.md 113), with their signs. */
+  private pins: readonly { beat: number; label: string }[] = [];
   /** A right-click that cancelled a drag: no menu for it. */
   private menuSuppressed = false;
   private longPress = 0;
@@ -471,6 +473,19 @@ export class PianoRoll {
   /** Other tracks' notes to show faintly behind this one's (オニオンスキン); empty for none. */
   setGhosts(notes: readonly { start: number; length: number; pitch: number }[]): void {
     this.ghosts = notes;
+    this.draw();
+  }
+
+  setPins(pins: readonly { beat: number; label: string }[]): void {
+    if (!pins.length && !this.pins.length) return;
+    this.pins = pins;
+    this.draw();
+  }
+
+  /** Scrolls sideways so that a beat is in view (not at all when it is). */
+  show(beat: number): void {
+    const span = this.visibleBeats();
+    if (beat < this.scrollBeat || beat > this.scrollBeat + span * 0.95) this.scrollBeat = Math.max(0, beat - span * 0.2);
     this.draw();
   }
 
@@ -2164,6 +2179,17 @@ export class PianoRoll {
     }
     g.fillStyle = cssVar("--line");
     g.fillRect(0, RULER_H - 1, cw, 1);
+
+    for (const p of this.pins) {
+      const x = Math.round(this.xOf(p.beat));
+      if (x < this.keysW - 1 || x > cw) continue;
+      g.fillStyle = cssVar("--pitch-edited");
+      g.fillRect(x, RULER_H, 2, laneTop - RULER_H);
+      g.fillRect(x, RULER_H, 16, 16);
+      g.fillStyle = cssVar("--panel");
+      g.font = "bold 11px system-ui, sans-serif";
+      g.fillText(p.label, x + 5, RULER_H + 8.5);
+    }
 
     // The playhead.
     if (this.playhead !== null) {

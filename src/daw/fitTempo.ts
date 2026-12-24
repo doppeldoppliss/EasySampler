@@ -1,0 +1,128 @@
+// The song's tempo and bars set by a recording's (design.md 113): two places in the 原曲 that are the heads of bars,
+// pointed at by hand, give its BPM and where its bars are. The recordings keep every second they had, among one
+// another too — it is the grid that is laid under them; what is written in notes stays on its bars and beats.
+
+import { sourceAt, timeOf } from "../song/warp";
+import { trimClip, MIN_CLIP_SEC } from "./clips";
+import { beatsToSec, secToBeats, setTempoList, warpOf, type BeatPoint, type Note, type Project, type Tempo, type Track } from "./model";
+
+/** How far from where it was pointed at a sound's beginning is looked for (seconds). */
+export const ATTACK_REACH = 0.03;
+/** What two places may be off by together (seconds), pointed at by hand, and when both are on a sound's beginning. */
+export const HAND_SEC = 0.015;
+export const SOUND_SEC = 0.006;
+/** The recording may lose this much of its beginning (seconds: an mp3's silence) rather than start a bar later. */
+const LOSABLE_SEC = 0.1;
+/** A place this near a bar line (beats) is on that bar already. */
+const ON_BAR = 0.25;
+
+/**
+ * Where the sound nearest a place begins (seconds), or null when nothing begins near it: the place where what comes
+ * after is the most louder than what came before — by its high part, a bass note's own waves not counting as beginnings.
+ */
+export function attackNear(channels: readonly Float32Array[], sampleRate: number, sec: number, reach = ATTACK_REACH): number | null {
+  const before = Math.round(0.02 * sampleRate);
+  const after = Math.round(0.008 * sampleRate);
+  const from = Math.max(before + 1, Math.round((sec - reach) * sampleRate));
+  const to = Math.min((channels[0]?.length ?? 0) - after - 1, Math.round((sec + reach) * sampleRate));
+  if (to <= from) return null;
+  // (Running sums of the power, from the first sample needed.)
+  const base = from - before;
+  const sum = new Float64Array(to + after - base + 1);
+  for (let i = base; i < to + after; i++) {
+    let p = 0;
+    for (const c of channels) p += (c[i] - c[i - 1]) ** 2;
+    sum[i - base + 1] = sum[i - base] + p;
+  }
+  let best: number | null = null;
+  let most = 0;
+  for (let i = from; i <= to; i++) {
+    const was = Math.sqrt((sum[i - base] - sum[i - before - base]) / before);
+    const is = Math.sqrt((sum[i + after - base] - sum[i - base]) / after);
+    if (is > was * 1.5 && is - was > most) {
+      most = is - was;
+      best = i;
+    }
+  }
+  return best === null ? null : best / sampleRate;
+}
+
+/** The same in a track's clips, at a place in the song (seconds). A place no clip is at: null. */
+export function attackInSong(track: Pick<Track, "notes">, sec: number, tempo: Tempo, recordingOf: (id: string) => { channels: Float32Array[]; sampleRate: number } | null): number | null {
+  const n = track.notes.find((c) => c.clip && beatsToSec(c.start, tempo) <= sec && sec < beatsToSec(c.start + c.length, tempo));
+  const r = n && recordingOf(n.clip!.material);
+  if (!n || !r) return null;
+  const w = warpOf(n, tempo);
+  const start = beatsToSec(n.start, tempo);
+  const found = attackNear(r.channels, r.sampleRate, sourceAt(w, sec - start));
+  return found === null ? null : start + timeOf(w, found);
+}
+
+/** The BPM (quarter notes) at which `bars` bars last `sec` seconds. */
+export const bpmOf = (sec: number, bars: number, beatsPerBar: number): number => (60 * bars * beatsPerBar) / sec;
+
+/**
+ * A whole BPM, else a half one, when the two places could as well have been that far apart (`within` seconds); else as
+ * measured (to 0.001). A half one only from places far enough apart to tell it from what is between.
+ */
+export function roundBpm(bpm: number, sec: number, within: number): number {
+  const whole = Math.round(bpm);
+  if ((sec * Math.abs(bpm - whole)) / whole <= within) return whole;
+  const half = Math.round(bpm * 2) / 2;
+  if ((sec * Math.abs(bpm - half)) / half <= within && (sec * 0.5) / half >= within * 4) return half;
+  return Math.round(bpm * 1000) / 1000;
+}
+
+/** How many bars there are between two places at the tempo there is (at least one). */
+export const barsBetween = (a: number, b: number, project: Project): number => Math.max(1, Math.round((secToBeats(b, project) - secToBeats(a, project)) / project.beatsPerBar));
+
+/** The bar a place goes on when none is said: the one it is at already, else the first that leaves every recording whole. */
+export function barFor(project: Project, ref: Track, sec: number, bpm: number | null): number {
+  const at = secToBeats(sec, project) / project.beatsPerBar;
+  const starts = (tracks: readonly Track[]) => Math.min(Infinity, ...tracks.flatMap((t) => t.notes.map((n) => beatsToSec(n.start, project))));
+  const own = starts([ref]);
+  const others = starts(project.tracks.filter((t) => t.kind === "audio" && t !== ref));
+  const before = Math.max(0, sec - own - LOSABLE_SEC, sec - others);
+  const first = Math.ceil(secToBeats(before, bpm ?? project) / project.beatsPerBar - 1e-6) + 1;
+  const now = Math.round(at) + 1;
+  return Math.abs(at - Math.round(at)) * project.beatsPerBar < ON_BAR && now >= first ? now : first;
+}
+
+/**
+ * The grid laid under the recordings: the place `sec` becomes the head of bar `bar` (1 = the first), at `bpm` (null: the
+ * tempo there is). `ref`'s part before the song's start is cut off (returned: how much, seconds). Another recording
+ * that would lie before it: nothing is done, and its track is returned instead.
+ */
+export function fitSong(project: Project, ref: Track, sec: number, bar: number, bpm: number | null): { cut: number } | { blocked: Track } {
+  const old: Tempo = { bpm: project.bpm, tempos: [...project.tempos] };
+  const next: Tempo = bpm ?? old;
+  const by = beatsToSec((bar - 1) * project.beatsPerBar, next) - sec;
+  const audio = project.tracks.filter((t) => t.kind === "audio");
+  const startOf = (n: Note) => beatsToSec(n.start, old) + by;
+  for (const t of audio) if (t !== ref && t.notes.some((n) => startOf(n) < -1e-6)) return { blocked: t };
+  const beatAt = (s: number) => Math.max(0, secToBeats(s + by, next));
+  let cut = 0;
+  for (const t of audio) {
+    const notes: Note[] = [];
+    for (const was of t.notes) {
+      let n = was;
+      const over = -startOf(n);
+      if (over > 1e-6) {
+        cut = Math.max(cut, over);
+        if (beatsToSec(n.start + n.length, old) + by <= MIN_CLIP_SEC) continue;
+        n = trimClip(n, "start", over, old);
+      }
+      const from = beatsToSec(n.start, old);
+      const start = beatAt(from);
+      const marks = n.clip?.marks?.map((m) => ({ beat: beatAt(beatsToSec(n.start + m.beat, old)) - start, src: m.src }));
+      notes.push({ ...n, start, length: beatAt(beatsToSec(n.start + n.length, old)) - start, ...(n.clip ? { clip: { ...n.clip, ...(marks ? { marks } : {}) } } : {}) });
+    }
+    t.notes = notes;
+    // (Its lines go with what they were drawn over. Several come to lie at the song's start: the last counts.)
+    const moved = (points: readonly BeatPoint[]) => points.map((q) => ({ ...q, beat: beatAt(beatsToSec(q.beat, old)) })).filter((q, i, all) => q.beat > 0 || !(all[i + 1]?.beat === 0));
+    t.volumeAuto = moved(t.volumeAuto);
+    t.panAuto = moved(t.panAuto);
+  }
+  if (bpm !== null) setTempoList(project, [{ beat: 0, bpm }]);
+  return { cut };
+}

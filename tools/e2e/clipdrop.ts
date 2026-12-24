@@ -131,6 +131,12 @@ try {
     await page.locator(".roll-tools button", { hasText: /^元に戻す$/ }).first().click();
     await count(5);
     check(true, "one step to undo");
+    await chip.focus();
+    await page.keyboard.press("Enter");
+    await count(6);
+    await page.locator(".roll-tools button", { hasText: /^元に戻す$/ }).first().click();
+    await count(5);
+    check(true, "Enter on it does the same, once");
     check((await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)) <= 0, "nothing stands out of the page's width");
 
     // Kept: still there after a reload.

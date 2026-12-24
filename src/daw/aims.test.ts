@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aimedAt, aimLines, aimTrack, nearestAim, offText } from "./aims";
+import { aimedAt, aimLines, aimTrack, nearestAim, offText, refTrack } from "./aims";
 import type { Note } from "./model";
 
 const notes = (at: number[], pitch: (i: number) => number, velocity = 0.8): Note[] => at.map((start, i) => ({ id: i, start, length: 0.25, pitch: pitch(i), velocity }));
@@ -53,5 +53,24 @@ describe("狙う線 (design.md 98)", () => {
     expect(offText(0.0301)).toBe("30 ms 後");
     expect(offText(0.0004)).toBe("ぴったり");
     expect(offText(-0.0004)).toBe("ぴったり");
+  });
+});
+
+describe("原曲の波形 (design.md 112)", () => {
+  const whole = { ...voice, id: "whole", notes: [{ ...voice.notes[0], start: 0, length: 200 }] };
+  const other = { ...voice, id: "other", notes: notes([4, 5], () => 0) };
+  it("is the audio track with the most on it, over the others and not over itself", () => {
+    const tracks = [voice, lead, other, whole];
+    expect(refTrack(tracks, voice, undefined)).toBe(whole);
+    expect(refTrack(tracks, whole, undefined)).toBeNull();
+    expect(refTrack([voice, lead], voice, undefined)).toBeNull();
+  });
+  it("is the one chosen, or none; one that is gone (or is itself) leaves it to the song", () => {
+    const tracks = [voice, other, whole];
+    expect(refTrack(tracks, voice, "other")).toBe(other);
+    expect(refTrack(tracks, whole, "voice")).toBe(voice);
+    expect(refTrack(tracks, voice, "")).toBeNull();
+    expect(refTrack(tracks, voice, "gone")).toBe(whole);
+    expect(refTrack(tracks, voice, "voice")).toBe(whole);
   });
 });

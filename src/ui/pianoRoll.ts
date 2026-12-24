@@ -48,6 +48,8 @@ const DOUBLE_TAP_MS = 350;
 const STICK_PX = 8;
 /** An audio track's row: as tall as there is room for, within this. */
 const CLIP_ROW_MIN = 72;
+/** The strip of another track's waveform over the clips (原曲の波形). */
+const REF_H = 64;
 const CLIP_ROW_MAX = 240;
 const CLIP_LABEL_H = 16;
 /** Two clips' border is both's within this many pixels of it; further in, the edge of the one. */
@@ -168,6 +170,8 @@ export class PianoRoll {
   private ghosts: readonly { start: number; length: number; pitch: number }[] = [];
   /** 狙う線, in order (null: not shown; none: the beats are what is measured against). */
   private aims: readonly AimLine[] | null = null;
+  /** Another audio track's clips, shown over this one's (原曲の波形), and its name; or null. */
+  private ref: { name: string; clips: readonly Note[] } | null = null;
   /** A right-click that cancelled a drag: no menu for it. */
   private menuSuppressed = false;
   private longPress = 0;
@@ -304,8 +308,17 @@ export class PianoRoll {
     return this.rowNames ? (COARSE ? 96 : 120) : KEYS_W;
   }
 
+  /** Where the rows begin: under the ruler, and under the other track's waveform when it is shown. */
+  private get rowsTop(): number {
+    return RULER_H + (this.clips && this.ref ? REF_H : 0);
+  }
+
+  private inRef(x: number, y: number): boolean {
+    return x >= this.keysW && y >= RULER_H && y < this.rowsTop;
+  }
+
   private get rowH(): number {
-    if (this.clips) return Math.max(CLIP_ROW_MIN, Math.min(CLIP_ROW_MAX, this.canvas.clientHeight - RULER_H - this.laneH - SCROLLBAR - 4 - (this.aims ? OFF_ROWS * OFF_H + 2 : 0)));
+    if (this.clips) return Math.max(CLIP_ROW_MIN, Math.min(CLIP_ROW_MAX, this.canvas.clientHeight - this.rowsTop - this.laneH - SCROLLBAR - 4 - (this.aims ? OFF_ROWS * OFF_H + 2 : 0)));
     return this.rowNames ? (COARSE ? 34 : 26) : ROW_H;
   }
 
@@ -458,6 +471,12 @@ export class PianoRoll {
   /** Other tracks' notes to show faintly behind this one's (オニオンスキン); empty for none. */
   setGhosts(notes: readonly { start: number; length: number; pitch: number }[]): void {
     this.ghosts = notes;
+    this.draw();
+  }
+
+  /** Another audio track's clips to show over this one's (null: none). */
+  setRef(ref: { name: string; clips: readonly Note[] } | null): void {
+    this.ref = ref;
     this.draw();
   }
 
@@ -765,7 +784,7 @@ export class PianoRoll {
   }
 
   private visibleRows(): number {
-    return Math.max(1, (this.canvas.clientHeight - RULER_H - this.laneH) / this.rowH);
+    return Math.max(1, (this.canvas.clientHeight - this.rowsTop - this.laneH) / this.rowH);
   }
 
   private visibleBeats(): number {
@@ -781,12 +800,12 @@ export class PianoRoll {
   }
 
   private pitchAt(y: number): number {
-    if (this.rowNames) return this.clampP(Math.floor((y - RULER_H) / this.rowH) + this.scrollRow);
+    if (this.rowNames) return this.clampP(Math.floor((y - this.rowsTop) / this.rowH) + this.scrollRow);
     return this.clampP(Math.ceil(this.topPitch - (y - RULER_H) / this.rowH));
   }
 
   private yOf(pitch: number): number {
-    if (this.rowNames) return RULER_H + (pitch - this.scrollRow) * this.rowH;
+    if (this.rowNames) return this.rowsTop + (pitch - this.scrollRow) * this.rowH;
     return RULER_H + (this.topPitch - pitch) * this.rowH;
   }
 
@@ -823,7 +842,7 @@ export class PianoRoll {
   /** A marker, a fade's handle, the place on the beat or a border under the pointer (an audio track). */
   private clipHoldAt(x: number, y: number, edgeReach = EDGE_MOUSE): ClipHold | null {
     const tools = this.clips;
-    if (!tools || x < this.keysW || y < RULER_H || this.inLane(y)) return null;
+    if (!tools || x < this.keysW || y < this.rowsTop || this.inLane(y)) return null;
     const top = this.yOf(0) + 2;
     const bottom = top + this.rowH - 5;
     if (y > bottom + 2) return null;
@@ -870,7 +889,7 @@ export class PianoRoll {
   }
 
   private noteAt(x: number, y: number, edgeReach = EDGE_MOUSE): { note: Note; edge: Edge | null } | null {
-    if (x < this.keysW || y < RULER_H || this.inLane(y)) return null;
+    if (x < this.keysW || y < this.rowsTop || this.inLane(y)) return null;
     const pitch = this.pitchAt(y);
     if (this.clips) {
       // (An edge lying under another clip: there to be taken hold of all the same.)
@@ -906,7 +925,7 @@ export class PianoRoll {
 
   /** How far the song reaches sideways (beats): past the last note, the loop and the view. */
   private contentBeats(): number {
-    return Math.max(songEnd(this.notesList) + this.beatsPerBar * 4, this.loop.end + this.beatsPerBar, this.scrollBeat + this.visibleBeats(), this.beatsPerBar * 8);
+    return Math.max(songEnd(this.notesList) + this.beatsPerBar * 4, this.clips && this.ref ? songEnd([...this.ref.clips]) : 0, this.loop.end + this.beatsPerBar, this.scrollBeat + this.visibleBeats(), this.beatsPerBar * 8);
   }
 
   /** The sideways bar: its track (x0…x1 at y0…y1) and its thumb (a…b). */
@@ -1396,7 +1415,8 @@ export class PianoRoll {
         if (this.rowNames && this.rowNames.length === 0) return; // a drum track with no rows yet
         // Beside the clips: only the position goes there (recordings are dropped in, not tapped in).
         if (this.clips) {
-          this.onCursor(Math.max(0, snap(this.beatAt(x), this.grid)));
+          // (On the other track's waveform: exactly at what was pointed at, as on a clip.)
+          this.onCursor(Math.max(0, this.inRef(x, y) ? this.beatAt(x) : snap(this.beatAt(x), this.grid)));
           this.draw();
           return;
         }
@@ -1495,7 +1515,7 @@ export class PianoRoll {
     const { x, y } = this.local(e);
     if (this.line && this.inLane(y)) return; // (a point's double-tap is seen in up())
     const hit = this.noteAt(x, y);
-    if (hit && this.clips) {
+    if (this.clips && (hit || this.inRef(x, y))) {
       this.onSeek(Math.max(0, this.beatAt(x)), true);
       return;
     }
@@ -1552,6 +1572,43 @@ export class PianoRoll {
 
   // ------------------------------------------------------------- drawing
 
+  /** A clip's outline between two x, up to `half` over and under `middle`, in the colour set. (false: its recording is not there.) */
+  private drawWave(g: CanvasRenderingContext2D, n: Note, left: number, right: number, middle: number, half: number): boolean {
+    const wave = this.clips!.wave(n);
+    if (!wave || !n.clip) return false;
+    const plays = this.clips!.plays(n);
+    const sampleAt = (x: number) => plays.source(this.beatAt(x)) * wave.sampleRate;
+    const tall = (half * Math.min(1, n.velocity)) / Math.max(1e-4, wave.peaks.top);
+    let a = sampleAt(Math.floor(left));
+    for (let x = Math.floor(left); x < right; x++) {
+      const b = sampleAt(x + 1);
+      const p = wave.peaks.between(a, b);
+      a = b;
+      if (p) g.fillRect(x, middle - p[1] * tall, 1, Math.max(1, (p[1] - p[0]) * tall));
+    }
+    return true;
+  }
+
+  /** 原曲の波形: the other track's clips in their strip, on the same beats (only to look at). */
+  private drawRef(g: CanvasRenderingContext2D, cw: number): void {
+    if (!this.clips || !this.ref) return;
+    g.save();
+    g.beginPath();
+    g.rect(this.keysW, RULER_H, cw - this.keysW, REF_H);
+    g.clip();
+    g.fillStyle = cssVar("--outside");
+    g.fillRect(this.keysW, RULER_H, cw - this.keysW, REF_H);
+    g.fillStyle = cssVar("--muted");
+    for (const n of this.ref.clips) {
+      const left = Math.max(this.keysW, this.xOf(n.start));
+      const right = Math.min(cw, this.xOf(n.start + n.length));
+      if (right <= left) continue;
+      g.globalAlpha = 0.8;
+      if (!this.drawWave(g, n, left, right, RULER_H + REF_H / 2, REF_H / 2 - 3)) g.fillRect(left, RULER_H + REF_H / 2, right - left, 1);
+    }
+    g.restore();
+  }
+
   /** An audio track's clip: its name (and speed) over the stretch of the recording it plays. */
   private drawClip(g: CanvasRenderingContext2D, n: Note, x0: number, x1: number, y: number, sel: boolean, cw: number): void {
     const tools = this.clips!;
@@ -1569,20 +1626,9 @@ export class PianoRoll {
     g.fillRect(left, top, right - left, h);
     g.globalAlpha = 1;
     g.fillRect(left, top, right - left, CLIP_LABEL_H);
-    const wave = tools.wave(n);
     const plays = tools.plays(n);
     const middle = top + CLIP_LABEL_H + (h - CLIP_LABEL_H) / 2;
-    if (wave && n.clip) {
-      const sampleAt = (x: number) => plays.source(this.beatAt(x)) * wave.sampleRate;
-      const tall = (((h - CLIP_LABEL_H) / 2 - 2) * Math.min(1, n.velocity)) / Math.max(1e-4, wave.peaks.top);
-      let a = sampleAt(Math.floor(left));
-      for (let x = Math.floor(left); x < right; x++) {
-        const b = sampleAt(x + 1);
-        const p = wave.peaks.between(a, b);
-        a = b;
-        if (p) g.fillRect(x, middle - p[1] * tall, 1, Math.max(1, (p[1] - p[0]) * tall));
-      }
-    } else {
+    if (!this.drawWave(g, n, left, right, middle, (h - CLIP_LABEL_H) / 2 - 2)) {
       g.globalAlpha = 0.5;
       g.fillRect(left, middle, right - left, 1);
       g.globalAlpha = 1;
@@ -1852,7 +1898,8 @@ export class PianoRoll {
       g.fillRect(Math.max(this.keysW, lx0), RULER_H, Math.max(0, Math.min(cw, lx1) - Math.max(this.keysW, lx0)), ch - RULER_H);
       g.globalAlpha = 1;
     }
-    // Vertical lines: the grid, the beats, the bars.
+    this.drawRef(g, cw);
+    // Vertical lines: the grid, the beats, the bars. (Over the other track's waveform.)
     const view0 = this.scrollBeat;
     const view1 = this.beatAt(cw);
     // (A grid too fine to be seen at this size: every second, fourth… of its lines.)
@@ -1919,6 +1966,19 @@ export class PianoRoll {
       this.drawAims(g, cw, laneTop);
       this.drawOffs(g, cw, laneTop - SCROLLBAR);
     }
+    if (this.rowsTop > RULER_H) {
+      // Whose waveform it is, and where it ends.
+      g.font = "10px system-ui, sans-serif";
+      const w = Math.min(cw - this.keysW, g.measureText(this.ref!.name).width + 8);
+      g.fillStyle = cssVar("--panel");
+      g.globalAlpha = 0.85;
+      g.fillRect(this.keysW, RULER_H, w, 14);
+      g.globalAlpha = 1;
+      g.fillStyle = text;
+      g.fillText(this.ref!.name, this.keysW + 4, RULER_H + 7.5);
+      g.fillStyle = cssVar("--grid-strong");
+      g.fillRect(this.keysW, this.rowsTop - 1, cw - this.keysW, 1);
+    }
 
     if (this.dropMark) {
       const x0 = Math.max(this.keysW, this.xOf(this.dropMark.beat));
@@ -1982,6 +2042,10 @@ export class PianoRoll {
         g.fillStyle = p === this.root ? cssVar("--accent-text") : cssVar("--muted");
         g.fillText(`${NAMES[p % 12]}${Math.floor(p / 12) - 1}`, 3, y + this.rowH / 2);
       }
+    }
+    if (this.rowsTop > RULER_H) {
+      g.fillStyle = cssVar("--muted");
+      g.fillText("原曲", 5, RULER_H + REF_H / 2);
     }
     g.fillStyle = cssVar("--line");
     g.fillRect(this.keysW - 1, RULER_H, 1, ch - RULER_H);

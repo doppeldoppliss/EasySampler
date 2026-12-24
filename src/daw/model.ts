@@ -98,6 +98,8 @@ export interface Track {
   harmony: Harmony;
   /** An audio track's 狙う線 (aims.ts): the track whose notes they are; "" = none, absent = the song's melody. Only shown and stuck to, never heard. */
   aim?: string;
+  /** The audio track whose waveform is shown over this one's (aims.ts, refTrack); "" = none, absent = the song's longest. Only shown. */
+  ref?: string;
   /** An audio track: clips that run into one another cross over (absent: both play on, as before there was a choice). */
   crossfade?: boolean;
   /** What a note placed on this track gets: its length (beats) and velocity (0–1) (Domino's default Gate / Velocity). */
@@ -1005,6 +1007,7 @@ export function sanitizeProject(raw: unknown): Project {
           harmony: sanitizeHarmony(tr.harmony),
           ...(tr.kind === "audio" && tr.crossfade === true ? { crossfade: true } : {}),
           ...(tr.kind === "audio" && typeof tr.aim === "string" ? { aim: tr.aim.slice(0, 64) } : {}),
+          ...(tr.kind === "audio" && typeof tr.ref === "string" ? { ref: tr.ref.slice(0, 64) } : {}),
           noteLength: num(tr.noteLength, 1, MIN_LENGTH, 64),
           noteVelocity: num(tr.noteVelocity, DEFAULT_VELOCITY, 0.01, 1),
           volumeAuto: line(tr.volumeAuto, 0, VOLUME_AUTO_MAX),

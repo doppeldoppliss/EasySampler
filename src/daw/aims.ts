@@ -33,6 +33,20 @@ export function aimTrack<T extends AimTrack>(tracks: readonly T[], chosen: strin
   return lead < 0 ? null : tracks[lead];
 }
 
+/**
+ * The audio track whose waveform is shown over another one's (design.md 112): the one chosen (`Track.ref`), "" = none,
+ * or (absent, or gone) the one with the most on it — the 原曲 under a line spoken over it. None over that one itself.
+ */
+export function refTrack<T extends AimTrack>(tracks: readonly T[], self: T, chosen: string | undefined): T | null {
+  if (chosen === "") return null;
+  const own = tracks.find((t) => t.id === chosen && t.kind === "audio" && t !== self);
+  if (own) return own;
+  const length = (t: T) => t.notes.reduce((sum, n) => sum + n.length, 0);
+  let most = self;
+  for (const t of tracks) if (t.kind === "audio" && length(t) > length(most)) most = t;
+  return most === self ? null : most;
+}
+
 function linesOf(notes: readonly Note[], kind: AimKind): AimLine[] {
   const out: AimLine[] = [];
   const top = Math.max(1e-6, ...notes.map((n) => n.velocity));

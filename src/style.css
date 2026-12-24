@@ -992,6 +992,31 @@ body.keys-pinned {
   gap: 6px;
 }
 
+/* A recording dragged onto an audio track (a finger on it drags it, not the page). */
+.clip-source {
+  max-width: 16em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  cursor: grab;
+}
+.dragging-clip,
+.dragging-clip .clip-source {
+  cursor: grabbing;
+}
+.track-recordings {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.track-row.drop {
+  outline: 2px solid var(--accent);
+}
+
 /* (A label never wider than its row: the select inside then narrows instead of standing out of a phone's page.) */
 .song-export > label {
   max-width: 100%;

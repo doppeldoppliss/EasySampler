@@ -173,8 +173,8 @@ export class PianoRoll {
   private longPress = 0;
   /** The velocity lane is shown under the notes. */
   private velocityLane = false;
-  /** What a note tapped onto empty grid is (an audio track's clip: its material and length), or null for none there. Unset: a plain note. */
-  noteFactory: ((start: number) => Partial<Note> | null) | null = null;
+  /** Where something held over the roll would be put (beats; its length when known), or null. */
+  private dropMark: { beat: number; length: number | null } | null = null;
   /** An audio track: its clips' tools (null: notes). */
   clips: ClipTools | null = null;
   /** 伸縮: a clip's edge dragged stretches it (Alt does the other of the two). */
@@ -993,6 +993,21 @@ export class PianoRoll {
     this.topPitch = Math.max(Math.min(127, rows - 1), Math.min(127, this.topPitch));
   }
 
+  // ------------------------------------------------------------- dropped in
+
+  /** The beat a clip let go of at a page position starts at: a clip's end or a line near by, else the grid (`free`: exactly there). */
+  dropBeat(clientX: number, free: boolean): number {
+    const raw = Math.max(0, this.beatAt(Math.max(this.keysW, clientX - this.canvas.getBoundingClientRect().left)));
+    return free ? raw : Math.max(0, PianoRoll.nearer(raw, this.stick(raw, new Set()), this.stickAim(raw)) ?? snap(raw, this.grid));
+  }
+
+  /** Shows where something held over the roll would be put (null: nothing is held there). */
+  showDrop(mark: { beat: number; length: number | null } | null): void {
+    if (this.dropMark?.beat === mark?.beat && this.dropMark?.length === mark?.length) return;
+    this.dropMark = mark;
+    this.draw();
+  }
+
   // ------------------------------------------------------------- pointer
 
   private local(e: PointerEvent | MouseEvent): { x: number; y: number } {
@@ -1379,11 +1394,15 @@ export class PianoRoll {
     switch (d.kind) {
       case "pending": {
         if (this.rowNames && this.rowNames.length === 0) return; // a drum track with no rows yet
+        // Beside the clips: only the position goes there (recordings are dropped in, not tapped in).
+        if (this.clips) {
+          this.onCursor(Math.max(0, snap(this.beatAt(x), this.grid)));
+          this.draw();
+          return;
+        }
         // A tap on empty grid: a note there.
         const start = Math.max(0, snapDown(this.beatAt(x), this.grid));
-        const made = this.noteFactory ? this.noteFactory(start) : {};
-        if (!made) return;
-        const note: Note = { id: newId(), start, length: this.lastLength, pitch: this.pitchAt(y), velocity: this.defaultVelocity, ...made };
+        const note: Note = { id: newId(), start, length: this.lastLength, pitch: this.pitchAt(y), velocity: this.defaultVelocity };
         this.notesList.push(note);
         this.selected = new Set([note.id]);
         this.finishGesture();
@@ -1899,6 +1918,16 @@ export class PianoRoll {
     if (this.clips && this.aims) {
       this.drawAims(g, cw, laneTop);
       this.drawOffs(g, cw, laneTop - SCROLLBAR);
+    }
+
+    if (this.dropMark) {
+      const x0 = Math.max(this.keysW, this.xOf(this.dropMark.beat));
+      const x1 = Math.min(cw, this.xOf(this.dropMark.beat + (this.dropMark.length ?? 0)));
+      g.fillStyle = cssVar("--accent");
+      g.globalAlpha = 0.25;
+      if (x1 > x0) g.fillRect(x0, RULER_H, x1 - x0, laneTop - RULER_H);
+      g.globalAlpha = 1;
+      g.fillRect(Math.round(x0) - 1, RULER_H, 3, laneTop - RULER_H);
     }
 
     // The scroll bars, over the grid's right and bottom edges.

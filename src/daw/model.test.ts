@@ -163,7 +163,7 @@ describe("トラックのフェード (design.md 75)", () => {
     const f = { in: { sec: 0.01, beats: 0 }, out: null };
     expect(hasFades(newTrack("a", "m/c"))).toBe(true);
     expect(hasFades({ ...newTrack("a"), instrument: CHOP })).toBe(true);
-    expect(hasFades(newAudioTrack("a", "m"))).toBe(true);
+    expect(hasFades(newAudioTrack("a"))).toBe(true);
     expect(hasFades({ ...newTrack("a"), instrument: BACKING })).toBe(false);
     expect(hasFades(newDrumTrack("d"))).toBe(false);
     expect(fadesOf({ ...newTrack("a", "m/c"), fades: f })).toEqual(f);
@@ -187,7 +187,7 @@ describe("音符の終わりで (design.md 76)", () => {
     expect(stopOf({ ...newTrack("a"), instrument: CHOP, noteEnd: "stop" })).toBe(true);
     expect(stopOf({ ...newTrack("a"), instrument: BACKING, noteEnd: "stop" })).toBeNull();
     expect(stopOf({ ...newDrumTrack("d"), noteEnd: "stop" })).toBeNull();
-    expect(stopOf({ ...newAudioTrack("a", "m"), noteEnd: "ring" })).toBeNull();
+    expect(stopOf({ ...newAudioTrack("a"), noteEnd: "ring" })).toBeNull();
   });
 });
 
@@ -205,7 +205,7 @@ describe("強弱の効き方・音の消え方 on the track (design.md 78)", () 
     expect(ampOf({ ...newTrack("a"), instrument: CHOP, amp: { velocitySens: null, decay: "short" } })).toEqual({ velocitySens: null, decay: "short" });
     expect(ampOf({ ...newTrack("a"), instrument: BACKING, amp: { velocitySens: 0, decay: "short" } })).toBeNull();
     expect(ampOf({ ...newDrumTrack("d"), amp: { velocitySens: 0, decay: "short" } })).toBeNull();
-    expect(ampOf({ ...newAudioTrack("a", "m"), amp: { velocitySens: 0, decay: "short" } })).toBeNull();
+    expect(ampOf({ ...newAudioTrack("a"), amp: { velocitySens: 0, decay: "short" } })).toBeNull();
     expect(playOf(newTrack("a", "m/c"))).toEqual({ fades: null, stop: null, amp: null });
   });
 });

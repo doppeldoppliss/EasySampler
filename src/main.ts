@@ -68,7 +68,7 @@ import { isMidiFile } from "./song/midi";
 import { chopPlays } from "./song/chop";
 import { cutLabels, materialLabel } from "./instrument/cutName";
 import { playOf, soloOf } from "./daw/model";
-import { RollPanel, type ChopCandidate, type InstrumentOption } from "./ui/rollPanel";
+import { RollPanel, type ChopCandidate, type ClipPlace, type InstrumentOption } from "./ui/rollPanel";
 import { steadyScore, steadyStretches, type SteadyStretch } from "./analysis/steady";
 import { evenStems, type RenderTrack } from "./daw/songRender";
 import { renderOff } from "./daw/renderClient";
@@ -1998,7 +1998,7 @@ async function rePick(): Promise<void> {
 }
 
 /** Files dropped or chosen: each goes into the project (the last one stays open); a MIDI file goes to the song, a project file opens as one. */
-function openFiles(files: readonly File[]): void {
+function openFiles(files: readonly File[], to: ClipPlace | null = null): void {
   const project = files.find((f) => f.name.toLowerCase().endsWith(PROJECT_FILE_EXTENSION));
   if (project) {
     void openProjectFile(project);
@@ -2019,6 +2019,11 @@ function openFiles(files: readonly File[]): void {
   }
   for (const f of settings) void openFile(f);
   if (audio.length === 0) return;
+  // (Let go of over an audio track: clips on it, not materials.)
+  if (to) {
+    void addLongAudios(audio, to);
+    return;
+  }
   if (view === "kit") {
     void addKitFiles(audio);
     return;
@@ -2635,20 +2640,36 @@ function projectAudioSec(): number {
   return total;
 }
 
-rollPanel.onPickLongAudio = (file) => void addLongAudio(file);
-async function addLongAudio(file: File): Promise<void> {
-  const say = (text: string) => (rollPanel.info.textContent = text);
+rollPanel.onPickLongAudio = (files, to) => void addLongAudios(files, to);
+
+/** Recordings put one after another from a place (null: each on a track of its own, from the song's start). */
+async function addLongAudios(files: readonly File[], to: ClipPlace | null): Promise<void> {
+  const failed: string[] = [];
+  let next = to;
+  for (const file of files) {
+    const after = await addLongAudio(file, next);
+    if (!after) failed.push(rollPanel.info.textContent ?? "");
+    else if (to) next = after;
+  }
+  // (Said over the ones that went well, which can be seen.)
+  if (failed.length) rollPanel.info.textContent = failed.join(" / ");
+}
+
+/** Returns the place right after it, or null when it was not placed (why is said). */
+async function addLongAudio(file: File, to: ClipPlace | null = null): Promise<ClipPlace | null> {
+  const say = (text: string) => {
+    rollPanel.info.textContent = text;
+    return null;
+  };
   try {
     say(`「${file.name}」を読み込んでいます…`);
     const { channels, sampleRate } = await decode(file);
     const seconds = channels[0].length / sampleRate;
     if (seconds > LONG_AUDIO_MAX_SEC) {
-      say(`「${file.name}」は長すぎます(${clock(seconds)})。${clock(LONG_AUDIO_MAX_SEC)}までにしてください。`);
-      return;
+      return say(`「${file.name}」は長すぎます(${clock(seconds)})。${clock(LONG_AUDIO_MAX_SEC)}までにしてください。`);
     }
     if (projectAudioSec() + seconds > (IOS ? PROJECT_AUDIO_LIMIT_SEC + 300 : Infinity)) {
-      say(`素材と長い音声の合計が iPhone / iPad で扱える長さを超えます。使っていない素材を外してから置いてください。`);
-      return;
+      return say(`素材と長い音声の合計が iPhone / iPad で扱える長さを超えます。使っていない素材を外してから置いてください。`);
     }
     const id = newCutId();
     // (Kept as it was decoded: the engine's copy is made again whenever its rate changes.)
@@ -2656,9 +2677,9 @@ async function addLongAudio(file: File): Promise<void> {
     void keep(`audio:${id}`, { name: file.name, sampleRate, channels: kept });
     askToPersist();
     registerLongAudio(id, file.name, kept, sampleRate);
-    rollPanel.addLongAudio({ id, name: file.name }, seconds);
+    return rollPanel.addLongAudio({ id, name: file.name }, seconds, to);
   } catch (error) {
-    say(error instanceof TooLongError ? `読み込めませんでした: ${error.message}` : `読み込めませんでした(${formatHint(file)}): ${error instanceof Error ? error.message : error}`);
+    return say(error instanceof TooLongError ? `読み込めませんでした: ${error.message}` : `読み込めませんでした(${formatHint(file)}): ${error instanceof Error ? error.message : error}`);
   }
 }
 
@@ -5278,13 +5299,22 @@ fileInput.addEventListener("change", () => {
   openFiles(files);
 });
 
-document.addEventListener("dragover", (event) => event.preventDefault());
+const dropPlace = (e: DragEvent) => (e.dataTransfer?.types.includes("Files") ? rollPanel.placeAt(e.clientX, e.clientY, e.shiftKey || e.ctrlKey) : null);
+document.addEventListener("dragover", (event) => {
+  event.preventDefault();
+  rollPanel.showPlace(dropPlace(event));
+});
+document.addEventListener("dragleave", (event) => {
+  if (!event.relatedTarget) rollPanel.showPlace(null);
+});
 document.addEventListener("drop", (event) => {
   event.preventDefault();
+  const to = dropPlace(event);
+  rollPanel.showPlace(null);
   // (A folder is a drum kit only where the kit is being made.)
   const kit = droppedKit(event.dataTransfer, view === "kit");
   if (kit) void kit.then(openKitImport);
-  else openFiles([...(event.dataTransfer?.files ?? [])]);
+  else openFiles([...(event.dataTransfer?.files ?? [])], to);
 });
 
 // ---------------------------------------------------------------- editor & keys

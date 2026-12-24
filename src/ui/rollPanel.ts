@@ -270,6 +270,12 @@ function shiftText(semitones: number): string | null {
   return `${a < 0.995 ? `${Math.round(a * 100)}¢` : `${Number(a.toFixed(1))} 半音`} ${semitones > 0 ? "上げて" : "下げて"}`;
 }
 
+/** Where a recording goes: an audio track, and the beat it starts at. */
+export interface ClipPlace {
+  track: string;
+  beat: number;
+}
+
 export class RollPanel {
   readonly element: HTMLElement;
   /** A line about the song (tracks, notes, playing), for the 曲 tab. */
@@ -404,8 +410,10 @@ export class RollPanel {
   // 原曲・伴奏: a long recording on an audio track of its own (the page decodes and keeps it).
   private readonly longInput = el("input", { type: "file", accept: "audio/*,video/*", className: "visually-hidden" });
   private readonly longList = el("div", { className: "row long-list" });
-  /** A long recording chosen: the page decodes and keeps it, then calls addLongAudio. */
-  onPickLongAudio: (file: File) => void = () => {};
+  /** The recordings an audio track can be given: dragged onto it, or tapped (at the position). */
+  private readonly sourceRow = el("div", { className: "row roll-tools clip-tools clip-sources", hidden: true });
+  /** Recordings chosen: the page decodes and keeps them, then calls addLongAudio for each. */
+  onPickLongAudio: (files: readonly File[], to: ClipPlace | null) => void = () => {};
   /** A long recording taken out of the project (the page forgets its samples). */
   onRemoveLongAudio: (id: string) => void = () => {};
   // 拍子: one for the whole song.
@@ -457,8 +465,8 @@ export class RollPanel {
   private readonly aimSelect = el("select", { ariaLabel: "狙う線にするトラック", title: "どのトラックの音符の頭を線にするか。「自動」は、ミックスの画面の役割が「メロディ」のトラックです" });
   private readonly aimDrumBox = el("input", { type: "checkbox", ariaLabel: "キック・スネアも線にする" });
   private readonly aimSays = el("span", { className: "fine" });
-  /** Where the next long recording chosen goes: a track and a beat, or (null) a track of its own from the song's start. */
-  private longTo: { track: string; beat: number } | null = null;
+  /** Where the recordings chosen next go (null: a track of their own from the song's start). */
+  private longTo: ClipPlace | null = null;
   /** A material's recording as the page has it, for its outline. */
   recordingOf: (id: string) => { channels: Float32Array[]; sampleRate: number } | null = () => null;
 
@@ -839,9 +847,10 @@ export class RollPanel {
       this.rateReset,
       el("label", { className: "inline" }, [this.keepPitchBox, " 音程を保つ"]),
       button("ファイルを置く…", "small", () => {
-        this.longTo = { track: this.track.id, beat: secToBeats(this.from, this.project) };
+        this.longTo = { track: this.track.id, beat: this.positionBeat };
+        this.longInput.multiple = true;
         this.longInput.click();
-      }, "音声・動画のファイル(セリフなど)を、このトラックの再生位置に置きます(音程の解析はしません)"),
+      }, "音声・動画のファイル(セリフなど)を、このトラックの再生位置に置きます(複数なら順に並べます)。波形の上へ直接ドラッグしても置けます"),
       this.clipSays,
     );
     this.roll.onMarkKey = () => this.markHere(this.roll.position ?? secToBeats(this.from, this.project));
@@ -910,9 +919,9 @@ export class RollPanel {
 
     for (const s of [this.sigNum, this.sigDen]) s.addEventListener("change", () => this.setTimeSignature(Number(this.sigNum.value), Number(this.sigDen.value)));
     this.longInput.addEventListener("change", () => {
-      const file = this.longInput.files?.[0];
+      const files = [...(this.longInput.files ?? [])];
       this.longInput.value = "";
-      if (file) this.onPickLongAudio(file);
+      if (files.length) this.onPickLongAudio(files, this.longTo);
     });
     this.bpmInput.addEventListener("change", () => {
       const bpm = Math.max(20, Math.min(400, Number(this.bpmInput.value) || this.project.bpm));
@@ -1096,6 +1105,7 @@ export class RollPanel {
       el("div", { className: "row track-ops" }, [el("span", { className: "fine", textContent: "選んだトラックを:" }), ...Object.values(this.trackOpButtons)]),
       el("div", { className: "row" }, [button("＋ トラックを追加", "small", () => this.addTrack("melodic")), button("＋ ドラムトラックを追加", "small", () => this.addTrack("drum")), button("＋ 音声トラックを追加", "small", () => this.addTrack("audio"), "録音を波形で並べ、切ったり、端のドラッグで伸縮(速さを変える)したりするトラック(セリフ合わせ・声ネタ・効果音・ループ素材)"), button("＋ 原曲・伴奏を置く", "small", () => {
         this.longTo = null;
+        this.longInput.multiple = false;
         this.longInput.click();
       }, "長い音声(原曲・オフボーカルなど)を、曲の頭から鳴る音声トラックとして置きます(音程の解析はしません)"), this.longInput]),
       this.longList,
@@ -1115,6 +1125,7 @@ export class RollPanel {
       el("div", { className: "row roll-tools" }, [this.laneSelect, this.onionToggle, this.selectToggle, button("−", "small", () => this.roll.zoom(1 / 1.5), "縮小"), button("+", "small", () => this.roll.zoom(1.5), "拡大")]),
       el("div", { className: "row roll-tools arrange-row" }, [this.arrangeLabel, this.insertButton, this.removeRangeButton, this.duplicateRangeButton]),
       el("div", { className: "row step-input" }, [this.stepToggle, this.stepRestButton, this.stepTieButton, this.stepBackButton, this.stepHelp]),
+      this.sourceRow,
       this.roll.element,
       el("p", {
         className: "fine help",
@@ -1294,6 +1305,7 @@ export class RollPanel {
       this.commit();
       this.info.textContent = "和音・伴奏の強さを変えました。「音量を合わせる」(または「まとめて自動ミックス」)を押すと反映されます。";
     });
+    this.framedTrack = null;
     this.applyProject();
   }
 
@@ -1410,33 +1422,15 @@ export class RollPanel {
   }
 
 /**
-   * A long recording joins the project, on a new audio track of its own: one clip from the song's start, as long as it is.
-   * (The material list keeps it; the 素材 side never shows it.)
+   * A long recording joins the project: one clip as long as it is, at the place asked for, or on a new audio track of
+   * its own from the song's start. (The material list keeps it; the 素材 side never shows it.) Returns the place right
+   * after it.
    */
-  addLongAudio(material: { id: string; name: string }, seconds: number): void {
+  addLongAudio(material: { id: string; name: string }, seconds: number, to: ClipPlace | null): ClipPlace {
     if (!this.project.materials.some((m) => m.id === material.id)) this.project.materials.push({ ...material, long: true });
-    // (Onto an audio track there is, at the position it was asked for at.)
-    const to = this.longTo;
-    this.longTo = null;
-    const onto = to ? this.project.tracks.findIndex((x) => x.id === to.track && x.kind === "audio") : -1;
-    if (to && onto >= 0) {
-      const into = this.project.tracks[onto];
-      const from = beatsToSec(to.beat, this.project);
-      into.instrument = material.id;
-      into.notes = sortNotes([...into.notes, { id: newId(), start: to.beat, length: Math.max(1 / 16, secToBeats(from + seconds, this.project) - to.beat), pitch: 0, velocity: 1, clip: { material: material.id, offset: 0 } }]);
-      this.selected = onto;
-      this.showTrackInRoll();
-      this.reload();
-      this.renderTracks();
-      this.showRoot();
-      this.refreshButtons();
-      this.onTrackChange();
-      this.scheduleSave();
-      this.commit();
-      this.info.textContent = `「${material.name}」を「${into.name}」の再生位置に置きました。`;
-      return;
-    }
-    const t = newAudioTrack(material.name.replace(/\.[^.]+$/, "").slice(0, 30) || "原曲", material.id);
+    const after = to && this.placeClip(material, seconds, to);
+    if (after) return after;
+    const t = newAudioTrack(material.name.replace(/\.[^.]+$/, "").slice(0, 30) || "原曲");
     t.notes = [{ id: newId(), start: 0, length: Math.max(1 / 16, secToBeats(seconds, this.project)), pitch: 0, velocity: 1, clip: { material: material.id, offset: 0 } }];
     this.project.tracks.push(t);
     this.selected = this.project.tracks.length - 1;
@@ -1449,15 +1443,114 @@ export class RollPanel {
     this.scheduleSave();
     this.commit();
     this.info.textContent = `「${material.name}」を音声トラック「${t.name}」に置きました(曲の頭から)。ずれていればクリップをドラッグで動かします。書き出す曲にも入ります(入れないならミュート)。`;
+    return { track: t.id, beat: t.notes[0].length };
   }
 
-  /** The long recordings, each with a way out. */
+  /** A recording put onto an audio track, whole, which is then the one shown. Returns the place right after it, or null (no such track). */
+  private placeClip(material: { id: string; name: string }, seconds: number, to: ClipPlace): ClipPlace | null {
+    const onto = this.project.tracks.findIndex((x) => x.id === to.track && x.kind === "audio");
+    if (onto < 0) return null;
+    const into = this.project.tracks[onto];
+    const end = secToBeats(beatsToSec(to.beat, this.project) + seconds, this.project);
+    const length = Math.max(1 / 16, end - to.beat);
+    into.notes = sortNotes([...into.notes, { id: newId(), start: to.beat, length, pitch: 0, velocity: 1, clip: { material: material.id, offset: 0 } }]);
+    this.selected = onto;
+    this.showTrackInRoll();
+    this.reload();
+    this.renderTracks();
+    this.showRoot();
+    this.refreshButtons();
+    this.onTrackChange();
+    this.scheduleSave();
+    this.commit();
+    const { beatsPerBar } = this.project;
+    const bar = Math.floor(to.beat / beatsPerBar + 1e-9);
+    this.info.textContent = `「${material.name}」を「${into.name}」の ${bar + 1} 小節 ${+(to.beat - bar * beatsPerBar + 1).toFixed(2)} 拍目に置きました。`;
+    return { track: into.id, beat: to.beat + length };
+  }
+
+  /** The position, playing or not (beats). */
+  private get positionBeat(): number {
+    return this.roll.position ?? secToBeats(this.from, this.project);
+  }
+
+  /**
+   * Where a recording let go of at a page position goes: onto the waveforms, there; onto an audio track's row, at the
+   * position. (null: neither.) `free`: off the grid.
+   */
+  placeAt(clientX: number, clientY: number, free: boolean): ClipPlace | null {
+    const over = document.elementFromPoint(clientX, clientY);
+    if (!over) return null;
+    if (this.track.kind === "audio" && this.roll.element.contains(over)) return { track: this.track.id, beat: this.roll.dropBeat(clientX, free) };
+    const row = [...this.trackList.children].findIndex((r) => r.contains(over));
+    const t = this.project.tracks[row];
+    return t?.kind === "audio" ? { track: t.id, beat: this.positionBeat } : null;
+  }
+
+  /** Shows where a recording held at a place would go (null: it is held nowhere it could). */
+  showPlace(to: ClipPlace | null, seconds: number | null = null): void {
+    const here = to !== null && to.track === this.track.id;
+    this.roll.showDrop(here ? { beat: to.beat, length: seconds === null ? null : secToBeats(beatsToSec(to.beat, this.project) + seconds, this.project) - to.beat } : null);
+    [...this.trackList.children].forEach((row, i) => row.classList.toggle("drop", to !== null && this.project.tracks[i]?.id === to.track));
+  }
+
+  /** One of the project's recordings, to drag onto an audio track (a tap or Enter: to the position). */
+  private sourceChip(m: ProjectMaterial): HTMLElement {
+    const chip = button(m.name, "small clip-source", () => {}, `「${m.name}」: 波形の上へドラッグすると、離した所に置きます(吸着を外すには Shift か Ctrl)。押すだけなら再生位置に置きます`);
+    const put = (to: ClipPlace) => {
+      const seconds = this.materialSeconds(m.id);
+      if (seconds === null) this.info.textContent = `「${m.name}」はまだ読み込み中です。少し待ってから置いてください。`;
+      else this.placeClip(m, seconds, to);
+    };
+    let from: { x: number; y: number } | null = null;
+    let dragged = false;
+    const end = () => {
+      from = null;
+      this.showPlace(null);
+      document.body.classList.remove("dragging-clip");
+    };
+    chip.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      from = { x: e.clientX, y: e.clientY };
+      dragged = false;
+      chip.setPointerCapture(e.pointerId);
+    });
+    chip.addEventListener("pointermove", (e) => {
+      if (!from) return;
+      if (!dragged && Math.hypot(e.clientX - from.x, e.clientY - from.y) < 6) return;
+      dragged = true;
+      document.body.classList.add("dragging-clip");
+      this.showPlace(this.placeAt(e.clientX, e.clientY, e.shiftKey || e.ctrlKey), this.materialSeconds(m.id));
+    });
+    chip.addEventListener("pointerup", (e) => {
+      const to = from && dragged ? this.placeAt(e.clientX, e.clientY, e.shiftKey || e.ctrlKey) : null;
+      end();
+      if (to) put(to);
+    });
+    chip.addEventListener("pointercancel", end);
+    chip.addEventListener("click", () => {
+      // (The click that ends a drag is not a tap.)
+      if (dragged) dragged = false;
+      else put({ track: this.track.id, beat: this.positionBeat });
+    });
+    return chip;
+  }
+
+  /** The long recordings, each with a way out; on an audio track, every recording it can be given. */
   private renderLongList(): void {
-    const long = this.project.materials.filter((m) => m.long);
-    this.longList.hidden = long.length === 0;
+    const audio = this.track.kind === "audio";
+    const all = this.project.materials;
+    const long = all.filter((m) => m.long);
+    const wayOut = (m: ProjectMaterial) => armOnce(button("外す", "small", () => {}, "この長い音声をプロジェクトから外します(置いたクリップは鳴らなくなり、元に戻せません)"), "もう一度押すと外す", () => this.onRemoveLongAudio(m.id));
+    this.longList.hidden = audio || long.length === 0;
     this.longList.replaceChildren(
       el("span", { className: "fine", textContent: "長い音声(原曲・セリフなど):" }),
-      ...long.map((m) => el("span", { className: "tempo-item" }, [el("span", { className: "fine", textContent: m.name }), armOnce(button("外す", "small", () => {}, "この長い音声をプロジェクトから外します(置いたクリップは鳴らなくなり、元に戻せません)"), "もう一度押すと外す", () => this.onRemoveLongAudio(m.id))])),
+      ...long.map((m) => el("span", { className: "tempo-item" }, [el("span", { className: "fine", textContent: m.name }), wayOut(m)])),
+    );
+    this.sourceRow.hidden = !audio || all.length === 0;
+    this.sourceRow.replaceChildren(
+      el("span", { className: "fine", textContent: "この曲の録音(ドラッグで波形の上へ、押すと再生位置に):" }),
+      ...all.map((m) => (m.long ? el("span", { className: "tempo-item" }, [this.sourceChip(m), wayOut(m)]) : this.sourceChip(m))),
     );
   }
 
@@ -1483,6 +1576,7 @@ export class RollPanel {
     if (stored !== undefined) {
       this.project = sanitizeProject(stored);
       this.selected = 0;
+      this.framedTrack = null;
       this.applyProject();
     }
     this.resetUndo();
@@ -1773,6 +1867,7 @@ export class RollPanel {
     this.renderTempos();
     this.from = 0;
     this.selected = this.project.tracks.indexOf(leadTrack ?? added[0]);
+    this.framedTrack = null;
     this.showTrackInRoll();
     if (this.track.kind !== "drum") this.roll.frame(60);
     this.reload();
@@ -1909,13 +2004,16 @@ export class RollPanel {
     this.singNote.textContent = said.join("・");
   }
 
+  /** The track the roll was last scrolled to the start of (null: the next one shown is). */
+  private framedTrack: string | null = null;
+
   /** The roll shows the selected track: keys for a melodic one, its rows for a drum track. */
   private showTrackInRoll(): void {
     const t = this.track;
     this.glideRow.hidden = t.kind !== "melodic";
     const audio = t.kind === "audio";
-    this.roll.noteFactory = audio ? (start) => this.newClip(start) : null;
     this.clipRow.hidden = this.soundRow.hidden = this.aimRow.hidden = !audio;
+    this.renderLongList();
     // (What sets notes is not for clips.)
     for (const b of [this.sliceButton, this.quantizeButton, ...this.transposeButtons]) b.hidden = audio;
     for (const row of this.element.querySelectorAll<HTMLElement>(".roll-defaults, .step-input")) row.hidden = audio;
@@ -1984,7 +2082,9 @@ export class RollPanel {
       this.roll.setRows(null);
       this.roll.setNotes(t.notes);
     }
-    if (t.kind !== "melodic") this.roll.frame(0);
+    // (The track there was, changed — a clip dropped in, a step undone: the view stays where one is working.)
+    if (t.kind !== "melodic" && this.framedTrack !== t.id) this.roll.frame(0);
+    this.framedTrack = t.id;
     this.showLane();
   }
 
@@ -2169,18 +2269,6 @@ export class RollPanel {
   /** How long a material's recording is (seconds), when the page has it. */
   materialSeconds: (id: string) => number | null = () => null;
 
-  /** A clip tapped onto an audio track: the track's material, whole, from its start. */
-  private newClip(start: number): Partial<Note> | null {
-    const material = this.track.instrument;
-    if (!material || !this.project.materials.some((m) => m.id === material)) {
-      this.info.textContent = "トラック一覧で、置く素材を選んでください。";
-      return null;
-    }
-    const sec = this.materialSeconds(material) ?? 2;
-    const from = beatsToSec(start, this.project);
-    return { pitch: 0, velocity: 1, length: Math.max(1 / 16, secToBeats(from + sec, this.project) - start), clip: { material, offset: 0 } };
-  }
-
   /** The selected clips at a speed: each from its own start, its length following. */
   private setRate(rate: number): void {
     if (!this.roll.selectionSize) return;
@@ -2339,7 +2427,7 @@ export class RollPanel {
       kind === "drum"
         ? newDrumTrack(name)
         : kind === "audio"
-          ? newAudioTrack(name, this.project.editing ?? this.project.materials[0]?.id ?? null)
+          ? newAudioTrack(name)
           : newTrack(name, instrument);
     this.project.tracks.push(t);
     this.selected = this.project.tracks.length - 1;
@@ -3257,10 +3345,7 @@ export class RollPanel {
         t.kind === "drum"
           ? el("span", { className: "fine track-drum", textContent: `ドラムキット(${this.project.kit.slots.filter((x) => x.sample).length} 音)` })
           : t.kind === "audio"
-            ? el("select", { ariaLabel: "置く素材", title: "ピアノロールをタップしたとき置く素材(置いたクリップはそのまま)" }, [
-                el("option", { value: "", textContent: "(置く素材を選ぶ)" }),
-                ...this.project.materials.map((m) => el("option", { value: m.id, textContent: `置く素材: ${m.name}` })),
-              ])
+            ? this.recordingsOn(t)
             : el("select", { ariaLabel: "鳴らす音源" }, [
                 el("option", { value: "", textContent: "(音源を選ぶ)" }),
                 ...this.options.map((o) => el("option", { value: o.id, textContent: o.label })),
@@ -3295,7 +3380,7 @@ export class RollPanel {
           : t.kind === "melodic" && t.instrument === CHOP && !cutsOf(t).length
             ? el("span", { className: "warn fine track-note", textContent: "下の表で音名に音源を割り当てると鳴ります" })
           : t.kind === "audio" && !t.notes.length
-            ? el("span", { className: "fine track-note", textContent: "ピアノロールをタップで素材を置きます" })
+            ? el("span", { className: "fine track-note", textContent: COARSE ? "「ファイルを置く」か、録音をドラッグして置きます" : "音声・動画をここか波形の上へドラッグして置きます" })
             : drum
               ? el("span", { className: "warn fine track-note", title: `${drum.sure ? "ドラムの打ち込みのようです" : "キックの 4 つ打ちかもしれません"}(${drumKeysText(drum)})` }, ["⚠ ドラムの打ち込み? ", button("ドラムトラックにする", "small", () => this.convertToDrum(i), "ドラムトラックに変えます(元に戻すで戻せます)")])
               : far
@@ -3366,6 +3451,12 @@ export class RollPanel {
     this.renderPads();
   }
 
+  /** What an audio track has on it, in its row. */
+  private recordingsOn(t: Track): HTMLElement {
+    const names = [...new Set(t.notes.map((n) => n.clip?.material))].map((id) => this.project.materials.find((m) => m.id === id)?.name ?? "(なくなった素材)");
+    return el("span", { className: "fine track-drum track-recordings", title: names.join("、"), textContent: names.length > 1 ? `音声(${names[0]} ほか ${names.length - 1})` : names.length ? `音声(${names[0]})` : "音声" });
+  }
+
   /** A drum track: its rows are the kit's sounds (and the keys its notes use); they are set up in the kit view. */
   private renderPads(): void {
     const t = this.track;
@@ -3380,8 +3471,8 @@ export class RollPanel {
           className: "fine",
           textContent:
             COARSE
-              ? "録音を波形で並べるトラックです(セリフ合わせ・声ネタ・効果音)。「ファイルを置く」で再生位置に置くか、空いたところをタップで「置く素材」を置きます。クリップをタップで再生位置がそこへ移り、「再生位置で切る」で 2 つに。ドラッグで移動、両端のドラッグで切り詰め、「端のドラッグ: 伸縮」にすると同じ音のまま速さが変わります。複数選んで端を伸縮すると、並びごと伸び縮みします。「狙う線」(緑: メロディの音符、黄: キック、桃: スネア)には、グリッドより先に吸い付きます。下の数字は、マーカーと拍に置く点がいちばん近い線からどれだけ前・後かです(良し悪しではありません)。くっついた 2 つの境目のドラッグは両方が動きます。「音の頭にマーカー」で母音の頭に印が付き、印をドラッグすると隣の印までだけが伸び縮みします(長押しのメニューで消せます)。「音の頭で切る」は 1 音ずつに切り、動かすと母音が拍に合います。選んだクリップの上の角の丸はフェード、下の三角は拍に置く点です。"
-              : "録音を波形で並べるトラックです(セリフ合わせ・声ネタ・効果音)。「ファイルを置く」で再生位置に置くか、空いたところをクリックで「置く素材」を置きます。クリップをクリックで再生位置がそこへ移り、S で切る、ダブルクリックでそこから再生。ドラッグで移動、両端のドラッグで切り詰め、Alt + 端のドラッグで伸縮(同じ音のまま速さが変わる)。複数選んで端を伸縮すると、並びごと伸び縮みします。吸着(目盛り・隣のクリップ)を外すには、ドラッグ中に Shift か Ctrl。Ctrl + ホイールで拡大。「狙う線」(緑: メロディの音符、黄: キック、桃: スネア)には、グリッドより先に吸い付く。下の数字は、マーカーと拍に置く点がいちばん近い線からどれだけ前・後か(良し悪しではない)。くっついた 2 つの境目のドラッグは両方が動く(Alt で両方を伸縮)。W で伸縮マーカー、「音の頭にマーカー」で母音の頭に自動で。マーカーのドラッグで隣のマーカーまでだけが伸び縮み、Ctrl + ドラッグで音を変えずに位置だけ直す、Alt + クリックで消す。「音の頭で切る」は 1 音ずつに切り、動かすと母音が拍に合う。選んだクリップの上の角の丸はフェード、下の三角は拍に置く点。",
+              ? "録音を波形で並べるトラックです(セリフ合わせ・声ネタ・効果音)。「ファイルを置く」で再生位置に置くか、「この曲の録音」を波形の上へドラッグして置きます。波形や空いたところをタップで再生位置がそこへ移り、「再生位置で切る」で 2 つに。ドラッグで移動、両端のドラッグで切り詰め、「端のドラッグ: 伸縮」にすると同じ音のまま速さが変わります。複数選んで端を伸縮すると、並びごと伸び縮みします。「狙う線」(緑: メロディの音符、黄: キック、桃: スネア)には、グリッドより先に吸い付きます。下の数字は、マーカーと拍に置く点がいちばん近い線からどれだけ前・後かです(良し悪しではありません)。くっついた 2 つの境目のドラッグは両方が動きます。「音の頭にマーカー」で母音の頭に印が付き、印をドラッグすると隣の印までだけが伸び縮みします(長押しのメニューで消せます)。「音の頭で切る」は 1 音ずつに切り、動かすと母音が拍に合います。選んだクリップの上の角の丸はフェード、下の三角は拍に置く点です。"
+              : "録音を波形で並べるトラックです(セリフ合わせ・声ネタ・効果音)。音声・動画のファイルや「この曲の録音」を波形の上へドラッグすると、離した所に置きます(トラックの行へなら再生位置に)。クリックで再生位置がそこへ移り、S で切る、ダブルクリックでそこから再生。ドラッグで移動、両端のドラッグで切り詰め、Alt + 端のドラッグで伸縮(同じ音のまま速さが変わる)。複数選んで端を伸縮すると、並びごと伸び縮みします。吸着(目盛り・隣のクリップ)を外すには、ドラッグ中に Shift か Ctrl。Ctrl + ホイールで拡大。「狙う線」(緑: メロディの音符、黄: キック、桃: スネア)には、グリッドより先に吸い付く。下の数字は、マーカーと拍に置く点がいちばん近い線からどれだけ前・後か(良し悪しではない)。くっついた 2 つの境目のドラッグは両方が動く(Alt で両方を伸縮)。W で伸縮マーカー、「音の頭にマーカー」で母音の頭に自動で。マーカーのドラッグで隣のマーカーまでだけが伸び縮み、Ctrl + ドラッグで音を変えずに位置だけ直す、Alt + クリックで消す。「音の頭で切る」は 1 音ずつに切り、動かすと母音が拍に合う。選んだクリップの上の角の丸はフェード、下の三角は拍に置く点。",
         }),
       );
       return;

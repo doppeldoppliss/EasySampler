@@ -88,7 +88,7 @@ describe("clips on the timeline (design.md 96)", () => {
 
   it("is kept, put right, and given to the player", () => {
     const p = emptyProject();
-    const t = { ...newAudioTrack("声", "m"), notes: [clip(0, 2), clip(2, 2, 1, 1.5), { ...clip(4, 2, 1, 99), clip: { material: "m", offset: 1, rate: 99, tape: true } }] };
+    const t = { ...newAudioTrack("声"), notes: [clip(0, 2), clip(2, 2, 1, 1.5), { ...clip(4, 2, 1, 99), clip: { material: "m", offset: 1, rate: 99, tape: true } }] };
     const kept = sanitizeProject(JSON.parse(JSON.stringify({ ...p, tracks: [t] })));
     // (A clip as recorded is stored as it always was.)
     expect(kept.tracks[0].notes.map((n) => n.clip)).toEqual([{ material: "m", offset: 1 }, { material: "m", offset: 1, rate: 1.5 }, { material: "m", offset: 1, rate: 4, tape: true }]);
@@ -205,7 +205,7 @@ describe("stretch markers in a clip (design.md 97)", () => {
   });
 
   it("are kept, put right, and follow their material cut shorter", () => {
-    const t = { ...newAudioTrack("声", "m"), notes: [{ ...two, clip: { ...two.clip!, head: 1.5, fadeIn: 0.1, marks: [...two.clip!.marks!, { beat: 1.5, src: 9 }, { beat: 3, src: NaN }] } }] };
+    const t = { ...newAudioTrack("声"), notes: [{ ...two, clip: { ...two.clip!, head: 1.5, fadeIn: 0.1, marks: [...two.clip!.marks!, { beat: 1.5, src: 9 }, { beat: 3, src: NaN }] } }] };
     const kept = sanitizeProject(JSON.parse(JSON.stringify({ ...emptyProject(), tracks: [t] }))).tracks[0];
     expect(kept.notes[0].clip).toEqual({ ...two.clip, head: 1.5, fadeIn: 0.1 });
     expect(kept.crossfade).toBe(true);

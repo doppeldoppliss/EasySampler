@@ -488,8 +488,8 @@ export function newTrack(name: string, instrument: string | null = null): Track 
 }
 
 /** An audio track: clips of materials on the timeline (a new clip plays `material`). */
-export function newAudioTrack(name: string, material: string | null): Track {
-  return { ...newTrack(name, material), kind: "audio", crossfade: true };
+export function newAudioTrack(name: string): Track {
+  return { ...newTrack(name, null), kind: "audio", crossfade: true };
 }
 
 /** A drum track: it plays the project's kit, its notes on GM drum keys. */

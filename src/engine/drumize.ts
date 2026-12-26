@@ -79,7 +79,7 @@ export const DRUMIZE_RANGE: Record<DrumizeNumber | "amount", readonly [number, n
   drive: [0, 1],
 };
 
-/** What each kind sets the knobs to (tuned by measurement on recorded voices: design.md 116). */
+/** What each kind sets the knobs to (tuned by measurement on recorded voices, then judged right by ear: design.md 116). */
 export const DRUMIZE_START: Record<DrumizeKind, DrumizeKnobs> = {
   kick: { voice: 0.5, tune: -12, onset: true, skip: 0, length: 0.22, attackDb: 3, grit: 0, hp: 20, lp: 3500, drop: 18, dropSec: 0.02, body: 0.8, bodyNote: 33, bodyFollow: false, bodySec: 0.4, noise: 0, noiseHz: 3000, noiseSec: 0.03, drive: 0.15 },
   snare: { voice: 0.7, tune: 0, onset: true, skip: 0, length: 0.25, attackDb: 4, grit: 0, hp: 150, lp: 20000, drop: 7, dropSec: 0.015, body: 0.4, bodyNote: 55, bodyFollow: false, bodySec: 0.15, noise: 0.6, noiseHz: 1800, noiseSec: 0.25, drive: 0.2 },

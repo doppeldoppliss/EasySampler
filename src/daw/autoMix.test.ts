@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { widthFor } from "./autoMixRun";
-import { balanceGains, drumGains, EMPHASIS_DB, cleanEq, kickDuck, madeByAuto, together, lowCutFor, maskingDip, octaveFit, roomFor, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus, bareForEcho, ECHO, ECHO_REF_MIX, echoable, echoDelay, echoMixFor, withoutAutoDelay } from "./autoMix";
+import { airFor, balanceGains, drumGains, EMPHASIS_DB, cleanEq, kickDuck, madeByAuto, together, lowCutFor, maskingDip, roomFor, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus, bareForEcho, ECHO, ECHO_REF_MIX, echoable, echoDelay, echoMixFor, withoutAutoDelay } from "./autoMix";
 import { BAND_HZ } from "../fx/balance";
 import { DEFAULT_FX } from "../instrument/types";
 import type { Note } from "./model";
@@ -127,11 +127,14 @@ describe("自動ミックス", () => {
     expect(kickDuck("drum", 120, DEFAULT_FX.duck, 2)).toBeNull();
   });
 
-  it("moves a track by the octaves that bring it nearest its cut's pitch", () => {
-    // A bass line around C2 on a voice recorded at C4: up two octaves.
-    expect(octaveFit([note(36), note(38), note(40)], 60)).toBe(2);
-    expect(octaveFit([note(58), note(62)], 60)).toBe(0);
-    expect(octaveFit([note(86)], 60)).toBe(-2);
+  it("puts the least air that is enough on a song short of highs, none on one that is not", () => {
+    const t = (amount: number, highsDb: number, edgeDb = 0) => ({ amount, highsDb, edgeDb });
+    expect(airFor({ highsDb: -3.5 }, [])).toBe(0);
+    expect(airFor({ highsDb: -7 }, [t(0.2, -5), t(0.6, -1.5), t(0.4, -2.8)])).toBe(0.4);
+    // Not reached: the most there is; none where it brings nothing, or bites at 5–8 kHz.
+    expect(airFor({ highsDb: -12 }, [t(0.2, -10), t(0.6, -7)])).toBe(0.6);
+    expect(airFor({ highsDb: -12 }, [t(0.2, -11.8), t(0.6, -11.5)])).toBe(0);
+    expect(airFor({ highsDb: -7 }, [t(0.2, -5, 2), t(0.4, -2.8, 3.5)])).toBe(0.2);
   });
 
   it("rooms by part and tempo: none on the bass, more on the accompaniment than the lead, longer when slower", () => {

@@ -291,7 +291,7 @@ export function sanitizeFx(raw: unknown): FxSettings {
       highCutHz: clamp(num(e.highCutHz, d.eq.highCutHz), 500, 20000),
     },
     saturation: { on: on(sa), drive: clamp(num(sa.drive, d.saturation.drive), 0, 1), mix: clamp(num(sa.mix, d.saturation.mix), 0, 1) },
-    air: { on: on(a), amount: clamp(num(a.amount, d.air.amount), 0, 1) },
+    air: { on: on(a), ...(a.auto === true ? { auto: true } : {}), amount: clamp(num(a.amount, d.air.amount), 0, 1) },
     filter: {
       on: on(fi),
       type: fi.type === "highpass" || fi.type === "bandpass" ? fi.type : "lowpass",

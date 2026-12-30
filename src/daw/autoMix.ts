@@ -425,21 +425,26 @@ export function punchAttack(tried: readonly { attackDb: number; punchDb: number 
   return most && most.punchDb >= none.punchDb + 0.5 ? most.attackDb : 0;
 }
 
-// ------------------------------------------------------------ octaves
+// ------------------------------------------------------------ air on the master (design.md 117)
 
 /**
- * How many octaves (−2…2) to move a track's notes so their middle comes nearest the pitch its cut was recorded
- * at (0 when none comes nearer).
+ * 高音を足す: where a song still falls short from 8 kHz up after the master EQ — sung by materials that have little
+ * there, which a shelf at its +6 dB cannot raise far enough — the master's エア (a shelf and a little made of the
+ * top) at the least amount tried that brings it within AIR_NEAR_DB of the target. A song short by less than
+ * AIR_FROM_DB is left; no amount is taken that puts 5–8 kHz over the target by more than AIR_EDGE_DB.
  */
-export function octaveFit(notes: readonly Note[], root: number): number {
-  if (!notes.length) return 0;
-  const sorted = notes.map((n) => n.pitch).sort((a, b) => a - b);
-  const mid = sorted[sorted.length >> 1];
-  let best = 0;
-  for (const k of [-1, 1, -2, 2]) if (Math.abs(mid + 12 * k - root) < Math.abs(mid + 12 * best - root) - 1e-9) best = k;
-  // (Never off the keyboard.)
-  while (best !== 0 && (sorted[0] + 12 * best < 0 || sorted[sorted.length - 1] + 12 * best > 127)) best -= Math.sign(best);
-  return best;
+export const AIR_STEPS = [0.2, 0.3, 0.4, 0.5, 0.6];
+export const AIR_FROM_DB = 4;
+export const AIR_NEAR_DB = 3;
+export const AIR_EDGE_DB = 3;
+/** An amount that brings less than this (dB) is not worth its sound. */
+const AIR_GAIN_DB = 1;
+
+/** The amount for what was measured with none (`bare`) and with each of AIR_STEPS (0: none). */
+export function airFor(bare: { highsDb: number }, tried: readonly { amount: number; highsDb: number; edgeDb: number }[]): number {
+  if (!(bare.highsDb < -AIR_FROM_DB)) return 0;
+  const can = tried.filter((t) => t.edgeDb <= AIR_EDGE_DB && t.highsDb >= bare.highsDb + AIR_GAIN_DB).sort((a, b) => a.amount - b.amount);
+  return (can.find((t) => t.highsDb >= -AIR_NEAR_DB) ?? can[can.length - 1])?.amount ?? 0;
 }
 
 // ------------------------------------------------------------ rooms

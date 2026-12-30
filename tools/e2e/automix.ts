@@ -90,7 +90,7 @@ try {
         seconds: (performance.now() - t0) / 1000,
         tracks: p.tracks.map((t: any) => ({ echo: t.fx.delay.on && t.fx.delay.auto ? t.fx.delay.mix : null, wide: t.fx.chorus.on && t.fx.chorus.auto ? t.fx.chorus.mix : null, thick: t.fx.clip.on && t.fx.clip.auto ? t.fx.clip.thresholdDb : null, name: t.name, db: 20 * Math.log10(t.gain), pan: t.pan, eq: t.fx.eq.on ? `${t.fx.eq.lowCutHz}/${t.fx.eq.midDb}@${Math.round(t.fx.eq.midHz)}` : "off", duck: t.fx.duck.on ? t.fx.duck.depthDb : 0, room: t.fx.reverb.on ? t.fx.reverb.mix : 0, attack: t.fx.transient.on ? t.fx.transient.attackDb : 0 })),
         kit: p.kit.slots.map((k: any) => `${k.key} ×${k.gain}${k.fx?.transient.on ? ` attack +${k.fx.transient.attackDb}${k.fx.transient.auto ? " (auto)" : ""}` : ""}`).join(", "),
-        master: { eq: `cut ${p.masterFx.eq.lowCutHz}/${p.masterFx.eq.lowDb}@${p.masterFx.eq.lowHz}/${p.masterFx.eq.midDb}@${Math.round(p.masterFx.eq.midHz)}/${p.masterFx.eq.highDb}`, width: p.masterFx.width.on ? p.masterFx.width.side : 1, clip: p.masterFx.clip.on ? p.masterFx.clip.thresholdDb : null, line: `${p.masterAutoScenes ? "auto " : ""}${JSON.stringify(p.masterAuto)}` },
+        master: { eq: `cut ${p.masterFx.eq.lowCutHz}/${p.masterFx.eq.lowDb}@${p.masterFx.eq.lowHz}/${p.masterFx.eq.midDb}@${Math.round(p.masterFx.eq.midHz)}/${p.masterFx.eq.highDb}`, width: p.masterFx.width.on ? p.masterFx.width.side : 1, clip: p.masterFx.clip.on ? p.masterFx.clip.thresholdDb : null, air: p.masterFx.air.on ? `${p.masterFx.air.amount}${p.masterFx.air.auto ? " auto" : ""}` : "off", line: `${p.masterAutoScenes ? "auto " : ""}${JSON.stringify(p.masterAuto)}` },
       };
     });
   const once = await run();
@@ -129,6 +129,11 @@ try {
   if (!/線を引きました|線は引きませんでした/.test(sceneSaid)) fail(`the scene dynamics said: "${sceneSaid}"`);
   if (/線を引きました/.test(sceneSaid) !== once.master.line.startsWith("auto ")) fail(`the master volume line does not match what was said: ${once.master.line}`);
   console.log(`✓ 場面の強弱: ${/線を引きました/.test(sceneSaid) ? "a line drawn" : "no line (the scenes are of one thickness)"}`);
+  // 高音を足す (design.md 117): it ran, and what is on the master is what it said.
+  const airSaid = step("高音");
+  if (!/「エア」を \d+% で入れました|目安の範囲です|入れていません/.test(airSaid)) fail(`the air step said: "${airSaid}"`);
+  if (/で入れました/.test(airSaid) !== / auto$/.test(once.master.air)) fail(`the master's air (${once.master.air}) does not match what was said: "${airSaid}"`);
+  console.log(`✓ 高音: air ${once.master.air} — ${airSaid.slice(0, 60)}`);
   const echoSaid = step("ディレイ\\(メロディ\\)");
   if (!echoSaid) fail("the delay step said nothing");
   const echoed = (once.tracks as { name: string; echo: number | null; room: number }[]).filter((t) => t.echo !== null);
@@ -171,10 +176,44 @@ try {
   if (once.kit !== twice.kit) moved.push(`kit ${once.kit} → ${twice.kit}`);
   if (once.master.eq !== twice.master.eq) moved.push(`master EQ ${once.master.eq} → ${twice.master.eq}`);
   if (once.master.line !== twice.master.line) moved.push(`master volume line ${once.master.line} → ${twice.master.line}`);
+  if (once.master.air !== twice.master.air) moved.push(`air ${once.master.air} → ${twice.master.air}`);
   if (once.master.width !== twice.master.width) moved.push(`width ${once.master.width} → ${twice.master.width}`);
   if (Math.abs((once.master.clip ?? 0) - (twice.master.clip ?? 0)) > 0.25 || (once.master.clip === null) !== (twice.master.clip === null)) moved.push(`rounding ${once.master.clip} → ${twice.master.clip} dBFS`);
   if (moved.length) fail(`a second run changed what the first set:\n  ${moved.join("\n  ")}`);
   console.log("✓ a second run leaves it as it was");
+
+  // 高音を足す on the same song with its top taken off every track: air goes on, a second press leaves it, the user's own
+  // amount is kept, and with the top back the automatic one comes off. Then the scenes: half the song on two tracks.
+  const air = await page.evaluate(async () => {
+    const { rollPanel: r } = (window as unknown as { __easysampler: { rollPanel: any } }).__easysampler;
+    const press = async (go: () => void) => {
+      r.info.textContent = "";
+      go();
+      const t0 = performance.now();
+      while ((!r.info.textContent || /ています…/.test(r.info.textContent)) && performance.now() - t0 < 60_000) await new Promise((resolve) => setTimeout(resolve, 100));
+      return { said: r.info.textContent as string, air: { ...r.project.masterFx.air } };
+    };
+    const dull = (on: boolean) => r.project.tracks.forEach((t: any) => (t.fx = { ...t.fx, filter: { ...t.fx.filter, on, type: "lowpass", cutoffHz: 4500, resonance: 0, lfoOctaves: 0 } }));
+    dull(true);
+    const first = await press(() => r.onAir());
+    const again = await press(() => r.onAir());
+    r.updateMasterFx((fx: any) => (fx.air.amount = 0.33));
+    const own = await press(() => r.onAir());
+    r.updateMasterFx((fx: any) => (fx.air = { on: true, auto: true, amount: 0.4 }), true);
+    dull(false);
+    const bright = await press(() => r.onAir());
+    // (Bars 9–16: the chords and the drums rest.)
+    for (const name of ["和音", "ドラム"]) { const t = r.project.tracks.find((x: any) => x.name === name); t.notes = t.notes.filter((n: any) => n.start < 32); }
+    const scenes = await press(() => void r.autoDynamics());
+    return { first, again, own, bright, scenes: { said: scenes.said, line: JSON.stringify(r.project.masterAuto) } };
+  });
+  if (!(air.first.air.on && air.first.air.auto && air.first.air.amount >= 0.2)) fail(`a dull song got no air: ${JSON.stringify(air.first)}`);
+  if (JSON.stringify(air.first.air) !== JSON.stringify(air.again.air)) fail(`a second press moved the air: ${JSON.stringify(air.again)}`);
+  if (air.own.air.auto || air.own.air.amount !== 0.33 || !/自分で入れてある/.test(air.own.said)) fail(`the user's own air was not kept: ${JSON.stringify(air.own)}`);
+  if (air.bright.air.on) fail(`the automatic air stayed on a song with its top: ${JSON.stringify(air.bright)}`);
+  console.log(`✓ 高音を足す: ${air.first.said.slice(0, 70)} / the user's own kept / off again when not needed`);
+  if (!/線を引きました|線は引きませんでした/.test(air.scenes.said)) fail(`the scenes said: "${air.scenes.said}"`);
+  console.log(`✓ the thin half: ${air.scenes.said.slice(0, 110)} ${air.scenes.line}`);
 
   if (errors.length) fail(`errors were thrown:\n  ${errors.join("\n  ")}`);
   console.log("✓ no errors in the page or the workers");

@@ -29,6 +29,8 @@ export interface RenderMeasure {
   ear?: EarPattern;
   /** Asked for with `punch`: how hard the kick hits through the rest (audio/punch.ts, dB). */
   punchDb?: number;
+  /** Asked for with `spans`: the loudness of each (LUFS; −Infinity when silent). */
+  spanLufs?: number[];
 }
 
 /** ピークを丸める for this peak over the loudness, no further under the peak than this. */
@@ -42,6 +44,8 @@ export interface MeasureAsk {
   rounding?: RoundingAsk;
   ear?: boolean;
   punch?: boolean;
+  /** Stretches of the song, [from, to) in seconds, whose own loudness is wanted. */
+  spans?: readonly (readonly [number, number])[];
 }
 
 const dB = (x: number) => (x > 0 ? 20 * Math.log10(x) : -Infinity);
@@ -58,6 +62,15 @@ export function measureSong(song: RenderedSong, ask: MeasureAsk = {}): RenderMea
     ...stereoImage(l, r, song.sampleRate),
     ...(ask.rounding ? { rounding: roundingFor(l, r, song.sampleRate, ask.rounding.targetPlr, ask.rounding.maxUnderPeakDb) } : {}),
     ...(ask.ear ? { ear: earPattern(l, r, song.sampleRate) } : {}),
+    ...(ask.spans
+      ? {
+          spanLufs: ask.spans.map(([from, to]) => {
+            const a = Math.max(0, Math.round(from * song.sampleRate));
+            const b = Math.min(l.length, Math.round(to * song.sampleRate));
+            return b > a ? integratedLoudness(l.subarray(a, b), r.subarray(a, b), song.sampleRate) : -Infinity;
+          }),
+        }
+      : {}),
     ...(ask.punch ? { punchDb: lowPunchDb(l, r, song.sampleRate) } : {}),
   };
 }

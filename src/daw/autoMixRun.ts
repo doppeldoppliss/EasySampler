@@ -4,12 +4,12 @@
 // gathers the measurements (off the page, side by side) and applies the results through the panel.
 
 import { DEFAULT_FX, type FxSettings } from "../instrument/types";
-import { fitBalance, nearestStyle, type BalanceChoice } from "../fx/balance";
+import { fitBalance, nearestStyle, topOf, type BalanceChoice, type BalanceStyle } from "../fx/balance";
 import type { AutoPoint } from "../song/player";
 import type { RollPanel } from "../ui/rollPanel";
-import { balanceGains, drumGains, EMPHASIS_DB, cleanEq, lowCutFor, madeByAuto, maskingDip, PUNCH_DB, PUNCH_STEPS, punchAttack, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_NEAR_DB, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus, bareForEcho, ECHO, echoable, echoDelay, echoMixFor, medianLength, withoutAutoDelay } from "./autoMix";
+import { AIR_FROM_DB, AIR_STEPS, airFor, balanceGains, drumGains, EMPHASIS_DB, cleanEq, lowCutFor, madeByAuto, maskingDip, PUNCH_DB, PUNCH_STEPS, punchAttack, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_NEAR_DB, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus, bareForEcho, ECHO, echoable, echoDelay, echoMixFor, medianLength, withoutAutoDelay } from "./autoMix";
 import { KICK_KEYS } from "../song/player";
-import { BACKING, MAX_TRACK_GAIN, roomOf, soloOf, tempoMapSec, withHarmony, type Tempo } from "./model";
+import { BACKING, beatsToSec, MAX_TRACK_GAIN, roomOf, soloOf, tempoMapSec, withHarmony, type Tempo } from "./model";
 import { renderOff, type RenderMeasure } from "./renderClient";
 import type { MeasureAsk } from "./measureSong";
 import { audibility } from "../audio/ear";
@@ -81,6 +81,9 @@ function withoutAutoAttack(kit: Kit): boolean {
 export function installAutoMix(deps: AutoMixDeps): void {
   const { rollPanel, songTracks, renderLine, lock } = deps;
 
+  /** What the master is brought toward (参照曲: its own bands; without one loaded, the standard style). */
+  const targetOf = (style: BalanceChoice): BalanceStyle | readonly number[] => (style === "reference" ? (rollPanel.reference?.bands ?? "standard") : style);
+
   /**
    * 音域のバランス: the song rendered without the master (offline, as the WAV would be), its long-term spectrum
    * measured, and the master EQ set toward the style's target (design.md 35).
@@ -103,9 +106,8 @@ export function installAutoMix(deps: AutoMixDeps): void {
         rollPanel.balanceSays("曲に音がありませんでした(ミュートやソロも確かめてください)。");
         return;
       }
-      // (参照曲: its own bands are the target; without one loaded, the standard style.)
       const reference = style === "reference" ? rollPanel.reference : null;
-      const toward = style === "reference" ? (reference ? reference.bands : "standard") : style;
+      const toward = targetOf(style);
       rollPanel.applyBalance(fitBalance(measured, toward, rate, project.masterFx.eq), reference ? "reference" : style === "reference" ? "standard" : style, nearestStyle(measured));
     } finally {
       lock.busy = false;
@@ -119,6 +121,70 @@ export function installAutoMix(deps: AutoMixDeps): void {
       await balanceMaster(rollPanel.balanceStyle());
       rollPanel.refitDone();
     })();
+
+  /**
+   * 高音を足す (design.md 117): the song through the master as it is but for the エア itself, the width and what holds
+   * the peaks, its top read against the target; where it falls well short, again with each of AIR_STEPS, side by
+   * side, and the least that is enough goes on the master (marked automatic). One set by hand is kept.
+   */
+  async function autoAir(): Promise<void> {
+    if (lock.busy) return;
+    const project = rollPanel.snapshot();
+    if (!heardTracks(project).length) {
+      rollPanel.info.textContent = "測れるトラック(音符があり、ミュートしていないもの)がありません。";
+      return;
+    }
+    if (project.masterFx.air.on && !project.masterFx.air.auto) {
+      rollPanel.info.textContent = `マスターのエアは自分で入れてあるので(${Math.round(project.masterFx.air.amount * 100)}%)、そのままにしました。`;
+      return;
+    }
+    lock.busy = true;
+    try {
+      const toward = targetOf(rollPanel.balanceStyle());
+      const base = structuredClone(project.masterFx);
+      for (const k of ["width", "clip", "limiter"] as const) base[k].on = false;
+      const top = async (amount: number) => {
+        const masterFx = { ...base, air: { on: amount > 0, amount } };
+        const m = await renderOff({ sampleRate: deps.sampleRate(), bpm: project.bpm, tracks: songTracks(project, null, null), masterFx, room: roomOf(project), tempoMap: tempoMapSec(project), raw: true }, "measure");
+        return m.bands ? { amount, ...topOf(m.bands, toward) } : null;
+      };
+      rollPanel.info.textContent = "高い音の量を測っています…";
+      const bare = await top(0);
+      if (!bare) {
+        rollPanel.info.textContent = "曲に音がありませんでした(ミュートやソロも確かめてください)。";
+        return;
+      }
+      let tried: { amount: number; highsDb: number; edgeDb: number }[] = [];
+      if (bare.highsDb < -AIR_FROM_DB) {
+        rollPanel.info.textContent = "エアの効き方を測っています…";
+        tried = (await Promise.all(AIR_STEPS.map(top))).filter((t) => t !== null);
+      }
+      const amount = airFor(bare, tried);
+      rollPanel.applyAir(amount, bare.highsDb, tried.find((t) => t.amount === amount)?.highsDb ?? null);
+    } finally {
+      lock.busy = false;
+    }
+  }
+  rollPanel.onAir = () => void autoAir();
+
+  // 場面の強弱: each scene's own loudness, through the master without its volume line.
+  rollPanel.onMeasureScenes = async (list) => {
+    if (lock.busy) return null;
+    const project = rollPanel.snapshot();
+    lock.busy = true;
+    try {
+      const sec = (bar: number) => beatsToSec(bar * project.beatsPerBar, project);
+      const m = await renderOff(
+        { sampleRate: deps.sampleRate(), bpm: project.bpm, tracks: songTracks(project, null, null), masterFx: project.masterFx, room: roomOf(project), tempoMap: tempoMapSec(project), raw: true },
+        "measure",
+        (share) => (rollPanel.info.textContent = `場面ごとの大きさを測っています… ${Math.round(share * 100)}%`),
+        { spans: list.map((s) => [sec(s.from), sec(s.to)] as const) },
+      );
+      return m.spanLufs ?? null;
+    } finally {
+      lock.busy = false;
+    }
+  };
 
   /**
    * 広がりを寄せる (design.md 46): the song through the master without its ステレオ幅, how much side it has
@@ -660,9 +726,9 @@ export function installAutoMix(deps: AutoMixDeps): void {
   /**
    * まとめて自動ミックス (design.md 37): the automatic steps in the order they build on — the clean-up EQ, the ducking,
    * the rooms (what the volumes are then measured through), the volumes, and the master EQ (on the mix as it now
-   * is), the width, and 密度を上げる last (its height is in dBFS: everything before it changes it). Each stays its
-   * own step to undo. 場面の強弱 comes after them all (design.md 86): its line is read from the notes, and no step
-   * measures through it (only the diagnosis, which says what the song came out as).
+   * is), the air, the width, and 密度を上げる last (its height is in dBFS: everything before it changes it). Each stays its
+   * own step to undo. 場面の強弱 comes after them all (design.md 86): its scenes are read from the notes, and no step
+   * measures through its line (only the diagnosis, which says what the song came out as).
    */
   async function autoMixAll(): Promise<void> {
     if (lock.busy) return;
@@ -709,6 +775,9 @@ export function installAutoMix(deps: AutoMixDeps): void {
     note("音量");
     await balanceMaster(rollPanel.balanceStyle());
     said.push("マスター EQ: 下の「音域のバランス」に結果があります。");
+    // (After the EQ, whose shelf has done what it can; before the width and the rounding, which it changes.)
+    await autoAir();
+    note("高音");
     await autoWidth();
     note("広がり");
     // (Before 密度を上げる: a sharper kick moves the peaks it rounds.)
@@ -719,7 +788,7 @@ export function installAutoMix(deps: AutoMixDeps): void {
     await densify();
     note("密度");
     // (A line the user drew is left: `true`.)
-    rollPanel.autoDynamics(true);
+    await rollPanel.autoDynamics(true);
     note("強弱(場面)");
     // Last, the diagnosis of what came out (it changes nothing).
     await diagnoseMix();
@@ -857,6 +926,9 @@ export function installAutoMix(deps: AutoMixDeps): void {
       if (wet.length >= 3 && wet.length > (heard.size * 2) / 3 && meanWet >= 0.15) points.push(`${heard.size} 本中 ${wet.length} 本にリバーブがかかっていて、量も平均 ${Math.round(meanWet * 100)}% と多めです。全体がぼやけやすいので、速いパートや低いパートからは外すか、「自分で入れた FX も整える」をオンにして「まとめて自動ミックス」を試してください。`);
       // (Only when the lows were still short after the fit: a shelf at its top that got there is fine.)
       if (project.masterFx.eq.on && project.masterFx.eq.lowDb >= 6 && (rollPanel.lowsShortDb ?? -Infinity) < -6) points.push("マスター EQ の低音が上限(+6 dB)です。低音が足りない曲は、EQ よりシンセベースを重ねるほうが効果的です(「マスター EQ を目安に寄せる」のあと、足りなければ下にボタンが出ます)。");
+      // The top short (the automatic mixing puts エア there): said while none is on.
+      const top = whole.bands ? topOf(whole.bands, targetOf(rollPanel.balanceStyle())) : null;
+      if (top && top.highsDb < -AIR_FROM_DB && !project.masterFx.air.on) points.push(`高い音(8 kHz より上)が目安より約 ${(-top.highsDb).toFixed(0)} dB 足りず、こもって聞こえるかもしれません。「高音を足す」(「まとめて自動ミックス」にも入っています)で、マスターの「エア」を必要なだけ入れられます。`);
       // The bass's lows worked against (a low cut over them, a swaying pan), and names given twice: said up top too.
       for (const r of rows) for (const n of r.notes) if (/ローカット|左右に揺れる|低音が削れて/.test(n)) points.push(`「${r.name}」: ${n}。ベースは低い音が仕事なので、FX の EQ のローカット・オートパン・フィルターを外すのが目安です。`);
       const names = rows.map((r) => r.name);

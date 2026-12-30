@@ -274,6 +274,25 @@ export function fitBalance(bands: readonly number[], style: BalanceStyle | reado
 }
 
 /**
+ * How the top of a song stands against the target (dB, + = more than it; the overall level taken out): `highsDb`
+ * from 8 kHz up (the last bands counted half, as the fit counts them), `edgeDb` 5–8 kHz, where a voice's "s" bites.
+ */
+export function topOf(bands: readonly number[], style: BalanceStyle | readonly number[]): { highsDb: number; edgeDb: number } {
+  const d = deviation(smoothBands(bands), typeof style === "string" ? targetDb(style) : smoothBands(style));
+  const mean = (from: number, to: number) => {
+    let sum = 0;
+    let n = 0;
+    BAND_HZ.forEach((hz, j) => {
+      if (hz < from || hz > to) return;
+      sum += weightOf(hz) * d[j];
+      n += weightOf(hz);
+    });
+    return sum / n;
+  };
+  return { highsDb: mean(7900, 20000), edgeDb: mean(5000, 7900) };
+}
+
+/**
  * The style a mix is nearest to as it is (the weighted mean of its bands' distances from each target, the overall
  * level taken out) — what a mastering assistant does when it picks a genre's curve for a song.
  */

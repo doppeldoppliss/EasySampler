@@ -257,7 +257,8 @@ export interface FxSettings {
   /** Saturation (tube-like, asymmetric): drive 0–1, dry/wet. */
   saturation: { on: boolean; drive: number; mix: number };
   /** Air: high-shelf lift plus a little generated top end, 0–1. */
-  air: { on: boolean; amount: number };
+  /** (`auto`: put on the master by 高音を足す (design.md 117); editing it by hand clears it.) */
+  air: { on: boolean; auto?: boolean; amount: number };
   /** Filter with an LFO on the cutoff (octaves of sweep). */
   filter: { on: boolean; type: "lowpass" | "highpass" | "bandpass"; cutoffHz: number; resonance: number; lfoOctaves: number; lfoBeats: FxBeats };
   /** Bit crusher: bit depth, sample-rate division, dry/wet. */

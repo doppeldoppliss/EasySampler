@@ -1,7 +1,8 @@
 // 場面の強弱 (design.md 43): a master volume line drawn from the arrangement — how thick each bar is (how many
 // tracks sound in it, for how much of it, how hard), the bars gathered into scenes of about one thickness, and the
-// thinner scenes brought down a little so the full ones stand out. Nothing is rendered: it reads the notes. A
-// starting point, to finish by hand on the line.
+// thinner scenes brought down a little so the full ones stand out. The scenes are read from the notes; how quiet
+// each already is comes from a render (design.md 117), and only what is missing is taken off. A starting point, to
+// finish by hand on the line.
 
 import type { BeatPoint, Note } from "./model";
 
@@ -119,6 +120,38 @@ export function scenes(thickness: readonly number[], depthDb: number): Scene[] {
       last.level = (last.level * (last.to - last.from) + l * (p.to - p.from)) / (p.to - last.from);
       last.to = p.to;
     } else out.push({ from: p.from, to: p.to, level: l, db });
+  });
+  return out;
+}
+
+/** A line that would take less than this (dB) off a scene is not drawn for it. */
+const LEAST_DB = 1;
+
+/**
+ * The scenes with what the arrangement does by itself taken off what the line gives (design.md 117): `lufs` is each
+ * scene's loudness as the song plays it without the line. A scene that rests half its tracks may be 3 dB under the
+ * full ones already; the line on top of that brought it down twice. Never more than `scenes` gave, never up.
+ */
+export function easeScenes(list: readonly Scene[], lufs: readonly number[]): Scene[] {
+  let power = 0;
+  let bars = 0;
+  list.forEach((s, k) => {
+    if (s.db !== 0 || !Number.isFinite(lufs[k])) return;
+    power += (s.to - s.from) * 10 ** (lufs[k] / 10);
+    bars += s.to - s.from;
+  });
+  if (!bars) return [...list];
+  const full = 10 * Math.log10(power / bars);
+  const out: Scene[] = [];
+  list.forEach((s, k) => {
+    const under = Number.isFinite(lufs[k]) ? Math.max(0, full - lufs[k]) : 0;
+    const left = Math.round(2 * Math.min(0, s.db + under)) / 2;
+    const db = left > -LEAST_DB ? 0 : left;
+    const last = out[out.length - 1];
+    if (last && last.db === db) {
+      last.level = (last.level * (last.to - last.from) + s.level * (s.to - s.from)) / (s.to - last.from);
+      last.to = s.to;
+    } else out.push({ ...s, db });
   });
   return out;
 }

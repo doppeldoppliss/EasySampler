@@ -93,10 +93,10 @@ import { songParts } from "../song/parts";
 import { drumRows, kitHears, rowName, slotFor, soundKey, type Kit } from "../daw/kit";
 import { arrange, type ArrangeKind } from "../daw/arrange";
 import { armOnce, el } from "./dom";
-import { barThickness, sceneLine, scenes } from "../daw/dynamics";
+import { barThickness, easeScenes, sceneLine, scenes, type Scene } from "../daw/dynamics";
 import type { Rounding } from "../fx/clip";
-import { autoNames, FAR_ABOVE, FAR_BELOW, rangeFromRoot, ROLE_NAMES, spreadPans, trackRoles, type Role } from "../daw/roles";
-import { DYNAMICS_DB, EMPHASIS_DB, kickDuck, madeByAuto, medianLength, octaveFit, roomFor } from "../daw/autoMix";
+import { autoNames, ROLE_NAMES, spreadPans, trackRoles, type Role } from "../daw/roles";
+import { AIR_FROM_DB, DYNAMICS_DB, EMPHASIS_DB, kickDuck, madeByAuto, medianLength, roomFor } from "../daw/autoMix";
 import { drumGuess, drumKeysText, songScale, type DrumGuess } from "../daw/drumGuess";
 import { KICK_KEYS } from "../song/player";
 import { AIM_COLORS, PianoRoll } from "./pianoRoll";
@@ -342,6 +342,10 @@ export class RollPanel {
   onAutoWidth: () => void = () => {};
   /** 密度を上げる: the page renders and measures the song, then calls applyDensity. */
   onDensify: () => void = () => {};
+  /** 高音を足す: the page renders and measures the song, then calls applyAir. */
+  onAir: () => void = () => {};
+  /** 場面の強弱を付ける: how loud each scene is as the song plays it without the master volume line (null: could not be measured now). */
+  onMeasureScenes: (scenes: readonly Scene[]) => Promise<number[] | null> = async () => null;
   readonly exportStatus = el("p", { className: "fine", role: "status" });
 
   private project: Project = emptyProject();
@@ -1231,10 +1235,10 @@ export class RollPanel {
       el("div", { className: "automix-box" }, [
         el("div", { className: "row tight" }, [
           el("span", { className: "control-label", textContent: "自動ミックス" }),
-          button("まとめて自動ミックス", "small primary", () => this.onAutoMixAll(), "トラック名(名前のないものだけ)→ パン(真ん中のままのトラックだけ)→ トラックの EQ → キックに合わせて沈める → 残響 → 和音・伴奏を広げる → メロディにディレイ → 厚み → 音量 → マスター EQ → 広がり → 密度を上げる → 場面の強弱 を、この順で続けて行い、最後に診断を出します(「自分で入れた FX も整える」がオンなら、マスターのコンプも外します。自分で引いたマスター音量の線は変えません)。下の設定を使います。それぞれ「元に戻す」で 1 段ずつ戻せます"),
+          button("まとめて自動ミックス", "small primary", () => this.onAutoMixAll(), "トラック名(名前のないものだけ)→ パン(真ん中のままのトラックだけ)→ トラックの EQ → キックに合わせて沈める → 残響 → 和音・伴奏を広げる → メロディにディレイ → 厚み → 音量 → マスター EQ → 高音を足す → 広がり → 密度を上げる → 場面の強弱 を、この順で続けて行い、最後に診断を出します(「自分で入れた FX も整える」がオンなら、マスターのコンプも外します。自分で引いたマスター音量の線は変えません)。下の設定を使います。それぞれ「元に戻す」で 1 段ずつ戻せます"),
           button("ミックスを診断する", "small", () => this.onDiagnose(), "トラックを 1 本ずつと曲全体を書き出して、聞こえの大きさ・ピーク・気になる点を一覧にします(設定は変えません)"),
           button("密度を上げる", "small", () => this.onDensify(), "市販の曲に比べて音が薄い・ピークばかり高いときに。曲を書き出して測り、飛び出したピーク(ドラムの頭など)だけを丸める高さを決めて、マスターの「ピークを丸める」に入れます(ピークと聞こえの大きさの差を 12 dB まで、最大でもいちばん高いピークの 5 dB 下から)。再生でも書き出しでも効きます。音量や EQ を大きく変えたら押し直してください。元に戻すで戻せます。「まとめて自動ミックス」には入っていません"),
-          button("場面の強弱を付ける", "small", () => this.autoDynamics(), "曲全体の音量が一定に聞こえるときに。小節ごとに、鳴っているトラックの数・長さ・強さから厚みを測って場面に分け、薄い場面(鳴っているトラックが少ない所)を、設定の「強弱」の深さ(控えめ 最大 3 dB、強め 最大 5 dB)まで下げる「マスター音量の線」を引きます。厚い場面の頭には 1 拍前から戻ります。パートの頭の 3 小節までで一部のトラックが遅れて入る所は、そのパートと同じ音量のままにします。今あるマスター音量の線は置き換えます(元に戻すで戻せます)。「まとめて自動ミックス」の中でも行いますが、そこでは自分で引いた線は置き換えません"),
+          button("場面の強弱を付ける", "small", () => void this.autoDynamics(), "曲全体の音量が一定に聞こえるときに。小節ごとに、鳴っているトラックの数・長さ・強さから厚みを測って場面に分け、薄い場面(鳴っているトラックが少ない所)を、設定の「強弱」の深さ(控えめ 最大 3 dB、強め 最大 5 dB)まで下げる「マスター音量の線」を引きます。曲を書き出して場面ごとの大きさも測り、音数が減ってもとから静かな場面は、足りないぶんだけ下げます。厚い場面の頭には 1 拍前から戻ります。パートの頭の 3 小節までで一部のトラックが遅れて入る所は、そのパートと同じ音量のままにします。今あるマスター音量の線は置き換えます(元に戻すで戻せます)。「まとめて自動ミックス」の中でも行いますが、そこでは自分で引いた線は置き換えません"),
         ]),
         el("div", { className: "row tight automix-settings" }, [
           el("label", { className: "inline fine", title: "マスター EQ で寄せる音域の形。標準 / 電子音・ボカロ系は低音と高音が多め / 生楽器系はなだらか" }, ["音域の目安 ", this.balanceSelect]),
@@ -1259,6 +1263,7 @@ export class RollPanel {
             button("メロディにディレイ", "small", () => this.onEcho(), "速くて残響の付かないメロディ(16 分音符以下の短い音が中心)に、8 分音符で左右に行き来するディレイを、上の「ディレイ」の目安になる量で入れます。ゆっくりのメロディ(残響が付く)と、自分でディレイやリバーブを入れたメロディはそのまま"),
             button("厚みを出す", "small", () => this.onThicken(), "ピークばかり高くて細く聞こえるパートに。音源や簡易シンセで鳴らすトラックを 1 本ずつ書き出して測り、ピークと聞こえの大きさの差が大きいトラックに「ピークを丸める」を入れます(どこまで丸めるかは上の「厚み」: 控えめは 13 dB 以上を 12 dB まで、強めは 11 dB 以上を 10 dB まで)。音量の動きは変えず、飛び出したピークだけを丸めます。ドラムと長い録音のトラック、自分でコンプ・リミッター・ピークを丸めるを入れたトラックはそのまま"),
             button("音量を合わせる", "small", () => this.onAutoLevels(), "トラックを 1 本ずつ書き出して聞こえの大きさ(LUFS)を測り、役割ごとの目安(原曲・伴奏かメロディを基準に、ベース ±0(上の「ベースの強さ」を足す)・ドラム −1・和音 −5・伴奏 −6・ハモリ −8 dB。同じ役割が複数なら分け合う)に音量を合わせます"),
+            button("高音を足す", "small", () => this.onAir(), "曲を書き出して 8 kHz より上の量を測り、「音域の目安」より 4 dB 以上足りなければ、マスターの「エア」(高い音を持ち上げ、少し倍音を足す)を、目安の 3 dB 以内に届くいちばん少ない量(20〜60%)で入れます。声のサ行の高さ(5〜8 kHz)が目安を超える量は使いません。マスター EQ を寄せたあとに使ってください。エアを自分で入れてあるときはそのままにします。元に戻すで戻せます"),
             button("広がりを寄せる", "small", () => this.onAutoWidth(), "曲を書き出して中高域(400 Hz より上)の左右の広がりを測り、狭ければマスターの「ステレオ幅」で目安(横の成分 −6.5 dB)へ寄せます(最大 180%、400 Hz から上だけ。低音は真ん中のまま。曲全体の左右の相関が 0.75 を下回るほどには広げません)。もともとある広がりを持ち上げるだけなので、ほぼモノラルの曲には効きません(パンを広げてください)。元に戻すで戻せます"),
             button("参照曲を開く", "small", () => this.referenceInput.click(), "手本にしたい仕上がった曲(WAV・MP3 など)を開くと、その曲の音域の形を「音域の目安」に選べるようになります(この端末の中で測るだけで、どこにも送りません。形だけを覚え、音は保存しません)。編成が大きく違う曲だと、こちらにない帯域を持ち上げようとするので、近い曲を選んでください"),
             this.referenceInput,
@@ -2672,20 +2677,6 @@ export class RollPanel {
     return this.options.find((o) => o.id === t.instrument)?.label ?? "(音源なし)";
   }
 
-  /**
-   * A track playing a cut far from where it was recorded (崩れ・こもり): what to say, or null. Far down a voice turns
-   * muddy and breaks up, far up it turns thin; a lower material, the plain synth, or the track an octave over helps.
-   */
-  private farWarning(t: Track): string | null {
-    if (!playsCut(t) || !t.notes.length) return null;
-    const root = this.options.find((o) => o.id === t.instrument)?.note;
-    if (root === undefined) return null;
-    const { below, above } = rangeFromRoot(t.notes, root);
-    if (below >= FAR_BELOW) return `音符が音源の録音した高さより最大 ${below} 半音(約 ${(below / 12).toFixed(1)} オクターブ)下まであります。声などをここまで下げると、こもったり崩れたりします。低い声・音の素材にするか、音源を「簡易シンセ」にするか、曲(打ち込み)の画面の「選んだトラックを: 1 オクターブ上げる」を試してください。`;
-    if (above >= FAR_ABOVE) return `音符が音源の録音した高さより最大 ${above} 半音(約 ${(above / 12).toFixed(1)} オクターブ)上まであります。ここまで上げると細く、キンキンしやすくなります。高い声・音の素材にするか、曲(打ち込み)の画面の「選んだトラックを: 1 オクターブ下げる」を試してください。`;
-    return null;
-  }
-
   /** Each track's role: set by hand (the ミックス strip) or worked out from its notes. */
   roles(): Role[] {
     return trackRoles(this.project.tracks).map((r) => r.role);
@@ -2714,36 +2705,6 @@ export class RollPanel {
       this.renderMix();
     });
     return select;
-  }
-
-  /** How many octaves would bring a track's notes nearest its cut's recorded pitch (0: none, or not on a cut). */
-  private octaveFitOf(t: Track): number {
-    if (!playsCut(t)) return 0;
-    const root = this.options.find((o) => o.id === t.instrument)?.note;
-    return root === undefined ? 0 : octaveFit(t.notes, root);
-  }
-
-  /** The track row's button for it (none when no octave would help). */
-  private octaveFitButton(i: number): HTMLElement[] {
-    const k = this.octaveFitOf(this.project.tracks[i]);
-    if (!k) return [];
-    return [button(`${Math.abs(k)} オクターブ${k > 0 ? "上げ" : "下げ"}て合わせる`, "small", () => this.fitOctave(i), "音符をまとめてオクターブ移動し、音源の録音した高さに近づけます(曲で鳴る高さも変わります。元に戻すで戻せます)")];
-  }
-
-  /** 音域を合わせる: the track's notes moved by those octaves (one step to undo). */
-  private fitOctave(i: number): void {
-    const t = this.project.tracks[i];
-    if (!t) return;
-    const k = this.octaveFitOf(t);
-    if (!k) return;
-    t.notes = t.notes.map((n) => ({ ...n, pitch: clampPitch(n.pitch + 12 * k) }));
-    if (i === this.selected) this.showTrackInRoll();
-    this.reload();
-    this.renderTracks();
-    this.renderMix();
-    this.scheduleSave();
-    this.commit();
-    this.info.textContent = `「${t.name}」の音符を ${Math.abs(k)} オクターブ${k > 0 ? "上げ" : "下げ"}て、音源の録音した高さに近づけました。「元に戻す」で戻せます。`;
   }
 
   /** With ドラムも整える off, a drum track is not the song's automatic mixing's to change (design.md 115). */
@@ -2964,8 +2925,8 @@ export class RollPanel {
    * line there is; in まとめて自動ミックス (`keepOwn`) a line the user drew, or changed, is left. "off" takes the
    * line it drew away. Nothing changes (and no step to undo is made) when the line is already what it would draw.
    */
-  autoDynamics(keepOwn = false): void {
-    const p = this.project;
+  async autoDynamics(keepOwn = false): Promise<void> {
+    let p = this.project;
     const mine = p.masterAutoScenes && p.masterAuto.length > 0;
     const set = (line: BeatPoint[]) => {
       p.masterAuto = line;
@@ -2986,10 +2947,21 @@ export class RollPanel {
     }
     const soloing = p.tracks.some((t) => soloOf(p, t));
     const heard = p.tracks.filter((t) => t.notes.length && !t.mute && (!soloing || soloOf(p, t)));
-    const list = scenes(barThickness(heard.map((t) => t.notes), p.beatsPerBar), DYNAMICS_DB[p.dynamics]);
+    const drawn = scenes(barThickness(heard.map((t) => t.notes), p.beatsPerBar), DYNAMICS_DB[p.dynamics]);
+    // (A scene the arrangement already makes quieter is brought down only by what is missing.)
+    const lufs = drawn.some((s) => s.db < 0) ? await this.onMeasureScenes(drawn) : null;
+    p = this.project;
+    const list = lufs ? easeScenes(drawn, lufs) : drawn;
+    const wanted = drawn.reduce((n, s) => n + (s.db < 0 ? 1 : 0), 0);
+    const eased = lufs !== null && JSON.stringify(list.map((s) => [s.from, s.db])) !== JSON.stringify(drawn.map((s) => [s.from, s.db]));
+    const easedSays = eased ? "音数が減ってもとから静かになっている場面は、そのぶん浅くするか、下げずに残しました。" : "";
     const line = sceneLine(list, p.beatsPerBar);
     if (!line.length) {
       if (mine && heard.length) set([]);
+      if (wanted) {
+        this.info.textContent = `薄い場面が ${wanted} か所ありますが、音数が減ってもとから十分に静かなので、線は引きませんでした${mine ? "(前に自動で引いた線は消しました)" : ""}。`;
+        return;
+      }
       this.info.textContent = heard.length
         ? `場面ごとの厚み(鳴っているトラックの数)にほとんど差がないので、線は引きませんでした${mine ? "(前に自動で引いた線は消しました)" : ""}。強弱を付けるには、静かにしたい場面でトラックを休ませるか、曲の画面の下の欄「マスター音量の線」を手で引いてください。`
         : "測れるトラック(音符があり、ミュートしていないもの)がありません。";
@@ -2999,12 +2971,12 @@ export class RollPanel {
     const said = down.slice(0, 6).map((s) => `${s.from + 1}〜${s.to} 小節 ${s.db.toFixed(1).replace("-", "−")} dB`);
     const what = `${said.join("、")}${down.length > said.length ? " ほか" : ""}`;
     if (mine && JSON.stringify(p.masterAuto) === JSON.stringify(line)) {
-      this.info.textContent = `マスター音量の線は、前に自動で引いたままです(薄い場面 ${down.length} か所: ${what})。`;
+      this.info.textContent = `マスター音量の線は、前に自動で引いたままです(薄い場面 ${down.length} か所: ${what})。${easedSays}`;
       return;
     }
     const had = p.masterAuto.length > 0;
     set(line);
-    this.info.textContent = `曲を ${list.length} つの場面に分け、薄い場面 ${down.length} か所を下げるマスター音量の線を引きました(${what})。${had ? "前のマスター音量の線は置き換えました。" : ""}曲の画面の下の欄を「マスター音量の線」にすると見えて、手で直せます。深さは設定の「強弱」で変えられます。「元に戻す」(Ctrl + Z)で戻せます。`;
+    this.info.textContent = `曲を ${list.length} つの場面に分け、薄い場面 ${down.length} か所を下げるマスター音量の線を引きました(${what})。${easedSays}${had ? "前のマスター音量の線は置き換えました。" : ""}曲の画面の下の欄を「マスター音量の線」にすると見えて、手で直せます。深さは設定の「強弱」で変えられます。「元に戻す」(Ctrl + Z)で戻せます。`;
   }
 
   /** トラック名を自動で付ける: the nameless tracks named by what they play. */
@@ -3060,6 +3032,30 @@ export class RollPanel {
     });
     this.onTrackChange();
     this.info.textContent = `マスターの「ステレオ幅」を ${Math.round(side * 100)}%(${fromHz} Hz から上だけ。低音は真ん中のまま)にしました(中高域の横の成分 ${f(sideDb)} → 約 ${f(sideDb + 20 * Math.log10(side))}、目安 ${f(target)})。「元に戻す」(Ctrl + Z)で戻せます。`;
+  }
+
+  /** 高音を足す: the master's エア at this amount (one step to undo; 0: none, one it had put in taken off), and why. */
+  applyAir(amount: number, from: number, to: number | null): void {
+    const f = (db: number) => `${db >= 0 ? "+" : "−"}${Math.abs(db).toFixed(1)} dB`;
+    const now = this.project.masterFx.air;
+    if (!amount) {
+      const had = now.on && !!now.auto;
+      if (had) {
+        this.updateMasterFx((fx) => {
+          fx.air = { on: false, amount: DEFAULT_FX.air.amount };
+        }, true);
+        this.onTrackChange();
+      }
+      this.info.textContent = `${from >= -AIR_FROM_DB ? `8 kHz より上は目安の範囲です(${f(from)})。` : `8 kHz より上は目安より少なめ(${f(from)})ですが、エアでは良くならないので入れていません。`}${had ? "前に自動で入れたマスターのエアは外しました。" : ""}`;
+      return;
+    }
+    if (!(now.on && now.auto && now.amount === amount)) {
+      this.updateMasterFx((fx) => {
+        fx.air = { on: true, auto: true, amount };
+      }, true);
+      this.onTrackChange();
+    }
+    this.info.textContent = `マスターの「エア」を ${Math.round(amount * 100)}% で入れました(8 kHz より上、目安との差 ${f(from)}${to === null ? "" : ` → ${f(to)}`})。声のサ行が耳に痛いときは、マスターの FX の「エア」の量を下げてください。「元に戻す」(Ctrl + Z)で戻せます。`;
   }
 
   /** 密度を上げる: the measured rounding set on the master (one step to undo), or why nothing was set. */
@@ -3118,7 +3114,6 @@ export class RollPanel {
       if (t.fx.filter.on && t.fx.filter.type !== "lowpass") out.push("フィルターで低音が削れている");
     }
     if (this.project.tracks.some((x, j) => j !== i && x.name === t.name)) out.push("同じ名前のトラックがある");
-    if (this.farWarning(t)) out.push("音源の高さから離れすぎ");
     if (t.gain >= MAX_TRACK_GAIN - 1e-6) out.push("音量が上限");
     if (t.fx.reverb.on && t.fx.reverb.mix >= 0.35) out.push(`残響が多め(${Math.round(t.fx.reverb.mix * 100)}%)`);
     if (t.fx.compressor.on && t.fx.compressor.makeupDb >= 6) out.push(`コンプのメイクアップが大きめ(+${t.fx.compressor.makeupDb} dB)`);
@@ -3395,8 +3390,6 @@ export class RollPanel {
         this.onOpenFx();
       }, fxOn ? "このトラックに FX がかかっています(押すと FX を開きます)" : "このトラックの FX を開きます");
       const plays = this.playsLabel(t);
-      const far = this.farWarning(t);
-      const shift = far ? this.octaveFitOf(t) : 0;
       const drum = this.drumGuessOf(i);
       // What the automatic mixing put in (its own, not hand-set): a mark that opens the effects.
       const autos = [
@@ -3423,13 +3416,8 @@ export class RollPanel {
       const strip = el("div", { className: `mix-strip${i === this.selected ? " selected" : ""}` }, [
         el("span", { className: "mix-name", textContent: t.name, title: t.name }),
         el("span", { className: "fine mix-plays", textContent: plays, title: plays }),
-        // (A drum part first: its pitches are drum keys, how far they are from the cut says nothing.)
         drum
           ? button("⚠ ドラム?", "small warn mix-far", () => this.convertToDrum(i), `${drum.sure ? "ドラムの打ち込みのようです" : "キックの 4 つ打ちかもしれません"}(${drumKeysText(drum)})。\n\n押すと、ドラムトラックに変えます(元に戻すで戻せます)。`)
-          : far
-          ? shift
-            ? button(`⚠ ${shift > 0 ? "+" : "−"}${Math.abs(shift)} oct`, "small warn mix-far", () => this.fitOctave(i), `${far}\n\n押すと、音符を ${Math.abs(shift)} オクターブ${shift > 0 ? "上げ" : "下げ"}て、録音した高さに近づけます(元に戻すで戻せます)。`)
-            : el("span", { className: "warn fine mix-far", textContent: "⚠ 音域", title: far })
           : el("span", { className: "mix-far" }),
         this.roleSelect(t, roles[i].role),
         emphasisLabel,
@@ -3521,7 +3509,6 @@ export class RollPanel {
       const { mute, solo, volume, volumeText, meterFill, pan } = this.mixControlsFor(t);
       const remove = button("×", "small", () => this.removeTrack(i), "このトラックを消す");
       // A melodic track with no cut plays nothing: it says so. Effects on: an FX mark that opens them.
-      const far = this.farWarning(t);
       const drum = this.drumGuessOf(i);
       const silent =
         t.kind === "melodic" && !t.instrument
@@ -3532,8 +3519,6 @@ export class RollPanel {
             ? el("span", { className: "fine track-note", textContent: COARSE ? "「ファイルを置く」か、録音をドラッグして置きます" : "音声・動画をここか波形の上へドラッグして置きます" })
             : drum
               ? el("span", { className: "warn fine track-note", title: `${drum.sure ? "ドラムの打ち込みのようです" : "キックの 4 つ打ちかもしれません"}(${drumKeysText(drum)})` }, ["⚠ ドラムの打ち込み? ", button("ドラムトラックにする", "small", () => this.convertToDrum(i), "ドラムトラックに変えます(元に戻すで戻せます)")])
-              : far
-              ? el("span", { className: "warn fine track-note", title: far }, ["⚠ 音源の高さから離れすぎ ", ...this.octaveFitButton(i)])
               : null;
       const fxOn = Object.values(t.fx).some((g) => (g as { on?: boolean }).on);
       const fxMark = fxOn
@@ -4294,9 +4279,12 @@ export class RollPanel {
     return this.project.masterFx;
   }
 
-  updateMasterFx(change: (fx: FxSettings) => void): void {
+  /** Changes the master's effects (`byAuto`: the automatic mixing does; otherwise what it had put in is the user's once changed). */
+  updateMasterFx(change: (fx: FxSettings) => void, byAuto = false): void {
     const fx = structuredClone(this.project.masterFx);
     change(fx);
+    const air = this.project.masterFx.air;
+    if (!byAuto && fx.air.auto && (air.on !== fx.air.on || air.amount !== fx.air.amount)) delete fx.air.auto;
     this.project.masterFx = fx;
     this.client.setMasterFx(fx);
     this.scheduleSave();

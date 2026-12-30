@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { barThickness, sceneLine, scenes } from "./dynamics";
+import { barThickness, easeScenes, sceneLine, scenes } from "./dynamics";
 import type { Note } from "./model";
 
 let id = 0;
@@ -99,5 +99,17 @@ describe("場面の強弱", () => {
   it("draws nothing for a song of one thickness, or with no notes", () => {
     expect(sceneLine(scenes(barThickness([held(0, 16), held(0, 16)], 4), 3), 4)).toEqual([]);
     expect(scenes(barThickness([], 4), 3)).toEqual([]);
+  });
+
+  it("takes off only what the arrangement has not taken off by itself", () => {
+    const s = (from: number, to: number, db: number) => ({ from, to, level: db ? 0.5 : 1, db });
+    const list = [s(0, 8, 0), s(8, 12, -3), s(12, 20, 0), s(20, 24, -3)];
+    const dbs = (lufs: number[]) => easeScenes(list, lufs).map((x) => [x.from, x.to, x.db]);
+    // As loud as the rest: as drawn. Quieter by 1 dB: 2 dB more. Quieter by 3.4 dB: nothing, and its neighbours join.
+    expect(dbs([-14, -14, -14, -14])).toEqual([[0, 8, 0], [8, 12, -3], [12, 20, 0], [20, 24, -3]]);
+    expect(dbs([-14, -15, -14, -17.4])).toEqual([[0, 8, 0], [8, 12, -2], [12, 24, 0]]);
+    expect(sceneLine(easeScenes(list, [-14, -17.4, -14, -18]), 4)).toEqual([]);
+    // Louder than the full ones, or silent: never more than was drawn.
+    expect(dbs([-14, -12, -14, -Infinity])).toEqual([[0, 8, 0], [8, 12, -3], [12, 20, 0], [20, 24, -3]]);
   });
 });

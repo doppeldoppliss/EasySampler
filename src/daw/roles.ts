@@ -173,19 +173,3 @@ export function spreadPans(tracks: readonly RoleTrack[]): (number | null)[] {
   });
   return out;
 }
-
-/**
- * How far a track's notes go from the pitch its cut was recorded at, in semitones (the 5th and 95th percentile,
- * so a stray note does not count): far down a voice turns muddy and breaks up, far up it turns thin.
- */
-export function rangeFromRoot(notes: readonly Note[], root: number): { below: number; above: number } {
-  if (!notes.length) return { below: 0, above: 0 };
-  const s = notes.map((n) => n.pitch).sort((a, b) => a - b);
-  const low = s[Math.floor(s.length * 0.05)];
-  const high = s[Math.min(s.length - 1, Math.floor(s.length * 0.95))];
-  return { below: Math.max(0, root - low), above: Math.max(0, high - root) };
-}
-
-/** Past these (semitones), the track is told: a lower material, or the plain synth, would do better. */
-export const FAR_BELOW = 24;
-export const FAR_ABOVE = 24;

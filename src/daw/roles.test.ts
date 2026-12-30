@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Note } from "./model";
-import { autoNames, isGenericName, rangeFromRoot, spreadPans, trackRoles } from "./roles";
+import { autoNames, isGenericName, spreadPans, trackRoles } from "./roles";
 
 const line = (pitches: number[], step = 1): Note[] => pitches.map((p, i) => ({ id: i, start: i * step, length: step, pitch: p, velocity: 0.8 }));
 const chords = (roots: number[]): Note[] => roots.flatMap((r, i) => [r, r + 4, r + 7].map((p, k) => ({ id: i * 3 + k, start: i * 2, length: 2, pitch: p, velocity: 0.7 })));
@@ -37,9 +37,5 @@ describe("track roles", () => {
     expect(sides.some((p) => p < 0)).toBe(true);
     expect(sides.some((p) => p > 0)).toBe(true);
     for (const p of sides) expect(Math.abs(p)).toBeGreaterThanOrEqual(0.35);
-  });
-
-  it("measures how far the notes go from the recorded pitch", () => {
-    expect(rangeFromRoot(line([30, 40, 50, 60, 70]), 66)).toEqual({ below: 36, above: 4 });
   });
 });

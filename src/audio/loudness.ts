@@ -139,12 +139,59 @@ function truePeaks(x: Float32Array): Float32Array {
   return out;
 }
 
-/** The true peak (linear) of a stereo signal. */
+/** How far over the samples around it a point between them can come out at most (with a hair for the rounding). */
+const OVER_MOST = 1.0001 * Math.max(...PHASES.map((taps) => taps.reduce((a, t) => a + Math.abs(t), 0)));
+/** Samples looked at together by `truePeak`. */
+const PEAK_BLOCK = 32;
+
+/**
+ * The true peak (linear) of a stereo signal: the largest of truePeaks of both sides — worked out only where the
+ * samples stand high enough that a point between them could pass the highest found so far (from the loudest stretch
+ * of each side on: the rest is then passed over; the same number, several times as fast).
+ */
 export function truePeak(left: Float32Array, right: Float32Array): number {
   let peak = 0;
+  for (const ch of [left, right])
+    for (let i = 0; i < ch.length; i++) {
+      const a = Math.abs(ch[i]);
+      if (a > peak) peak = a;
+    }
+  if (peak === 0) return 0;
+  const before = TAPS / 2 - 1;
+  const after = TAPS / 2;
   for (const ch of [left, right]) {
-    const tp = truePeaks(ch);
-    for (let i = 0; i < tp.length; i++) if (tp[i] > peak) peak = tp[i];
+    const n = ch.length;
+    const blocks = Math.ceil(n / PEAK_BLOCK);
+    const high = new Float32Array(blocks);
+    let loudest = 0;
+    for (let b = 0; b < blocks; b++) {
+      let m = 0;
+      const to = Math.min(n, (b + 1) * PEAK_BLOCK + after);
+      for (let i = Math.max(0, b * PEAK_BLOCK - before); i < to; i++) {
+        const a = Math.abs(ch[i]);
+        if (a > m) m = a;
+      }
+      high[b] = m;
+      if (m > high[loudest]) loudest = b;
+    }
+    const look = (b: number) => {
+      if (high[b] * OVER_MOST <= peak) return;
+      const to = Math.min(n, (b + 1) * PEAK_BLOCK);
+      for (let i = b * PEAK_BLOCK; i < to; i++) {
+        for (let p = 1; p < OVERSAMPLE; p++) {
+          const taps = PHASES[p];
+          let v = 0;
+          for (let k = 0; k < TAPS; k++) {
+            const j = i + k - before;
+            if (j >= 0 && j < n) v += ch[j] * taps[k];
+          }
+          v = Math.fround(Math.abs(v));
+          if (v > peak) peak = v;
+        }
+      }
+    };
+    if (blocks) look(loudest);
+    for (let b = 0; b < blocks; b++) look(b);
   }
   return peak;
 }

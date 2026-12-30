@@ -338,6 +338,7 @@ export class RollPanel {
   onEcho: () => void = () => {};
   /** 厚みを出す: the page measures each part's peaks, then sets the tracks' ピークを丸める (applyTrackFx). */
   onThicken: () => void = () => {};
+  onTone: () => void = () => {};
   /** まとめて自動ミックス / ミックスを診断する: the page runs them (they render). */
   onAutoMixAll: () => void = () => {};
   onDiagnose: () => void = () => {};
@@ -1249,7 +1250,7 @@ export class RollPanel {
       el("div", { className: "automix-box" }, [
         el("div", { className: "row tight" }, [
           el("span", { className: "control-label", textContent: "自動ミックス" }),
-          button("まとめて自動ミックス", "small primary", () => this.onAutoMixAll(), "トラック名(名前のないものだけ)→ パン(真ん中のままのトラックだけ)→ トラックの EQ → キックに合わせて沈める → 残響 → 和音・伴奏を広げる → メロディにディレイ → 厚み → 音量 → マスター EQ → 仕上げ(トランジェント・コンプ・真空管)→ 高音を足す → 広がり → 密度を上げる → リミッター → 場面の強弱 を、この順で続けて行い、最後に診断を出します(「自分で入れた FX も整える」がオンなら、自分で入れたマスターのコンプなども量を決め直します。自分で引いたマスター音量の線は変えません)。下の設定を使います。それぞれ「元に戻す」で 1 段ずつ戻せます"),
+          button("まとめて自動ミックス", "small primary", () => this.onAutoMixAll(), "トラック名(名前のないものだけ)→ パン(真ん中のままのトラックだけ)→ トラックの EQ → キックに合わせて沈める → 残響 → 和音・伴奏を広げる → メロディにディレイ → 厚み → 音量 → 音色を整える → マスター EQ → 仕上げ(トランジェント・コンプ・真空管)→ 高音を足す → 広がり → 密度を上げる → リミッター → 場面の強弱 を、この順で続けて行い、最後に診断を出します(「自分で入れた FX も整える」がオンなら、自分で入れたマスターのコンプなども量を決め直します。自分で引いたマスター音量の線は変えません)。下の設定を使います。それぞれ「元に戻す」で 1 段ずつ戻せます"),
           button("ミックスを診断する", "small", () => this.onDiagnose(), "トラックを 1 本ずつと曲全体を書き出して、聞こえの大きさ・ピーク・気になる点を一覧にします(設定は変えません)"),
           button("密度を上げる", "small", () => this.onDensify(), "市販の曲に比べて音が薄い・ピークばかり高いときに。曲を書き出して測り、飛び出したピーク(ドラムの頭など)だけを丸める高さを決めて、マスターの「ピークを丸める」に入れます(ピークと聞こえの大きさの差を 12 dB まで、最大でもいちばん高いピークの 5 dB 下から)。再生でも書き出しでも効きます。音量や EQ を大きく変えたら押し直してください。元に戻すで戻せます。「まとめて自動ミックス」の中でも行います"),
           button("マスターを仕上げる", "small", () => this.onFinish(), "マスターのトランジェント(立ち上がり)・コンプ(音量のばらつき)・サチュレーション(真空管の倍音)・リミッター(音圧)を、曲を測って量を決めて入れます。強さは下の「仕上げ」で選びます。もう十分に効いている曲(立ち上がりが鋭い、音量がそろっている)には入れません。間で「密度を上げる」もやり直します。自分で入れたものはそのままです(「自分で入れた FX も整える」がオンなら、量を決め直します)。入れたあとは、マスターの FX でふつうに変えられます。元に戻すで戻せます"),
@@ -1279,6 +1280,7 @@ export class RollPanel {
             button("メロディにディレイ", "small", () => this.onEcho(), "速くて残響の付かないメロディ(16 分音符以下の短い音が中心)に、8 分音符で左右に行き来するディレイを、上の「ディレイ」の目安になる量で入れます。ゆっくりのメロディ(残響が付く)と、自分でディレイやリバーブを入れたメロディはそのまま"),
             button("厚みを出す", "small", () => this.onThicken(), "ピークばかり高くて細く聞こえるパートに。音源や簡易シンセで鳴らすトラックを 1 本ずつ書き出して測り、ピークと聞こえの大きさの差が大きいトラックに「ピークを丸める」を入れます(どこまで丸めるかは上の「厚み」: 控えめは 13 dB 以上を 12 dB まで、強めは 11 dB 以上を 10 dB まで)。音量の動きは変えず、飛び出したピークだけを丸めます。ドラムと長い録音のトラック、自分でコンプ・リミッター・ピークを丸めるを入れたトラックはそのまま"),
             button("音量を合わせる", "small", () => this.onAutoLevels(), "トラックを 1 本ずつ書き出して聞こえの大きさ(LUFS)を測り、役割ごとの目安(原曲・伴奏かメロディを基準に、ベース ±0(上の「ベースの強さ」を足す)・ドラム −1・和音 −5・伴奏 −6・ハモリ −8 dB。同じ役割が複数なら分け合う)に音量を合わせます"),
+            button("音色を整える", "small", () => this.onTone(), "マスターの EQ では直しきれない所を、もとのトラックで直します。トラックを 1 本ずつ書き出して、曲のどの高さ(150 Hz〜7 kHz)がどのトラックから来ているかを測り、「音域の目安」から 2 dB より外れている高さがあれば、そこをいちばん受け持っているトラックの EQ(中域 2)で、広く −4〜+4 dB の範囲で動かします(メロディは −3〜+2 dB、和音・伴奏・ハモリは +3 dB まで。多くて 3 本)。トラックの大きさが変わらないよう、音量も合わせます。EQ を自分で入れたトラック、ドラム、長い録音はそのまま。「音量を合わせる」のあと、「マスター EQ を目安に寄せる」の前に"),
             button("高音を足す", "small", () => this.onAir(), "曲を書き出して 8 kHz より上の量を測り、「音域の目安」より 4 dB 以上足りなければ、マスターの「エア」(高い音を持ち上げ、少し倍音を足す)を、目安の 3 dB 以内に届くいちばん少ない量(20〜60%)で入れます。声のサ行の高さ(5〜8 kHz)が目安を超える量は使いません。マスター EQ を寄せたあとに使ってください。エアを自分で入れてあるときはそのままにします。元に戻すで戻せます"),
             button("広がりを寄せる", "small", () => this.onAutoWidth(), "曲を書き出して中高域(400 Hz より上)の左右の広がりを測り、狭ければマスターの「ステレオ幅」で目安(横の成分 −6.5 dB)へ寄せます(最大 180%、400 Hz から上だけ。低音は真ん中のまま。曲全体の左右の相関が 0.75 を下回るほどには広げません)。もともとある広がりを持ち上げるだけなので、ほぼモノラルの曲には効きません(パンを広げてください)。元に戻すで戻せます"),
             button("参照曲を開く", "small", () => this.referenceInput.click(), "手本にしたい仕上がった曲(WAV・MP3 など)を開くと、その曲の音域の形を「音域の目安」に選べるようになります(この端末の中で測るだけで、どこにも送りません。形だけを覚え、音は保存しません)。編成が大きく違う曲だと、こちらにない帯域を持ち上げようとするので、近い曲を選んでください"),
@@ -2821,15 +2823,23 @@ export class RollPanel {
    * tracks as they were when this was worked out — each is found by its id, and only what was worked out is changed
    * on it: a knob turned while the song was being measured stays as it was turned.
    */
-  applyTrackFx(fxs: readonly (FxSettings | null)[], message: string, measured: readonly Track[] = this.project.tracks): void {
+  /** (`gains`: volumes that go with the effects — both go in, or, with the fader or one of those effects moved meanwhile, neither.) */
+  applyTrackFx(fxs: readonly (FxSettings | null)[], message: string, measured: readonly Track[] = this.project.tracks, gains: readonly (number | null)[] = []): void {
     measured.forEach((was, i) => {
       const fx = fxs[i];
       const t = this.project.tracks.find((x) => x.id === was.id);
       if (!fx || !t) return;
       const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
       const next = { ...t.fx } as Record<keyof FxSettings, unknown>;
-      for (const k of Object.keys(fx) as (keyof FxSettings)[]) if (!same(fx[k], was.fx[k]) && same(t.fx[k], was.fx[k])) next[k] = fx[k];
+      const changes = (Object.keys(fx) as (keyof FxSettings)[]).filter((k) => !same(fx[k], was.fx[k]));
+      const gain = gains[i] ?? null;
+      if (gain !== null && (t.gain !== was.gain || changes.some((k) => !same(t.fx[k], was.fx[k])))) return;
+      for (const k of changes) if (same(t.fx[k], was.fx[k])) next[k] = fx[k];
       t.fx = next as FxSettings;
+      if (gain !== null && gain !== t.gain) {
+        t.gain = gain;
+        this.syncMix(t);
+      }
       this.client.setTrackMix(t.id, this.mixOf(t));
     });
     this.renderTracks();
@@ -4415,8 +4425,12 @@ export class RollPanel {
     for (const k of ["eq", "duck", "reverb", "transient", "clip", "chorus", "delay"] as const) {
       const { auto: _was, ...before } = t.fx[k];
       const { auto: _now, ...after } = fx[k];
-      if (fx[k].auto && JSON.stringify(before) !== JSON.stringify(after)) delete fx[k].auto;
+      if (JSON.stringify(before) === JSON.stringify(after)) continue;
+      // (Said outright where an unmarked one may still be taken for an early automatic one: madeByAuto.)
+      if (k === "eq" || k === "duck" || k === "reverb") fx[k].auto = false;
+      else delete fx[k].auto;
     }
+    if (!fx.eq.auto) delete fx.eq.toneDb;
     t.fx = fx;
     this.client.setTrackMix(t.id, this.mixOf(t, fx));
     this.scheduleSave();

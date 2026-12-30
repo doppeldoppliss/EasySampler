@@ -17,7 +17,7 @@ type Job = { id: number; message: RenderJob; progress?: (share: number) => void;
  * not depend on each other — side by side they take a fraction of the time. (Half the cores, four at most: every
  * job carries its own copy of the materials.)
  */
-const POOL = Math.max(1, Math.min(4, Math.floor((typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 2 : 2) / 2)));
+export const POOL = Math.max(1, Math.min(4, Math.floor((typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 2 : 2) / 2)));
 type Slot = { worker: Worker; job: Job | null };
 let slots: Slot[] | null | undefined;
 let nextId = 1;
@@ -73,7 +73,9 @@ export function renderOff(input: SongRenderInput, want: "song", progress?: (shar
 export function renderOff(input: SongRenderInput, want: "measure", progress?: (share: number) => void, ask?: MeasureAsk): Promise<RenderMeasure>;
 export async function renderOff(input: SongRenderInput, want: "song" | "measure", progress?: (share: number) => void, ask?: MeasureAsk): Promise<RenderedSong | RenderMeasure> {
   if (!pool()) {
-    const song = await renderSong(input, async (share) => {
+    // (A worker is sent a copy of the mix it writes over; here it is the page's own.)
+    const own = input.mixed ? { ...input, mixed: { ...input.mixed, channels: input.mixed.channels.map((c) => c.slice()) as [Float32Array, Float32Array] } } : input;
+    const song = await renderSong(own, async (share) => {
       progress?.(share);
       await new Promise((resolve) => setTimeout(resolve, 0));
     });

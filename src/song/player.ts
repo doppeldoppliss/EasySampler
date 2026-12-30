@@ -123,6 +123,8 @@ class Lane {
   /** Frames of the current block already rendered into the scratch buffers. */
   done = 0;
   idleFrames = 0;
+  /** One of its notes began or ended in this block. */
+  fired = false;
   /** The left / right gains at the end of the last block (the next block ramps from them); NaN before the first. */
   gl = NaN;
   gr = NaN;
@@ -448,12 +450,12 @@ export class SongPlayer {
     if (outR !== outL) outR.fill(0, 0, frames);
     for (const lane of this.lanes) {
       lane.done = 0;
+      lane.fired = false;
       if (lane.l.length < frames) {
         lane.l = new Float32Array(frames);
         lane.r = new Float32Array(frames);
       }
     }
-    let fired = false;
     if (this.startFrame !== null) {
       const songAt = (contextFrame: number) => this.fromFrame + (contextFrame - this.startFrame!);
       if (!this.positioned && blockFrame + frames > this.startFrame) {
@@ -485,7 +487,7 @@ export class SongPlayer {
               else if (e.on) lane.sound.noteOn(e.note, e.velocity, e.drum, e.lengthSec, e.expr);
               else lane.sound.noteOff(e.note, e.drum);
               lane.cursor++;
-              fired = true;
+              lane.fired = true;
             }
           }
           if (!loop || reach > frames) break;
@@ -539,7 +541,9 @@ export class SongPlayer {
       lane.gl = gl1;
       lane.gr = gr1;
       const quiet = lane.sound.idle();
-      lane.idleFrames = quiet && !fired ? lane.idleFrames + frames : 0;
+      // (By its own notes alone: another track's kept its effects running through a rest, so a chorus swayed otherwise in
+      // the song than in the track's own stem, and the stems did not add up to the mix.)
+      lane.idleFrames = quiet && !lane.fired ? lane.idleFrames + frames : 0;
       // Silent, its effects died away (a delay or a reverb may ring on longer): nothing to do.
       if (lane.tail.bpm !== this.bpm) lane.tail = { bpm: this.bpm, sec: FxChain.tailSec(lane.fxOn ? lane.chainFx : null, this.bpm) };
       const idleLimit = Math.max(IDLE_SKIP_SEC, lane.tail.sec + 0.5) * this.sampleRate;

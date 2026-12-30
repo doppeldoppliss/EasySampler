@@ -93,6 +93,17 @@ try {
         master: { eq: `cut ${p.masterFx.eq.lowCutHz}/${p.masterFx.eq.lowDb}@${p.masterFx.eq.lowHz}/${p.masterFx.eq.midDb}@${Math.round(p.masterFx.eq.midHz)}/${p.masterFx.eq.highDb}`, width: p.masterFx.width.on ? p.masterFx.width.side : 1, clip: p.masterFx.clip.on ? p.masterFx.clip.thresholdDb : null, finish: ["transient", "compressor", "saturation", "limiter"].map((g) => { const { on, auto, ...v } = p.masterFx[g]; return on ? `${g}${auto ? " auto" : ""} ${Object.values(v).join("/")}` : `${g} off`; }).join(", "), air: p.masterFx.air.on ? `${p.masterFx.air.amount}${p.masterFx.air.auto ? " auto" : ""}` : "off", line: `${p.masterAutoScenes ? "auto " : ""}${JSON.stringify(p.masterAuto)}` },
       };
     });
+  // A solo left on: it says so and changes nothing.
+  const soloed = await page.evaluate(async () => {
+    const { rollPanel: r } = (window as unknown as { __easysampler: { rollPanel: any } }).__easysampler;
+    const before = JSON.stringify(r.snapshot());
+    r.project.tracks[1].solo = true;
+    r.onAutoMixAll();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    r.project.tracks[1].solo = false;
+    return { said: r.info.textContent as string, same: JSON.stringify(r.snapshot()) === before };
+  });
+  if (!/^ソロ/.test(soloed.said) || !/ベース/.test(soloed.said) || !soloed.same) fail(`with a solo on: "${soloed.said.slice(0, 200)}", unchanged: ${soloed.same}`);
   const once = await run();
   if (!/^まとめて自動ミックスをしました/.test(once.said)) fail(`the automatic mixing did not finish: "${once.said.slice(0, 200)}"`);
   console.log(`✓ まとめて自動ミックス ran (${once.seconds.toFixed(0)} s)`);
@@ -189,6 +200,65 @@ try {
   if (Math.abs((once.master.clip ?? 0) - (twice.master.clip ?? 0)) > 0.25 || (once.master.clip === null) !== (twice.master.clip === null)) moved.push(`rounding ${once.master.clip} → ${twice.master.clip} dBFS`);
   if (moved.length) fail(`a second run changed what the first set:\n  ${moved.join("\n  ")}`);
   console.log("✓ a second run leaves it as it was");
+
+  // 音色を整える (design.md 122), pressed by itself: the bell it puts on a track goes with a volume that makes up for it;
+  // a second press changes nothing; the clean-up EQ takes both out; one turned by hand stays as the user has it.
+  const tone = await page.evaluate(async () => {
+    const { rollPanel: r } = (window as unknown as { __easysampler: { rollPanel: any } }).__easysampler;
+    const now = () => r.project.tracks.map((t: any) => ({ name: t.name, eq: structuredClone(t.fx.eq), db: 20 * Math.log10(t.gain) }));
+    const press = async (go: () => void) => {
+      r.info.textContent = "";
+      go();
+      const t0 = performance.now();
+      while ((!r.info.textContent || /ています…/.test(r.info.textContent)) && performance.now() - t0 < 60_000) await new Promise((resolve) => setTimeout(resolve, 100));
+      return { said: r.info.textContent as string, tracks: now() };
+    };
+    const kept = r.project.tracks.map((t: any) => ({ fx: structuredClone(t.fx), gain: t.gain }));
+    // (The chords without their low cut and thinned under 400 Hz by a filter: a hole at the source.)
+    r.project.tracks[2].fx.filter = { ...r.project.tracks[2].fx.filter, on: true, type: "highpass", cutoffHz: 330, resonance: 0, lfoOctaves: 0 };
+    const bare = await press(() => r.onAutoEq());
+    const first = await press(() => r.onTone());
+    const again = await press(() => r.onTone());
+    // (One 元に戻す is the bell and its volume together; やり直す brings both back.)
+    const steps = r.undoStack.length;
+    const cleaned = await press(() => r.onAutoEq());
+    const stepsTaken = r.undoStack.length - steps;
+    r.undo();
+    const undone = now();
+    r.redo();
+    // A fader moved while it measures: neither the bell nor its volume goes on that track.
+    const at0 = first.tracks.findIndex((t: any) => t.eq.toneDb !== undefined);
+    const moved = r.project.tracks[at0].gain;
+    const measuring = press(() => r.onTone());
+    r.project.tracks[at0].gain = moved * 0.9;
+    const meanwhile = (await measuring).tracks[at0];
+    const left = { bell: meanwhile.eq.toneDb, off: meanwhile.db - 20 * Math.log10(moved * 0.9) };
+    r.project.tracks[at0].gain = moved;
+    const second = await press(() => r.onTone());
+    const at = second.tracks.findIndex((t: any) => t.eq.toneDb !== undefined);
+    r.selected = Math.max(0, at);
+    r.updateTrackFx((fx: any) => (fx.eq.mid2Db = 1.5));
+    const own = await press(() => r.onTone());
+    // (As it was, for what follows.)
+    r.project.tracks.forEach((t: any, i: number) => ((t.fx = kept[i].fx), (t.gain = kept[i].gain)));
+    r.selected = 0;
+    return { bare, first, again, cleaned, own, at, stepsTaken, undone, left };
+  });
+  const toned = tone.first.tracks.filter((t: any) => t.eq.toneDb !== undefined);
+  if (!toned.length || !/中域 2/.test(tone.first.said)) fail(`no bell was put on: "${tone.first.said}"`);
+  if (toned.some((t: any) => t.name === "ドラム" || !t.eq.auto || Math.abs(t.eq.mid2Db) < 1 || Math.abs(t.eq.mid2Db) > 4)) fail(`a bell is out of place: ${JSON.stringify(toned)}`);
+  tone.first.tracks.forEach((t: any, i: number) => {
+    if (Math.abs(t.db - tone.bare.tracks[i].db - (t.eq.toneDb ?? 0)) > 0.01) fail(`the volume did not go with the bell: ${JSON.stringify([tone.bare.tracks[i], t])}`);
+  });
+  const eqOf = (t: any) => JSON.stringify(Object.entries(t.eq).sort()).replace(/(\.\d{6})\d+/g, "$1");
+  const same = (a: any[], b: any[]) => a.every((t, i) => eqOf(t) === eqOf(b[i]) && Math.abs(t.db - b[i].db) < 0.01);
+  if (!same(tone.first.tracks, tone.again.tracks)) fail(`a second press moved the tone: ${JSON.stringify([tone.first.tracks, tone.again.tracks])}`);
+  if (!same(tone.bare.tracks, tone.cleaned.tracks)) fail(`トラックの EQ left a bell or its volume: ${JSON.stringify([tone.bare.tracks, tone.cleaned.tracks])}`);
+  if (tone.stepsTaken !== 1 || !same(tone.first.tracks, tone.undone)) fail(`taking the bell out is not one step to undo: ${tone.stepsTaken} ${JSON.stringify([tone.first.tracks, tone.undone])}`);
+  if (tone.left.bell !== undefined || Math.abs(tone.left.off) > 0.01) fail(`a fader moved meanwhile: ${JSON.stringify(tone.left)}`);
+  const mine = tone.own.tracks[tone.at];
+  if (mine.eq.auto || mine.eq.toneDb !== undefined || mine.eq.mid2Db !== 1.5) fail(`a bell turned by hand was not kept: ${JSON.stringify(mine)}`);
+  console.log(`✓ 音色を整える: ${toned.map((t: any) => `${t.name} ${t.eq.mid2Db} dB at ${t.eq.mid2Hz} Hz, volume ${t.eq.toneDb.toFixed(1)}`).join(", ")} / the same again / out with its volume / the user's own kept`);
 
   // 高音を足す on the same song with its top taken off every track: air goes on, a second press leaves it, the user's own
   // amount is kept, and with the top back the automatic one comes off. Then the scenes: half the song on two tracks.

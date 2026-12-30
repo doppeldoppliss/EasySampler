@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { widthFor } from "./autoMixRun";
-import { airFor, balanceGains, drumGains, EMPHASIS_DB, cleanEq, kickDuck, madeByAuto, together, lowCutFor, maskingDip, roomFor, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus, bareForEcho, ECHO, ECHO_REF_MIX, echoable, echoDelay, echoMixFor, withoutAutoDelay } from "./autoMix";
+import { airFor, balanceGains, drumGains, EMPHASIS_DB, cleanEq, kickDuck, madeByAuto, together, lowCutFor, maskingDip, roomFor, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus, bareForEcho, ECHO, ECHO_REF_MIX, echoable, echoDelay, echoMixFor, withoutAutoDelay, toneLimits, withoutTone } from "./autoMix";
 import { BAND_HZ } from "../fx/balance";
 import { DEFAULT_FX } from "../instrument/types";
 import type { Note } from "./model";
@@ -223,6 +223,14 @@ describe("自動ミックス", () => {
     expect(madeByAuto(fx, "eq", 150)).toBe(true);
     fx.eq = { ...DEFAULT_FX.eq, on: true, lowCutHz: 163, midHz: 1000, midDb: -3, midQ: 1.4, lowDb: 5.5 }; // an old clean-up EQ
     expect(madeByAuto(fx, "eq", 150)).toBe(true);
+    // Turned by hand since the automation put it in: said outright, though it still looks like one of its own.
+    fx.eq.auto = false;
+    expect(madeByAuto(fx, "eq", 150)).toBe(false);
+    fx.reverb = { ...roomFor("chords", 150, DEFAULT_FX.reverb, 1)!, auto: false };
+    expect(madeByAuto(fx, "reverb", 150)).toBe(false);
+    fx.duck = { ...kickDuck("bass", 150, DEFAULT_FX.duck, 0.25)!, depthDb: -6, auto: false };
+    expect(madeByAuto(fx, "duck", 150)).toBe(false);
+    delete fx.duck.auto;
     fx.duck = { ...fx.duck, on: true, source: "trackA" };
     expect(madeByAuto(fx, "duck", 150)).toBe(false);
     fx.duck.source = "kick";
@@ -467,5 +475,32 @@ describe("広がりを寄せる", () => {
     expect(widthFor(-11.7, -10)).toBe(1.2);
     expect(widthFor(-11.7, -8)).toBeNull();
     expect(widthFor(-Infinity)).toBe(0);
+  });
+});
+
+describe("音色を整える's bell on a track (design.md 122)", () => {
+  const bell = { mid2Hz: 220, mid2Db: 4, mid2Q: 0.9, toneDb: -2 };
+
+  it("comes out with the volume that went with it, the clean-up EQ left; on a bass the whole EQ goes", () => {
+    const clean = { ...cleanEq(160, { hz: 800, db: -3 }) };
+    const off = withoutTone({ ...structuredClone(DEFAULT_FX), eq: { ...clean, ...bell } }, 0.5)!;
+    expect(off.fx.eq).toMatchObject({ on: true, auto: true, lowCutHz: 160, midDb: -3, mid2Db: 0 });
+    expect("toneDb" in off.fx.eq).toBe(false);
+    expect(20 * Math.log10(off.gain / 0.5)).toBeCloseTo(2, 6);
+    expect(withoutTone({ ...structuredClone(DEFAULT_FX), eq: { ...DEFAULT_FX.eq, on: true, auto: true, ...bell } }, 1)!.fx.eq).toEqual(DEFAULT_FX.eq);
+    // (Its volume never over the fader's top.)
+    expect(withoutTone({ ...structuredClone(DEFAULT_FX), eq: { ...clean, ...bell } }, 1.9)!.gain).toBeLessThan(1.9953);
+    // One turned by hand since (no longer marked) is the user's.
+    expect(withoutTone({ ...structuredClone(DEFAULT_FX), eq: { ...clean, ...bell, auto: undefined } }, 1)).toBeNull();
+    expect(withoutTone(structuredClone(DEFAULT_FX), 1)).toBeNull();
+  });
+
+  it("goes on parts of notes whose EQ is not the user's: not the drums, not a long recording", () => {
+    const fx = structuredClone(DEFAULT_FX);
+    expect(toneLimits("lead", "melodic", fx, 120).cutDb).toBe(3);
+    expect(toneLimits("bass", "melodic", fx, 120).liftDb).toBe(4);
+    for (const [role, kind] of [["drum", "drum"], ["drum", "melodic"], ["audio", "audio"]] as const) expect(toneLimits(role, kind, fx, 120)).toEqual({ cutDb: 0, liftDb: 0 });
+    fx.eq = { ...fx.eq, on: true, highDb: 3 };
+    expect(toneLimits("lead", "melodic", fx, 120)).toEqual({ cutDb: 0, liftDb: 0 });
   });
 });

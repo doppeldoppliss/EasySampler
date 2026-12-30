@@ -5,7 +5,7 @@
 import { integratedLoudness, stereoImage, truePeak } from "../audio/loudness";
 import { earPattern, type EarPattern } from "../audio/ear";
 import { lowPunchDb } from "../audio/punch";
-import { bandSpectrum } from "../fx/balance";
+import { bandsOf } from "../fx/balance";
 import { roundingFor, type Rounding } from "../fx/clip";
 import { limiterFor, shapeFor, type FinishLevel, type LimitResult, type Shaper, type ShapeResult } from "../fx/finish";
 import type { FxSettings } from "../instrument/types";
@@ -19,6 +19,8 @@ export interface RenderMeasure {
   truePeakDb: number;
   /** Third-octave band levels (BAND_HZ), null when silent. */
   bands: number[] | null;
+  /** Over how many frames the bands are the mean (the silent ones left out). */
+  bandFrames: number;
   /** How wide it is (stereoImage). */
   correlation: number;
   sideDb: number;
@@ -63,11 +65,13 @@ export function measureSong(song: RenderedSong, ask: MeasureAsk = {}): RenderMea
   const [l, r] = song.channels;
   let peak = 0;
   for (const c of song.channels) for (let i = 0; i < c.length; i++) peak = Math.max(peak, Math.abs(c[i]));
+  const spectrum = bandsOf(song.channels, song.sampleRate);
   return {
     lufs: integratedLoudness(l, r, song.sampleRate),
     peakDb: dB(peak),
     truePeakDb: dB(truePeak(l, r)),
-    bands: bandSpectrum(song.channels, song.sampleRate),
+    bands: spectrum?.bands ?? null,
+    bandFrames: spectrum?.frames ?? 0,
     ...stereoImage(l, r, song.sampleRate),
     ...(ask.rounding ? { rounding: roundingFor(l, r, song.sampleRate, ask.rounding.targetPlr, ask.rounding.maxUnderPeakDb) } : {}),
     ...(ask.shape ? { shape: shapeFor([l, r], song.sampleRate, ask.shape.fx, ask.shape.level, ask.shape.set) } : {}),

@@ -8,7 +8,7 @@
 import { DEFAULT_FX, type FxSettings } from "../instrument/types";
 import { BAND_HZ } from "../fx/balance";
 import type { FinishLevel } from "../fx/finish";
-import type { Note } from "./model";
+import { MAX_TRACK_GAIN, type Note } from "./model";
 import type { Role } from "./roles";
 
 // ------------------------------------------------------------ volumes
@@ -114,18 +114,23 @@ export function together(tracks: readonly (readonly Note[])[]): number {
 /**
  * Whether a track's EQ / sidechain / reverb is the automatic mixing's (so it may replace or take it out) rather than
  * set by hand: marked so; or, made before the mark was kept, exactly what it makes (a sidechain to the kick; a room
- * by its formula; a clean-up EQ); an EQ switched on but doing nothing counts as unset.
+ * by its formula; a clean-up EQ); an EQ switched on but doing nothing counts as unset. One changed by hand since says
+ * so (`auto: false`): an automatic dip whose second bell the user had turned, or a sidechain to the kick whose depth
+ * they had set, still looked like an early automatic one and was set over by the next run.
  */
 export function madeByAuto(fx: FxSettings, kind: "eq" | "duck" | "reverb", bpm: number): boolean {
   if (!fx[kind].on || fx[kind].auto) return true;
+  const own = fx[kind].auto === false;
+  if (own && kind !== "eq") return false;
   if (kind === "duck") return fx.duck.source === "kick";
   if (kind === "reverb") {
     const r = fx.reverb;
     return (r.damping === 0.45 || r.damping === 0.6) && r.preDelayMs === preDelayFor(bpm) && r.size === roomSize(bpm);
   }
   const e = fx.eq;
-  const flat = e.lowDb === 0 && e.highDb === 0 && e.highCutHz >= 20000;
+  const flat = e.lowDb === 0 && e.highDb === 0 && e.highCutHz >= 20000 && !e.mid2Db;
   if (flat && e.lowCutHz === 0 && e.midDb === 0) return true;
+  if (own) return false;
   return e.midQ === 1.4 && (e.midDb === -2 || e.midDb === -3) ? true : flat && e.lowCutHz >= 40 && e.midDb === 0 && e.midHz === 1500 && e.midQ === 1;
 }
 
@@ -373,6 +378,32 @@ export function withoutAutoChorus(fx: FxSettings): FxSettings {
  */
 export function cleanEq(lowCutHz: number, dip: { hz: number; db: number } | null): FxSettings["eq"] {
   return { ...DEFAULT_FX.eq, on: true, auto: true, lowCutHz, ...(dip ? { midHz: dip.hz, midDb: dip.db, midQ: 1.4 } : {}) };
+}
+
+// ------------------------------------------------------------ 音色を整える (design.md 122)
+
+/** How far 音色を整える may move each part (dB): the melody the least — its sound is what the song is known by. */
+const TONE_LIMITS: Partial<Record<Role, { cutDb: number; liftDb: number }>> = {
+  lead: { cutDb: 3, liftDb: 2 },
+  bass: { cutDb: 4, liftDb: 4 },
+  chords: { cutDb: 4, liftDb: 3 },
+  backing: { cutDb: 4, liftDb: 3 },
+  harmony: { cutDb: 4, liftDb: 3 },
+};
+
+/** What may be done to this track's tone (0 / 0: listened to only — drums, long recordings, an EQ set by hand). */
+export function toneLimits(role: Role, kind: "melodic" | "drum" | "audio", fx: FxSettings, bpm: number): { cutDb: number; liftDb: number } {
+  return (kind === "melodic" && madeByAuto(fx, "eq", bpm) && TONE_LIMITS[role]) || { cutDb: 0, liftDb: 0 };
+}
+
+/** A track's effects without the bell 音色を整える put in, and the volume without what went with it (null: it has none). */
+export function withoutTone(fx: FxSettings, gain: number): { fx: FxSettings; gain: number } | null {
+  const { toneDb, ...eq } = fx.eq;
+  if (!eq.auto || toneDb === undefined) return null;
+  const rest = { ...eq, mid2Db: 0, mid2Hz: DEFAULT_FX.eq.mid2Hz, mid2Q: DEFAULT_FX.eq.mid2Q };
+  // (On a track the clean-up EQ leaves alone — a bass — the bell was all there was.)
+  const bare = rest.lowCutHz === 0 && rest.midDb === 0;
+  return { fx: { ...fx, eq: bare ? { ...DEFAULT_FX.eq } : rest }, gain: Math.min(MAX_TRACK_GAIN, gain / 10 ** (toneDb / 20)) };
 }
 
 // ------------------------------------------------------------ ducking to the kick

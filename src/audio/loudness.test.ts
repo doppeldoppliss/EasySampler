@@ -115,3 +115,32 @@ describe("loudness (BS.1770)", () => {
     expect(Math.abs(stereoImage(l, l, SR).balanceDb)).toBeLessThan(1e-6);
   });
 });
+
+it("the true peak is that of every point between the samples, though only the loud stretches are looked at", () => {
+  // (The same interpolation, everywhere.)
+  const brute = (x: Float32Array) => {
+    let peak = 0;
+    for (let i = 0; i < x.length; i++) {
+      peak = Math.max(peak, Math.abs(x[i]));
+      for (let p = 1; p < 4; p++) {
+        let v = 0;
+        for (let k = 0; k < 12; k++) {
+          const t = k - 5 - p / 4;
+          const j = i + k - 5;
+          if (j >= 0 && j < x.length) v += x[j] * Math.fround((Math.sin(Math.PI * t) / (Math.PI * t)) * (0.5 + 0.5 * Math.cos((Math.PI * t) / 6)));
+        }
+        peak = Math.max(peak, Math.abs(v));
+      }
+    }
+    return peak;
+  };
+  let seed = 5;
+  const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+  for (const [n, at] of [[4000, 1700], [4000, 0], [4001, 3998], [40, 3]]) {
+    const l = Float32Array.from({ length: n }, () => 0.3 * noise());
+    const r = Float32Array.from({ length: n }, (_, i) => 0.5 * Math.sin(Math.PI * (i / 2 + 0.25)));
+    for (let k = 0; k < 6 && at + k < n; k++) l[at + k] = 0.6 * (k % 4 < 2 ? 1 : -1);
+    expect(truePeak(l, r)).toBeCloseTo(Math.max(brute(l), brute(r)), 6);
+  }
+  expect(truePeak(new Float32Array(100), new Float32Array(100))).toBe(0);
+});

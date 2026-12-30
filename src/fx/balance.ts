@@ -100,6 +100,11 @@ const FFT_SIZE = 8192;
  * nothing sounds.
  */
 export function bandSpectrum(channels: readonly Float32Array[], sampleRate: number): number[] | null {
+  return bandsOf(channels, sampleRate)?.bands ?? null;
+}
+
+/** bandSpectrum, and over how many frames it is the mean: with them a part that plays now and then can be added to one that plays throughout. */
+export function bandsOf(channels: readonly Float32Array[], sampleRate: number): { bands: number[]; frames: number } | null {
   const length = channels[0]?.length ?? 0;
   const power = new Float64Array(FFT_SIZE / 2);
   const re = new Float64Array(FFT_SIZE);
@@ -124,13 +129,14 @@ export function bandSpectrum(channels: readonly Float32Array[], sampleRate: numb
   }
   if (!frames) return null;
   const binHz = sampleRate / FFT_SIZE;
-  return BAND_HZ.map((hz) => {
+  const bands = BAND_HZ.map((hz) => {
     const lo = Math.max(1, Math.round(hz / 2 ** (1 / 6) / binHz));
     const hi = Math.max(lo + 1, Math.round((hz * 2 ** (1 / 6)) / binHz));
     let p = 0;
     for (let b = lo; b < hi && b < power.length; b++) p += power[b];
     return 10 * Math.log10(p / frames + 1e-20);
   });
+  return { bands, frames };
 }
 
 /**
@@ -155,7 +161,7 @@ export function smoothBands(db: readonly number[]): number[] {
 const weightOf = (hz: number) => (hz < 30 ? 0 : hz < 50 || hz > 12000 ? 0.5 : 1);
 
 /** Each band's distance from the target (dB), the overall level taken out (the mean over 100 Hz – 8 kHz). */
-function deviation(measured: readonly number[], target: readonly number[]): number[] {
+function deviationFrom(measured: readonly number[], target: readonly number[]): number[] {
   const d = measured.map((m, j) => m - target[j]);
   let sum = 0;
   let n = 0;
@@ -168,6 +174,9 @@ function deviation(measured: readonly number[], target: readonly number[]): numb
   const mean = sum / n;
   return d.map((x) => x - mean);
 }
+
+/** The same against a style, or a reference song's own bands (read an octave at a time, as the fit reads them). */
+export const bandDeviation = (measured: readonly number[], style: BalanceStyle | readonly number[]): number[] => deviationFrom(measured, typeof style === "string" ? targetDb(style) : smoothBands(style));
 
 export interface BalanceResult {
   eq: FxSettings["eq"];
@@ -210,7 +219,7 @@ export function fitBalance(bands: readonly number[], style: BalanceStyle | reado
   // is but for its own notes' gaps; only the shape counts.)
   const measured = smoothBands(bands);
   const target = typeof style === "string" ? targetDb(style) : smoothBands(style);
-  const before = deviation(measured, target);
+  const before = deviationFrom(measured, target);
   const want = before.map((d) => -STRENGTH * d);
   const weights = BAND_HZ.map(weightOf);
   // (A cut over the fit's own steps is the user's: nothing under it is tried.)
@@ -266,7 +275,7 @@ export function fitBalance(bands: readonly number[], style: BalanceStyle | reado
   }
   const eq: FxSettings["eq"] = { ...plain, lowCutHz, highCutHz, ...pick.low.set, ...pick.mid.set, ...pick.mid2.set, ...pick.high.set };
   const applied = BAND_HZ.map((hz) => eqResponseDb(eq, sampleRate, hz));
-  const after = deviation(
+  const after = deviationFrom(
     measured.map((m, j) => m + applied[j]),
     target,
   );
@@ -278,7 +287,7 @@ export function fitBalance(bands: readonly number[], style: BalanceStyle | reado
  * from 8 kHz up (the last bands counted half, as the fit counts them), `edgeDb` 5–8 kHz, where a voice's "s" bites.
  */
 export function topOf(bands: readonly number[], style: BalanceStyle | readonly number[]): { highsDb: number; edgeDb: number } {
-  const d = deviation(smoothBands(bands), typeof style === "string" ? targetDb(style) : smoothBands(style));
+  const d = deviationFrom(smoothBands(bands), typeof style === "string" ? targetDb(style) : smoothBands(style));
   const mean = (from: number, to: number) => {
     let sum = 0;
     let n = 0;
@@ -302,7 +311,7 @@ export function nearestStyle(bands: readonly number[]): BalanceStyle {
   let best: BalanceStyle = "standard";
   let least = Infinity;
   for (const style of Object.keys(TARGET_POINTS) as BalanceStyle[]) {
-    const d = deviation(measured, targetDb(style));
+    const d = deviationFrom(measured, targetDb(style));
     let sum = 0;
     let n = 0;
     d.forEach((x, j) => {

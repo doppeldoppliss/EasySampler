@@ -70,7 +70,7 @@ import { cutLabels, materialLabel } from "./instrument/cutName";
 import { playOf, soloOf } from "./daw/model";
 import { RollPanel, type ChopCandidate, type ClipPlace, type InstrumentOption } from "./ui/rollPanel";
 import { steadyScore, steadyStretches, type SteadyStretch } from "./analysis/steady";
-import { evenStems, type RenderTrack } from "./daw/songRender";
+import { evenStems, songEnd, type RenderTrack } from "./daw/songRender";
 import { renderOff } from "./daw/renderClient";
 import { installAutoMix } from "./daw/autoMixRun";
 import { writeMidi } from "./daw/midiWrite";
@@ -4862,8 +4862,9 @@ async function exportSong(kind: "wav" | "stems" | "mid"): Promise<void> {
           const t = withNotes[i];
           const tracks = songTracks(project, t.id, range);
           if (!tracks.length) continue;
+          const until = window ? undefined : songEnd({ sampleRate: rate, bpm: project.bpm, tracks: songTracks(project, null, range), room: roomOf(project) });
           say(`作成中… ${i + 1} / ${withNotes.length}(${t.name})`);
-          const song = await renderOff({ sampleRate: rate, bpm: project.bpm, tracks, masterFx: null, room: roomOf(project), tempoMap, window, beatOffset, raw: true }, "song", (share) =>
+          const song = await renderOff({ sampleRate: rate, bpm: project.bpm, tracks, masterFx: null, room: roomOf(project), tempoMap, window, beatOffset, until, raw: true }, "song", (share) =>
             say(`作成中… ${i + 1} / ${withNotes.length}(${t.name})${Math.round(share * 100)}%`),
           );
           let name = `${String(i + 1).padStart(2, "0")}_${safeBaseName(t.name)}.wav`;

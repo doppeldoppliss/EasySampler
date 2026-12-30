@@ -254,7 +254,8 @@ export interface FxSettings {
   /** EQ: low cut, low shelf, one bell, high shelf, high cut (a cut at 0 / ≥ 20 kHz is off). */
   /** (`auto` on the EQ, the reverb and the sidechain: put in by the automatic mixing, to be replaced or taken out by it; editing it by hand clears it.) */
   /** (`mid2…`: a second bell — the master EQ's fit uses both; absent in what was kept before it = flat.) */
-  eq: { on: boolean; auto?: boolean; lowCutHz: number; lowDb: number; lowHz: number; midDb: number; midHz: number; midQ: number; mid2Db?: number; mid2Hz?: number; mid2Q?: number; highDb: number; highHz: number; highCutHz: number };
+  /** (`toneDb`: the second bell is 音色を整える's (design.md 122), and this much (dB) was put on the track's volume for it.) */
+  eq: { on: boolean; auto?: boolean; toneDb?: number; lowCutHz: number; lowDb: number; lowHz: number; midDb: number; midHz: number; midQ: number; mid2Db?: number; mid2Hz?: number; mid2Q?: number; highDb: number; highHz: number; highCutHz: number };
   /** Saturation (tube-like, asymmetric): drive 0–1, dry/wet. */
   saturation: { on: boolean; auto?: boolean; drive: number; mix: number };
   /** Air: high-shelf lift plus a little generated top end, 0–1. */

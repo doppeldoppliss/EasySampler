@@ -4,14 +4,17 @@
 // gathers the measurements (off the page, side by side) and applies the results through the panel.
 
 import { DEFAULT_FX, type FxSettings } from "../instrument/types";
-import { fitBalance, nearestStyle, topOf, type BalanceChoice, type BalanceStyle } from "../fx/balance";
+import { BAND_HZ, fitBalance, nearestStyle, topOf, type BalanceChoice, type BalanceStyle } from "../fx/balance";
 import { SHAPERS } from "../fx/finish";
+import { sourceTone, toneEq, TONE_NEAR_DB } from "../fx/tone";
 import type { AutoPoint } from "../song/player";
 import type { RollPanel } from "../ui/rollPanel";
-import { AIR_FROM_DB, AIR_STEPS, airFor, balanceGains, drumGains, EMPHASIS_DB, cleanEq, lowCutFor, madeByAuto, maskingDip, PUNCH_DB, PUNCH_STEPS, punchAttack, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_NEAR_DB, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus, bareForEcho, ECHO, echoable, echoDelay, echoMixFor, medianLength, withoutAutoDelay } from "./autoMix";
+import { AIR_FROM_DB, AIR_STEPS, airFor, balanceGains, drumGains, EMPHASIS_DB, cleanEq, lowCutFor, madeByAuto, maskingDip, PUNCH_DB, PUNCH_STEPS, punchAttack, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_NEAR_DB, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus, bareForEcho, ECHO, echoable, echoDelay, echoMixFor, medianLength, withoutAutoDelay, toneLimits, withoutTone } from "./autoMix";
 import { KICK_KEYS } from "../song/player";
+import { songEnd, type RenderedSong, type RenderTrack } from "./songRender";
 import { BACKING, beatsToSec, MAX_TRACK_GAIN, roomOf, soloOf, tempoMapSec, withHarmony, type Tempo } from "./model";
-import { renderOff, type RenderMeasure } from "./renderClient";
+import { exchanged, MixKeeper, type MixInput } from "./mixKeep";
+import { POOL, renderOff, type RenderMeasure } from "./renderClient";
 import type { MeasureAsk } from "./measureSong";
 import { audibility } from "../audio/ear";
 import { buriedPoints, heardCell } from "./buried";
@@ -20,7 +23,6 @@ import { baseFor, ensureSlot, shapingKey, slotFor, type Kit } from "./kit";
 import { hitLevelDb, kitBalance, kitTargetDb, type BalanceItem } from "./kitBalance";
 import { drumName } from "../song/parts";
 import { ROLE_NAMES } from "./roles";
-import type { RenderTrack } from "./songRender";
 
 type Snapshot = ReturnType<RollPanel["snapshot"]>;
 
@@ -84,10 +86,20 @@ export function installAutoMix(deps: AutoMixDeps): void {
 
   const BUSY = "ほかの書き出しや計測の途中です。終わってからもう一度押してください。";
   /** A step by its own button: said when it has to wait, and when it stops half-way (the browser out of memory, say). */
+  /**
+   * The tracks as 音量を合わせる measured them in this run, for 音色を整える after it: what they were (but their volume),
+   * and their bands. (Not past the run: a cut's own settings may be changed after it, and do not show in the track.)
+   */
+  let levelled: { of: string; gain: number; bands: number[]; frames: number }[] = [];
   const start = (step: () => Promise<void>, say: (text: string) => void = (text) => (rollPanel.info.textContent = text)): void => {
     if (lock.busy) return say(BUSY);
-    step().catch((error: unknown) => say(`途中で止まりました: ${error instanceof Error ? error.message : error}。もう一度押してみてください。`));
+    levelled = [];
+    mixes.during(step).finally(() => (levelled = [])).catch((error: unknown) => say(`途中で止まりました: ${error instanceof Error ? error.message : error}。もう一度押してみてください。`));
   };
+
+  /** The song's own mix, kept while a run lasts: the steps that only try masters do not play the tracks again. */
+  const mixes = new MixKeeper(renderOff, POOL);
+  const mixInput = (project: Snapshot): MixInput => ({ sampleRate: deps.sampleRate(), bpm: project.bpm, tracks: songTracks(project, null, null), room: roomOf(project), tempoMap: tempoMapSec(project) });
 
   /** What the master is brought toward (参照曲: its own bands; without one loaded, the standard style). */
   const targetOf = (style: BalanceChoice): BalanceStyle | readonly number[] => (style === "reference" ? (rollPanel.reference?.bands ?? "standard") : style);
@@ -106,7 +118,7 @@ export function installAutoMix(deps: AutoMixDeps): void {
     lock.busy = true;
     try {
       const rate = deps.sampleRate();
-      const song = await renderOff({ sampleRate: rate, bpm: project.bpm, tracks: songTracks(project, null, null), masterFx: null, room: roomOf(project), tempoMap: tempoMapSec(project), raw: true }, "measure", (share) =>
+      const song = await mixes.measure({ ...mixInput(project), sampleRate: rate }, { masterFx: null }, (share) =>
         rollPanel.balanceSays(share >= 1 ? "周波数の分布を調べています…" : `曲を測っています… ${Math.round(share * 100)}%`),
       );
       const measured = song.bands;
@@ -124,11 +136,11 @@ export function installAutoMix(deps: AutoMixDeps): void {
   rollPanel.onBalance = (style) => start(() => balanceMaster(style), (text) => rollPanel.balanceSays(text));
   // The lows-short notice's refit: the volumes, then the master EQ, then what came of it under the notice.
   rollPanel.onRefitLows = () =>
-    void (async () => {
+    void mixes.during(async () => {
       await autoLevels();
       await balanceMaster(rollPanel.balanceStyle());
       rollPanel.refitDone();
-    })();
+    });
 
   /**
    * 高音を足す (design.md 117): the song through the master as it is but for the エア itself, the width and what holds
@@ -153,7 +165,7 @@ export function installAutoMix(deps: AutoMixDeps): void {
       for (const k of ["width", "clip", "limiter"] as const) base[k].on = false;
       const top = async (amount: number) => {
         const masterFx = { ...base, air: { on: amount > 0, amount } };
-        const m = await renderOff({ sampleRate: deps.sampleRate(), bpm: project.bpm, tracks: songTracks(project, null, null), masterFx, room: roomOf(project), tempoMap: tempoMapSec(project), raw: true }, "measure");
+        const m = await mixes.measure(mixInput(project), { masterFx });
         return m.bands ? { amount, ...topOf(m.bands, toward) } : null;
       };
       rollPanel.info.textContent = "高い音の量を測っています…";
@@ -193,9 +205,9 @@ export function installAutoMix(deps: AutoMixDeps): void {
     const set = SHAPERS.filter((g) => tidy || !fx[g].on || fx[g].auto);
     lock.busy = true;
     try {
-      const m = await renderOff(
-        { sampleRate: deps.sampleRate(), bpm: project.bpm, tracks: songTracks(project, null, null), masterFx: null, room: roomOf(project), tempoMap: tempoMapSec(project), raw: true },
-        "measure",
+      const m = await mixes.measure(
+        mixInput(project),
+        { masterFx: null },
         (share) => (rollPanel.info.textContent = share >= 1 ? "マスターの効き方を調べています…" : `曲を測っています… ${Math.round(share * 100)}%`),
         { shape: { fx, level, set } },
       );
@@ -220,9 +232,9 @@ export function installAutoMix(deps: AutoMixDeps): void {
     try {
       const masterFx = structuredClone(project.masterFx);
       masterFx.limiter.on = false;
-      const m = await renderOff(
-        { sampleRate: deps.sampleRate(), bpm: project.bpm, tracks: songTracks(project, null, null), masterFx, room: roomOf(project), tempoMap: tempoMapSec(project), raw: true },
-        "measure",
+      const m = await mixes.measure(
+        mixInput(project),
+        { masterFx },
         (share) => (rollPanel.info.textContent = share >= 1 ? "リミッターの効き方を調べています…" : `曲を測っています… ${Math.round(share * 100)}%`),
         { limit: level },
       );
@@ -258,9 +270,9 @@ export function installAutoMix(deps: AutoMixDeps): void {
     lock.busy = true;
     try {
       const sec = (bar: number) => beatsToSec(bar * project.beatsPerBar, project);
-      const m = await renderOff(
-        { sampleRate: deps.sampleRate(), bpm: project.bpm, tracks: songTracks(project, null, null), masterFx: project.masterFx, room: roomOf(project), tempoMap: tempoMapSec(project), raw: true },
-        "measure",
+      const m = await mixes.measure(
+        mixInput(project),
+        { masterFx: project.masterFx },
         (share) => (rollPanel.info.textContent = `場面ごとの大きさを測っています… ${Math.round(share * 100)}%`),
         { spans: list.map((s) => [sec(s.from), sec(s.to)] as const) },
       );
@@ -291,7 +303,7 @@ export function installAutoMix(deps: AutoMixDeps): void {
     try {
       const masterFx = structuredClone(project.masterFx);
       masterFx.width = { ...masterFx.width, on: false };
-      const song = await renderOff({ sampleRate: deps.sampleRate(), bpm: project.bpm, tracks: songTracks(project, null, null), masterFx, room: roomOf(project), tempoMap: tempoMapSec(project), raw: true }, "measure", (share) => (rollPanel.info.textContent = `広がりを測っています… ${Math.round(share * 100)}%`));
+      const song = await mixes.measure(mixInput(project), { masterFx }, (share) => (rollPanel.info.textContent = `広がりを測っています… ${Math.round(share * 100)}%`));
       rollPanel.applyWidth(widthFor(song.sideUpDb, song.sideDb), song.sideUpDb, WIDTH_SIDE_DB, WIDTH_FROM_HZ);
     } finally {
       lock.busy = false;
@@ -315,9 +327,9 @@ export function installAutoMix(deps: AutoMixDeps): void {
       const masterFx = structuredClone(project.masterFx);
       masterFx.clip = { ...masterFx.clip, on: false };
       masterFx.limiter = { ...masterFx.limiter, on: false };
-      const song = await renderOff(
-        { sampleRate: deps.sampleRate(), bpm: project.bpm, tracks: songTracks(project, null, null), masterFx, room: roomOf(project), tempoMap: tempoMapSec(project), raw: true },
-        "measure",
+      const song = await mixes.measure(
+        mixInput(project),
+        { masterFx },
         (share) => (rollPanel.info.textContent = share >= 1 ? "ピークの出方を調べています…" : `曲を測っています… ${Math.round(share * 100)}%`),
         { rounding: { targetPlr: DENSITY_PLR, maxUnderPeakDb: DENSITY_MAX_DB } },
       );
@@ -370,21 +382,46 @@ export function installAutoMix(deps: AutoMixDeps): void {
           slot.fx = { ...structuredClone(slot.fx ?? DEFAULT_FX), transient: transient(attackDb) };
         }
       };
-      let done = 0;
+      const withAttack = (attackDb: number): Snapshot => {
+        const p = structuredClone(project);
+        // (The attack this step once put on the whole drum track: measured without it, and taken off below.)
+        for (const i of drums) if (p.tracks[i].fx.transient.auto) p.tracks[i].fx.transient = transient(0);
+        setAttack(p.kit, attackDb);
+        return p;
+      };
+      // Only the drums change from one attack to the next: they are played alone and exchanged in the mix — but where
+      // something listens to them, or they to something (a ducking by sound), the whole song is played again.
+      const ids = new Set(drums.map((i) => project.tracks[i].id));
+      const apart = project.tracks.every((t) => !t.fx.duck.on || t.fx.duck.source === "beat" || (!ids.has(t.id) && !ids.has(t.fx.duck.source)));
+      const drumsAlone = (input: MixInput) => renderOff({ ...input, tracks: input.tracks.filter((t) => ids.has(t.id)), until: songEnd(input), masterFx: null, raw: true }, "song");
       const steps = [0, ...PUNCH_STEPS];
-      rollPanel.info.textContent = `キックの立ち上がりを測っています… 0 / ${steps.length}`;
-      const tried = await Promise.all(
-        steps.map(async (attackDb) => {
-          const p = structuredClone(project);
-          // (The attack this step once put on the whole drum track: measured without it, and taken off below.)
-          for (const i of drums) if (p.tracks[i].fx.transient.auto) p.tracks[i].fx.transient = transient(0);
-          setAttack(p.kit, attackDb);
-          const m = await renderOff({ sampleRate: deps.sampleRate(), bpm: p.bpm, tracks: songTracks(p, null, null), masterFx, room: roomOf(p), tempoMap: tempoMapSec(p), raw: true }, "measure", undefined, { punch: true });
-          rollPanel.info.textContent = `キックの立ち上がりを測っています… ${++done} / ${steps.length}`;
-          return { attackDb, punchDb: m.punchDb ?? NaN };
-        }),
-      );
+      const says = (done: number) => (rollPanel.info.textContent = `キックの立ち上がりを測っています… ${done} / ${steps.length}`);
+      says(0);
+      const plain = mixInput(withAttack(0));
+      const mix = await mixes.mix(plain);
+      // (The drums as the kept mix has them now: exchanged where it lies, there is one mix and two of the drums at most.)
+      let inMix: RenderedSong | null = apart ? await drumsAlone(plain) : null;
+      const exchange = async (input: MixInput) => {
+        const next = await drumsAlone(input);
+        mixes.put(input, exchanged(mix, inMix!, next));
+        inMix = next;
+      };
+      // One after the other, the least first: the first that is enough ends it (most songs need none, or 2 dB).
+      const tried: { attackDb: number; punchDb: number }[] = [];
+      for (const attackDb of steps) {
+        const input = attackDb ? mixInput(withAttack(attackDb)) : plain;
+        if (attackDb && inMix) await exchange(input);
+        const punchDb = (await mixes.measure(input, { masterFx }, undefined, { punch: true })).punchDb ?? NaN;
+        tried.push({ attackDb, punchDb });
+        says(tried.length);
+        if (!(punchDb < PUNCH_DB)) break;
+      }
       const attack = punchAttack(tried);
+      // (Tried in vain: the steps after this one want the mix as it was.)
+      if (!attack && tried.length > 1) {
+        if (inMix) await exchange(plain);
+        else mixes.put(plain, mix);
+      }
       const at = (a: number) => tried.find((t) => t.attackDb === a)!.punchDb.toFixed(1);
       const names = kickKeys(project.kit).map((k) => `「${drumName(k)}」`).join("・");
       const said = attack
@@ -676,6 +713,8 @@ export function installAutoMix(deps: AutoMixDeps): void {
    * 音量を合わせる (design.md 36): each heard track measured alone (LUFS), then brought to its part's level.
    * `drumsOnly`: ドラムを整える — the drums alone are moved (and only what they are set against is measured with them).
    */
+  const asMeasured = (project: Snapshot, i: number) => JSON.stringify([{ ...project.tracks[i], gain: 0 }, project.bpm, project.tempos, project.tracks[i].kind === "drum" ? project.kit : null, roomOf(project)]);
+
   async function autoLevels(drumsOnly = false): Promise<void> {
     if (lock.busy) return;
     const project = rollPanel.snapshot();
@@ -696,6 +735,10 @@ export function installAutoMix(deps: AutoMixDeps): void {
       for (const t of plain.tracks) if (t.fx.transient.auto) t.fx.transient = { ...DEFAULT_FX.transient };
       withoutAutoAttack(plain.kit);
       const measured = await measureTracks(plain, heard, "音量を測っています");
+      levelled = heard.flatMap((i) => {
+        const { bands, bandFrames: frames } = measured.get(i)!;
+        return bands ? [{ of: asMeasured(plain, i), gain: plain.tracks[i].gain, bands, frames }] : [];
+      });
       for (const i of heard) {
         const l = measured.get(i)!.lufs;
         lufs[i] = Number.isFinite(l) && l > -70 ? l : null;
@@ -727,6 +770,80 @@ export function installAutoMix(deps: AutoMixDeps): void {
   rollPanel.onAutoLevels = () => start(autoLevels);
 
   /**
+   * The song without the bells 音色を整える put in and the volume that went with them: what it, and the clean-up EQ,
+   * start from. Nothing is changed yet — each sets them with its own result, as one step to undo.
+   */
+  function withoutTones(was: Snapshot): { project: Snapshot; belled: number[] } {
+    const project = structuredClone(was);
+    const belled = project.tracks.flatMap((t, i) => {
+      const bare = withoutTone(t.fx, t.gain);
+      return bare ? [Object.assign(t, bare) && i] : [];
+    });
+    return { project, belled };
+  }
+
+  /**
+   * 音色を整える (design.md 122): where the song would still stand off the target with the master EQ on, the track
+   * most of that range comes from gets a wide bell there, its loudness kept (fx/tone.ts). One step to undo.
+   */
+  async function autoTone(): Promise<void> {
+    if (lock.busy) return;
+    const was = rollPanel.snapshot();
+    const { project, belled } = withoutTones(was);
+    const roles = rollPanel.roles();
+    const heard = heardTracks(project);
+    if (!heard.length) {
+      rollPanel.info.textContent = "測れるトラック(音符があり、ミュートしていないもの)がありません。";
+      return;
+    }
+    lock.busy = true;
+    try {
+      // (Right after the volumes were set, the tracks are as they were measured then, but for those volumes.)
+      const known = new Map(levelled.map((l) => [l.of, l]));
+      const plain = structuredClone(project);
+      for (const t of plain.tracks) if (t.fx.transient.auto) t.fx.transient = { ...DEFAULT_FX.transient };
+      withoutAutoAttack(plain.kit);
+      const kept = new Map(heard.map((i) => [i, known.get(asMeasured(plain, i))]));
+      const missing = heard.filter((i) => !kept.get(i));
+      const fresh = missing.length ? await measureTracks(plain, missing, "音色を測っています") : new Map<number, RenderMeasure>();
+      const parts = heard.flatMap((i) => {
+        const k = kept.get(i);
+        const m = fresh.get(i);
+        const bands = k ? k.bands.map((b) => b + 20 * Math.log10(Math.max(1e-6, project.tracks[i].gain) / Math.max(1e-6, k.gain))) : m?.bands;
+        const t = project.tracks[i];
+        return bands ? [{ i, bands, frames: k?.frames ?? m!.bandFrames, ...toneLimits(roles[i], t.kind, t.fx, project.bpm) }] : [];
+      });
+      const { moves, before, after } = sourceTone(parts, targetOf(rollPanel.balanceStyle()), deps.sampleRate(), project.masterFx.eq);
+      const fxs: (FxSettings | null)[] = project.tracks.map(() => null);
+      const gains: (number | null)[] = project.tracks.map(() => null);
+      for (const i of belled) [fxs[i], gains[i]] = [project.tracks[i].fx, project.tracks[i].gain];
+      const signed = (x: number, digits = 1) => `${x < 0 ? "−" : "+"}${Math.abs(x).toFixed(digits)}`;
+      const said = moves.map((m) => {
+        const { i } = parts[m.track];
+        const t = project.tracks[i];
+        const gain = Math.min(MAX_TRACK_GAIN, t.gain * 10 ** (m.gainDb / 20));
+        const eq = toneEq(t.fx.eq.on ? t.fx.eq : DEFAULT_FX.eq, m);
+        fxs[i] = { ...structuredClone(t.fx), eq: { ...eq, toneDb: 20 * Math.log10(gain / t.gain) } };
+        gains[i] = gain;
+        const j = BAND_HZ.indexOf(m.hz);
+        const hz = m.hz >= 1000 ? `${(m.hz / 1000).toFixed(1)} kHz` : `${Math.round(m.hz / 10) * 10} Hz`;
+        return `「${t.name}」を ${hz} あたりで ${signed(m.db)} dB(曲のその高さは目安から ${signed(before[j])} → ${signed(after[j])} dB)`;
+      });
+      rollPanel.applyTrackFx(
+        fxs,
+        said.length
+          ? `マスターの EQ だけでは目安に届かない高さを、もとのトラックの EQ(中域 2)で整えました: ${said.join("、")}。トラックの聞こえの大きさは変えていません。「元に戻す」で戻せます。`
+          : `目安から ${TONE_NEAR_DB} dB より外れていて、1 本のトラックで直せる高さはなかったので、${belled.length ? "前に自動で入れた調整を外しました" : "トラックの音色は変えていません"}。`,
+        was.tracks,
+        gains,
+      );
+    } finally {
+      lock.busy = false;
+    }
+  }
+  rollPanel.onTone = () => start(autoTone);
+
+  /**
    * トラックの EQ (design.md 36): on the leads, the chords, the accompaniment and the harmonies, a low cut a little
    * under their notes; on all but the leads, a dip where the leads (measured together: a melody passed between tracks
    * by section) are strong and so are they. An EQ set by hand is kept; one the automatic mixing put in before is
@@ -734,7 +851,8 @@ export function installAutoMix(deps: AutoMixDeps): void {
    */
   async function autoEq(tidy = false): Promise<void> {
     if (lock.busy) return;
-    const project = rollPanel.snapshot();
+    const was = rollPanel.snapshot();
+    const { project, belled } = withoutTones(was);
     const roles = rollPanel.roles();
     const heard = new Set(heardTracks(project));
     const wanted = new Set(["lead", "chords", "backing", "harmony"]);
@@ -758,7 +876,7 @@ export function installAutoMix(deps: AutoMixDeps): void {
     const work = targets.filter(mine);
     // (An automatic EQ on a track whose part wants none now — the bass, say: taken out.)
     const off = project.tracks.flatMap((t, i) => (!targets.includes(i) && t.fx.eq.on && t.fx.eq.auto ? [i] : []));
-    if (!work.length && !off.length && !tidiedEq) {
+    if (!work.length && !off.length && !tidiedEq && !belled.length) {
       rollPanel.info.textContent = targets.length
         ? `EQ を入れるトラックはありませんでした(対象の ${targets.length} 本はどれも EQ を自分で入れてあります)。`
         : "EQ を入れるトラック(メロディ・和音・伴奏・ハモリ)がありませんでした。";
@@ -786,6 +904,8 @@ export function installAutoMix(deps: AutoMixDeps): void {
         }
       }
       const fxs: (FxSettings | null)[] = project.tracks.map(() => null);
+      const gains: (number | null)[] = project.tracks.map(() => null);
+      for (const i of belled) [fxs[i], gains[i]] = [project.tracks[i].fx, project.tracks[i].gain];
       const said: string[] = [];
       const hz = (v: number) => (v >= 1000 ? `${+(v / 1000).toFixed(1)} kHz` : `${Math.round(v)} Hz`);
       for (const i of work) {
@@ -808,8 +928,9 @@ export function installAutoMix(deps: AutoMixDeps): void {
       });
       rollPanel.applyTrackFx(
         fxs,
-        `${said.length ? `トラックの EQ を入れました: ${said.join("、")}。` : ""}${off.length ? `前に自動で入れた EQ を ${off.length} 本から外しました。` : ""}${!leads.length && dipped.length ? "メロディのトラックがないので、ぶつかりを削る EQ は入れていません。" : ""}${tidiedEq ? `自分で入れていた EQ ${tidiedEq} 本のローカットを整えました(つまみはそのまま)。` : ""}${kept.length ? `EQ を自分で入れていた ${kept.length} 本はそのままです。` : ""}「元に戻す」で戻せます。`,
-        project.tracks,
+        `${said.length ? `トラックの EQ を入れました: ${said.join("、")}。` : ""}${off.length ? `前に自動で入れた EQ を ${off.length} 本から外しました。` : ""}${!leads.length && dipped.length ? "メロディのトラックがないので、ぶつかりを削る EQ は入れていません。" : ""}${tidiedEq ? `自分で入れていた EQ ${tidiedEq} 本のローカットを整えました(つまみはそのまま)。` : ""}${kept.length ? `EQ を自分で入れていた ${kept.length} 本はそのままです。` : ""}${belled.length ? "「音色を整える」で入れていた分は外しました。" : ""}「元に戻す」で戻せます。`,
+        was.tracks,
+        gains,
       );
     } finally {
       lock.busy = false;
@@ -826,6 +947,13 @@ export function installAutoMix(deps: AutoMixDeps): void {
    */
   async function autoMixAll(): Promise<void> {
     if (lock.busy) return;
+    // (With a solo left on, the whole song's EQ, volumes and master were set from that one track.)
+    const { tracks, kit } = rollPanel.snapshot();
+    const alone = [...tracks.filter((t) => t.solo).map((t) => t.name), ...(kit.solo?.length ? ["ドラムキットの楽器"] : [])];
+    if (alone.length) {
+      rollPanel.info.textContent = `ソロ(S)になっているので、まとめて自動ミックスを始めていません(${alone.map((n) => `「${n}」`).join("")})。このまま行うと、その音だけで曲全体のマスターまで決まってしまいます。ソロを外してから、もう一度押してください。`;
+      return;
+    }
     // ドラムも整える (design.md 115): off, the drums stay as they are — their kit, their volume, their effects.
     const withDrums = rollPanel.snapshot().drumsAuto;
     const said: string[] = [];
@@ -868,6 +996,9 @@ export function installAutoMix(deps: AutoMixDeps): void {
     note("厚み");
     await autoLevels();
     note("音量");
+    // (Between the volumes, which it keeps, and the master EQ, which then takes what is left.)
+    await autoTone();
+    note("音色");
     await balanceMaster(rollPanel.balanceStyle());
     said.push("マスター EQ: 下の「音域のバランス」に結果があります。");
     // (Before the air: the saturation's overtones are part of the top it measures.)
@@ -936,7 +1067,7 @@ export function installAutoMix(deps: AutoMixDeps): void {
     rollPanel.info.textContent = text;
     return text;
   }
-  rollPanel.onMixDrums = mixDrums;
+  rollPanel.onMixDrums = () => mixes.during(mixDrums);
 
   /**
    * ミックスを診断する (design.md 37): each heard track alone and the whole song (through the master, before the
@@ -956,9 +1087,9 @@ export function installAutoMix(deps: AutoMixDeps): void {
       const rows: { name: string; role: string; lufs: number | null; peakDb: number | null; heard: string; notes: string[] }[] = [];
       const lufsOf = new Map<number, number>();
       // The whole song and every heard track alone, side by side.
-      const wholeJob = renderOff(
-        { sampleRate: deps.sampleRate(), bpm: project.bpm, tracks: songTracks(project, null, null), masterFx: project.masterFx, masterAuto: renderLine(project.masterAuto, project, null), room: roomOf(project), tempoMap: tempoMapSec(project), raw: true },
-        "measure",
+      const wholeJob = mixes.measure(
+        mixInput(project),
+        { masterFx: project.masterFx, masterAuto: renderLine(project.masterAuto, project, null) },
         undefined,
         { punch: true },
       );
@@ -1046,5 +1177,5 @@ export function installAutoMix(deps: AutoMixDeps): void {
       lock.busy = false;
     }
   }
-  rollPanel.onDiagnose = () => void diagnoseMix();
+  rollPanel.onDiagnose = () => void mixes.during(diagnoseMix);
 }

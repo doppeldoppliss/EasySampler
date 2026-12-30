@@ -63,7 +63,7 @@ try {
       page.evaluate(() => {
         const r = (window as any).__easysampler.rollPanel;
         const p = r.snapshot();
-        return { drums: JSON.stringify(r.drumState()), others: JSON.stringify([p.tracks.slice(0, 2), p.masterFx, p.masterAuto]), db: 20 * Math.log10(p.tracks[2].gain), lead: 20 * Math.log10(p.tracks[0].gain), sounds: JSON.stringify([p.kit.slots, p.tracks[2].fx]), snare: p.kit.slots.find((s: any) => s.key === 38).gain as number };
+        return { drums: JSON.stringify(r.drumState()), others: JSON.stringify([p.tracks.slice(0, 2), p.masterFx, p.masterAuto]), db: 20 * Math.log10(p.tracks[2].gain), lead: 20 * Math.log10(p.tracks[0].gain), leadTone: p.tracks[0].fx.eq.toneDb ?? 0, sounds: JSON.stringify([p.kit.slots, p.tracks[2].fx]), snare: p.kit.slots.find((s: any) => s.key === 38).gain as number };
       });
     const was = await state();
     await press();
@@ -90,7 +90,9 @@ try {
     await page.waitForFunction(() => /^まとめて自動ミックスをしました/.test((window as any).__easysampler.rollPanel.info.textContent), null, { timeout: 200_000 });
     const whole = await state();
     // (The whole song may come down together, the melody with it: the drums stay where they were against it.)
-    check(whole.sounds === low.sounds && Math.abs(whole.db - whole.lead - (low.db - low.lead)) < 0.05 && whole.others !== low.others, "まとめて自動ミックス with ドラムも整える off: the rest is mixed, the drums keep their sound and their place against the melody");
+    // (What 音色を整える put on the melody's volume keeps it as loud, its bell counted: not a move against the drums.)
+    const against = whole.db - (whole.lead - whole.leadTone) - (low.db - low.lead);
+    check(whole.sounds === low.sounds && Math.abs(against) < 0.05 && whole.others !== low.others, "まとめて自動ミックス with ドラムも整える off: the rest is mixed, the drums keep their sound and their place against the melody" + ` (${against.toFixed(2)} dB; the melody's bell ${whole.leadTone.toFixed(2)} dB; sounds ${whole.sounds === low.sounds})`);
   };
   const done = await Promise.allSettled([run(false), run(true)]);
   failed = done.flatMap((d) => (d.status === "rejected" ? [String(d.reason?.message ?? d.reason)] : [])).join("\n");

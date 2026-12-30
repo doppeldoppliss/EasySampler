@@ -33,17 +33,42 @@ export function currentProject(): ProjectEntry {
   return entries.find((e) => e.id === currentId)!;
 }
 
-async function saveIndex(): Promise<void> {
-  await keep(INDEX, entries);
+const asEntries = (stored: unknown): ProjectEntry[] =>
+  Array.isArray(stored)
+    ? stored.filter((e): e is ProjectEntry => !!e && typeof e === "object" && typeof (e as ProjectEntry).id === "string").map((e) => ({ ...e, name: e.name || "プロジェクト" }))
+    : [];
+
+/**
+ * The index as another tab may have left it since this one read it, with this tab's own changes to `changed` put on
+ * it (one of them this tab holds no more was removed). The open project always stays: it is on this tab's screen.
+ */
+export function mergeIndex(stored: readonly ProjectEntry[], own: readonly ProjectEntry[], changed: readonly string[], open: string): ProjectEntry[] {
+  const mine = new Map(own.map((e) => [e.id, e]));
+  const list = stored.flatMap((e) => (!changed.includes(e.id) ? [e] : mine.has(e.id) ? [mine.get(e.id)!] : []));
+  for (const id of new Set([...changed, open])) if (mine.has(id) && !list.some((e) => e.id === id)) list.push(mine.get(id)!);
+  return list;
+}
+
+let writing: Promise<unknown> = Promise.resolve();
+
+/** Writes the index with this tab's changes to these projects (one write after the other: each builds on the last). */
+function keepIndex(changed: readonly string[]): Promise<void> {
+  const next = writing.then(async () => {
+    entries = mergeIndex(asEntries(await kept(INDEX)), entries, changed, currentId);
+    await keep(INDEX, entries);
+  });
+  writing = next;
+  return next;
+}
+
+async function saveIndex(...changed: string[]): Promise<void> {
+  await keepIndex(changed);
   await keep(CURRENT, currentId);
 }
 
 /** Reads the index (call once at start). A first visit makes the first entry. */
 export async function openProjects(): Promise<ProjectEntry> {
-  const stored = await kept(INDEX);
-  entries = Array.isArray(stored)
-    ? stored.filter((e): e is ProjectEntry => !!e && typeof e === "object" && typeof (e as ProjectEntry).id === "string").map((e) => ({ ...e, name: e.name || "プロジェクト" }))
-    : [];
+  entries = asEntries(await kept(INDEX));
   const current = await kept(CURRENT);
   currentId = typeof current === "string" && entries.some((e) => e.id === current) ? current : (projectList()[0]?.id ?? "");
   if (!currentId) {
@@ -61,14 +86,14 @@ export function touchProject(): void {
   const entry = entries.find((e) => e.id === currentId);
   if (!entry) return;
   entry.updatedAt = Date.now();
-  void keep(INDEX, entries);
+  void keepIndex([entry.id]);
 }
 
 export async function renameProject(id: string, name: string): Promise<void> {
   const entry = entries.find((e) => e.id === id);
   if (!entry) return;
   entry.name = name.trim() || entry.name;
-  await saveIndex();
+  await saveIndex(id);
 }
 
 /** A new, empty project (opened by the page's reload). */
@@ -77,7 +102,7 @@ export async function createProject(name: string, data?: unknown): Promise<Proje
   const entry = { id: newId(), name: name.trim() || "プロジェクト", createdAt: now, updatedAt: now };
   entries.push(entry);
   if (data !== undefined) await keep(projectKey(entry.id), data);
-  await saveIndex();
+  await saveIndex(entry.id);
   return entry;
 }
 
@@ -167,5 +192,5 @@ export async function removeProject(id: string): Promise<void> {
       currentId = entry.id;
     }
   }
-  await saveIndex();
+  await saveIndex(id);
 }

@@ -1,6 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { remapMaterials } from "./projects";
+import { mergeIndex, remapMaterials } from "./projects";
 import { emptyProject, newAudioTrack, newTrack, sanitizeProject } from "../daw/model";
+
+describe("the list of songs with two tabs open", () => {
+  const entry = (id: string, name = id, updatedAt = 1) => ({ id, name, createdAt: 1, updatedAt });
+
+  it("keeps a song another tab made, renamed or removed when this one saves its own", () => {
+    const own = [entry("a", "a", 5), entry("b"), entry("c")];
+    const stored = [entry("a"), entry("b", "renamed"), entry("made")];
+    expect(mergeIndex(stored, own, ["a"], "a")).toEqual([entry("a", "a", 5), entry("b", "renamed"), entry("made")]);
+  });
+
+  it("takes this tab's own song made or removed, and never loses the open one", () => {
+    expect(mergeIndex([entry("a"), entry("b")], [entry("a"), entry("new")], ["b", "new"], "a").map((e) => e.id)).toEqual(["a", "new"]);
+    expect(mergeIndex([entry("b")], [entry("a"), entry("b")], [], "a").map((e) => e.id)).toEqual(["b", "a"]);
+    expect(mergeIndex([], [entry("a")], [], "a").map((e) => e.id)).toEqual(["a"]);
+  });
+});
 
 describe("a project under new material ids (a copy, or one opened from a file)", () => {
   it("everything that names a material follows: tracks, 音階セット, audio tracks and their clips", () => {

@@ -33,15 +33,19 @@ export async function sfzChoices(pack: Pack): Promise<{ id: string; label: strin
 
 /** Finds a pack's file by a path written in an .sfz: from its folder, in any case, and as another kind of audio when that kind is not there. */
 export function finder(pack: Pack): (path: string) => PackFile | undefined {
-  const byPath = new Map(pack.files.map((f) => [f.path.toLowerCase(), f]));
-  const byStem = new Map(pack.files.filter((f) => isAudioPath(f.path)).map((f) => [f.path.toLowerCase().replace(/\.[^.]*$/, ""), f]));
-  return (path) => {
+  const plain = (path: string) => {
     const parts: string[] = [];
     for (const p of path.replaceAll("\\", "/").split("/")) {
       if (p === "..") parts.pop();
       else if (p && p !== ".") parts.push(p);
     }
-    const at = parts.join("/").toLowerCase();
+    return parts.join("/").toLowerCase();
+  };
+  // (A zip's own paths too: some begin with "./".)
+  const byPath = new Map(pack.files.map((f) => [plain(f.path), f]));
+  const byStem = new Map(pack.files.filter((f) => isAudioPath(f.path)).map((f) => [plain(f.path).replace(/\.[^.]*$/, ""), f]));
+  return (path) => {
+    const at = plain(path);
     return byPath.get(at) ?? (isAudioPath(at) ? byStem.get(at.replace(/\.[^.]*$/, "")) : undefined);
   };
 }
@@ -154,7 +158,12 @@ export async function readSfz(pack: Pack, main: string): Promise<Omit<KitSource,
       else if (name === "master") Object.assign(levels, { master: ops, group: new Map() });
       else if (name === "group") levels.group = ops;
       else if (name === "region") {
-        const all: Ops = new Map([...levels.global, ...levels.master, ...levels.group, ...ops]);
+        const all: Ops = new Map();
+        for (const level of [levels.global, levels.master, levels.group, ops]) {
+          // (`key` is all three at once: it goes over a range handed down from further out.)
+          if (noteOf(level.get("key")) !== null) for (const k of ["lokey", "hikey", "pitch_keycenter"]) all.delete(k);
+          for (const [k, v] of level) all.set(k, v);
+        }
         const region = regionOf(all, cc, curves, switched);
         if (!region) continue;
         const file = find(root + path + region.sample) ?? find(root + region.sample);

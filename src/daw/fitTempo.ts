@@ -164,6 +164,25 @@ function relaid(notes: readonly Note[], old: Tempo, next: Tempo): { notes: Note[
   };
 }
 
+/** The tempo map as it would be `d` beats later. */
+function tempoLater(tempo: Tempo, d: number): Tempo {
+  if (typeof tempo === "number") return tempo;
+  const list = [{ beat: 0, bpm: tempo.bpm }, ...(tempo.tempos ?? [])].map((c) => ({ beat: c.beat + d, bpm: c.bpm }));
+  const first = list.findLast((c) => c.beat <= 1e-9) ?? list[0];
+  return { bpm: first.bpm, tempos: list.filter((c) => c.beat > 1e-9 && c !== first) };
+}
+
+/**
+ * Clips moved (or copied) by some beats to where the tempo may be another: each goes on for as long as it did, as when
+ * the song's tempo changes under it — not for as many beats, which would cut its sound off or let more of it out.
+ * `was`: the tempo they were laid at, when it is not the song's any more (what is on the clipboard).
+ */
+export function movedClips(notes: readonly Note[], d: number, tempo: Tempo, was: Tempo = tempo): Note[] {
+  const later = notes.map((n) => ({ ...n, start: Math.max(0, n.start + d) }));
+  const old = tempoLater(was, d);
+  return JSON.stringify(old) === JSON.stringify(typeof tempo === "number" ? tempo : { bpm: tempo.bpm, tempos: tempo.tempos ?? [] }) ? later : relaid(later, old, tempo).notes;
+}
+
 /**
  * Another tempo (or tempo map) typed in or read from a MIDI file: what is in beats stays on its beats, and a recording
  * goes on for as long as it did — a clip starts on the beat it started on and ends where in its recording it ended

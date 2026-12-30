@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attackInSong, attackNear, barFor, barsBetween, bpmOf, fitSong, HAND_SEC, roundBpm, setTempoKeepingClips, SOUND_SEC } from "./fitTempo";
+import { attackInSong, attackNear, barFor, barsBetween, bpmOf, fitSong, HAND_SEC, movedClips, roundBpm, setTempoKeepingClips, SOUND_SEC } from "./fitTempo";
 import { addMark, headBeat, moveMark, splitClip, withHead } from "./clips";
 import { beatsToSec, emptyProject, newAudioTrack, newTrack, warpOf, type Note, type Project, type Track } from "./model";
 import { sourceAt } from "../song/warp";
@@ -174,5 +174,38 @@ describe("another tempo, the recordings whole (design.md 114)", () => {
     expect(beatsToSec(t.volumeAuto[0].beat, p)).toBeCloseTo(40, 6);
     expect(t.volumeAuto.map((q) => q.value)).toEqual([1, 0, 1]);
     expect(JSON.stringify(lead)).toBe(was);
+  });
+});
+
+describe("clips moved to where the tempo is another", () => {
+  const T = { bpm: 120, tempos: [{ beat: 16, bpm: 180 }] };
+  const secs = (n: Note, t: Parameters<typeof beatsToSec>[1] = T) => beatsToSec(n.start + n.length, t) - beatsToSec(n.start, t);
+
+  it("go on for as long as they did, there and back", () => {
+    const n = clip(1, 0, 8, { offset: 2 });
+    const [there] = movedClips([n], 16, T);
+    expect([there.start, there.id, there.clip!.offset]).toEqual([16, 1, 2]);
+    expect(secs(there)).toBeCloseTo(4);
+    const [back] = movedClips([there], -16, T);
+    expect([back.start, back.length]).toEqual([0, expect.closeTo(8)]);
+    // Across the change itself.
+    expect(secs(movedClips([n], 12, T)[0])).toBeCloseTo(4);
+    // Where the tempo is one, a move is a move.
+    expect(movedClips([n], 3, 120)).toEqual([{ ...n, start: 3 }]);
+    expect(movedClips([n], 3, { bpm: 120, tempos: [] })).toEqual([{ ...n, start: 3 }]);
+  });
+
+  it("pieces that play on from one another still do; the place on the beat keeps its beat", () => {
+    const [a, b] = splitClip(clip(1, 0, 8), 3, 120)!;
+    const now = movedClips([a, b], 16, T);
+    expect(now[1].start).toBeCloseTo(now[0].start + now[0].length);
+    expect(secs(now[0]) + secs(now[1])).toBeCloseTo(4);
+    const held = withHead(clip(2, 1, 6), 2, 120);
+    expect(headBeat(movedClips([held], 17, T)[0], T)).toBeCloseTo(19);
+  });
+
+  it("from the clipboard: as long as they were when they were copied", () => {
+    const [n] = movedClips([clip(1, 0, 8)], 4, { bpm: 60, tempos: [] }, { bpm: 120, tempos: [] });
+    expect([n.start, n.length]).toEqual([4, expect.closeTo(4)]);
   });
 });

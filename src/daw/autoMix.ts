@@ -205,8 +205,9 @@ const CLIP_LOWEST_DB = -36;
  * long recording (it is a finished sound) — and one whose peaks are not already worked by hand (a compressor, a
  * limiter, or a rounding of the user's own).
  */
-export function thickenable(kind: "melodic" | "drum" | "audio", fx: FxSettings): "yes" | "kind" | "own" {
-  if (kind !== "melodic") return "kind";
+export function thickenable(role: Role, kind: "melodic" | "drum" | "audio", fx: FxSettings): "yes" | "kind" | "own" {
+  // (A cut struck like a drum — ドラム化 — is the drums' too.)
+  if (kind !== "melodic" || role === "drum") return "kind";
   return fx.compressor.on || fx.limiter.on || (fx.clip.on && !fx.clip.auto) ? "own" : "yes";
 }
 

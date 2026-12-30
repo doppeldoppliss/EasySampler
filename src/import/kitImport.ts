@@ -36,11 +36,20 @@ export async function openKit(pack: Pack, decode: Decode, sampleRate: number): P
   const papers = await papersOf(pack);
   const choices: Choice[] = [];
   const banks: Sf2[] = [];
+  const skipped = [...(pack.notes ?? [])];
+  let bad: unknown = null;
   for (const { id, label } of await sfzChoices(pack)) choices.push({ id: `sfz:${id}`, label });
   const sf2s = pack.files.filter((f) => /\.sf2$/i.test(f.path));
-  for (const [i, file] of sf2s.entries()) {
-    const bank = await openSf2(file);
-    banks.push(bank);
+  for (const file of sf2s) {
+    let bank: Sf2;
+    try {
+      bank = await openSf2(file);
+    } catch (error) {
+      bad ??= error;
+      skipped.push(`「${baseName(file.path)}」は読めませんでした。`);
+      continue;
+    }
+    const i = banks.push(bank) - 1;
     for (const { id, label } of sf2Choices(bank)) choices.push({ id: `sf2:${i}:${id}`, label: sf2s.length > 1 ? `${stem(file.path)}: ${label}` : label });
   }
   const folders = wavFolders(pack);
@@ -49,6 +58,8 @@ export async function openKit(pack: Pack, decode: Decode, sampleRate: number): P
   const beside = choices.length > 0;
   if (count && count <= ALL_MAX) choices.push({ id: "wav", label: beside ? `録音のファイル名から(${count} 個)` : `すべての録音(${count} 個)` });
   if (!beside && (folders.length > 1 || count > ALL_MAX)) for (const f of folders) choices.push({ id: `wav:${f.folder}`, label: `${f.folder ? f.folder.split("/").slice(-2).join("/") : "(いちばん上)"}(${f.count} 個)` });
+  // (A bank that does not read is only told when something else can be.)
+  if (!choices.length && bad) throw bad;
 
   const find = finder(pack);
   const held = new Map<string, FileAudio>();
@@ -81,9 +92,10 @@ export async function openKit(pack: Pack, decode: Decode, sampleRate: number): P
     papers: [papers, ...banks.map((b) => b.licence && `── ${baseName(b.file.path)} の中の情報 ──\n${b.licence}`)].filter(Boolean).join("\n\n"),
     read: async (choice) => {
       const [kind, ...rest] = choice.split(":");
-      if (kind === "sfz") return { ...(await readSfz(pack, rest.join(":"))), licence: "", read: file, bare: false };
-      if (kind === "sf2") return { ...readSf2(banks[Number(rest[0])], rest[1]), licence: "", bare: false };
-      return { drums: wavDrums(pack, choice === "wav" ? null : rest.join(":")), notes: [], licence: "", read: file, bare: true };
+      const told = <T extends { notes: string[] }>(source: T): T => ({ ...source, notes: [...skipped, ...source.notes] });
+      if (kind === "sfz") return { ...told(await readSfz(pack, rest.join(":"))), licence: "", read: file, bare: false };
+      if (kind === "sf2") return { ...told(readSf2(banks[Number(rest[0])], rest[1])), licence: "", bare: false };
+      return { drums: wavDrums(pack, choice === "wav" ? null : rest.join(":")), notes: skipped, licence: "", read: file, bare: true };
     },
   };
 }

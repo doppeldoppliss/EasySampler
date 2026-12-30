@@ -10,7 +10,7 @@ import { aiff, packOf, range, RATE, sf2, tone, wav, type Gen } from "./fixtures"
 import { makeKit, openKit, placeDrums } from "./kitImport";
 import { makeDrum, strengthsOf, thin, type Region } from "./kitSource";
 import { openPack, PackError, papersOf, refusal, zipFiles } from "./pack";
-import { openSf2, readSf2, sf2Choices } from "./sf2";
+import { openSf2, readSf2, sf2Choices, withoutSide } from "./sf2";
 import { noteOf, readHeaders, readSfz, sfzChoices, finder } from "./sfz";
 import { nameParts, wavDrums } from "./wavNames";
 
@@ -201,6 +201,18 @@ comment */ <group> key=$KICK loop_mode=one_shot
     expect(kit.drums[0].regions[1].gain(0.5)).toBeCloseTo(0.25, 6);
     expect(kit.drums[1].regions.map((r) => [r.low, r.high, r.seq])).toEqual([[64, 127, { at: 1, of: 2 }], [64, 127, { at: 2, of: 2 }]]);
   });
+  it("a region's key goes over a range handed down, a range over a key handed down", async () => {
+    const text = `<group> lokey=0 hikey=127 pitch_keycenter=60 <region> key=36 sample=k.wav <region> key=38 sample=s.wav
+<group> key=42 <region> sample=h.wav <region> lokey=41 pitch_keycenter=42 sample=h.wav`;
+    const { drums } = await readSfz(packOf({ "a.sfz": text, "k.wav": hit(0.5), "s.wav": hit(0.5), "h.wav": hit(0.5) }), "a.sfz");
+    expect(drums.map((d) => [d.key, d.regions.map((r) => `${r.sample} ${r.cents}`).join()])).toEqual([[36, "k.wav 0"], [38, "s.wav 0"], [41, "h.wav -100"], [42, "h.wav 0,h.wav 0"]]);
+  });
+  it("finds the recordings of a zip whose own paths begin with ./ or ../", async () => {
+    for (const at of ["./Kit/", "../Kit/"]) {
+      const { drums, notes } = await readSfz(packOf({ [`${at}a.sfz`]: "<region> key=36 sample=samples/k.wav", [`${at}samples/k.wav`]: hit(0.5) }), `${at}a.sfz`);
+      expect([drums.length, notes]).toEqual([1, []]);
+    }
+  });
   it("tells what is missing, and leaves out what a key does not strike", async () => {
     const pack = packOf({ "a.sfz": `#include "no.sfz"\n<region> key=36 sample=gone.wav <region> key=36 sample=*sine <region> key=42 trigger=release sample=k.wav <region> key=42 on_locc64=127 on_hicc64=127 sample=k.wav <region> key=42 end=-1 sample=k.wav <region> key=c2 sample=k.wav`, "k.wav": hit(0.5) });
     const kit = await readSfz(pack, "a.sfz");
@@ -318,6 +330,32 @@ describe("WAV names", () => {
     expect(drums.map((d) => [d.label, d.key, d.regions.length])).toEqual([["Clap v1", 39, 1], ["Clap v2", 39, 1], ["Hat", 42, 2], ["Kick 01", 36, 1], ["Kick 02", 36, 1], ["Snare", 38, 3]]);
     expect(drums[2].regions.map((r) => [r.low, r.high])).toEqual([[1, 40], [41, 127]]);
     expect([...placeDrums(drums).values()]).toEqual([39, 42, 36, 38]);
+  });
+});
+
+describe("files that are damaged", () => {
+  const options = { keep: { strengths: 4, takes: 4, seconds: 2 }, sampleRate: RATE, resample, plainDb: () => -20, most: 1e8, progress: () => {}, stopped: () => false };
+  it("are told and left out when something else can be read, and refused when nothing can", async () => {
+    const good = wav([tone(0.5, 60, 0.2)]);
+    const whole = await openPack([{ file: new File([good], "kick.wav") }, { file: new File([new Uint8Array(300)], "cut.zip") }]);
+    expect((await (await openKit(whole, noDecode, RATE)).read("wav")).notes.join()).toContain("cut.zip");
+    await expect(openPack([{ file: new File([new Uint8Array(300)], "cut.zip") }])).rejects.toThrow("zip");
+    const beside = await openKit(packOf({ "a.sfz": "<region> key=36 sample=k.wav", "k.wav": good, "bad.sf2": "RIFFxxxx" }), noDecode, RATE);
+    expect((await beside.read("sfz:a.sfz")).notes.join()).toContain("bad.sf2");
+    await expect(openKit(packOf({ "bad.sf2": "RIFFxxxx" }), noDecode, RATE)).rejects.toThrow();
+  });
+  it("do not ask for more than a hit's worth", async () => {
+    const kit = await openKit(packOf({ "a.sfz": "<region> key=36 sample=x.wav <region> key=38 sample=x.wav <region> key=38 delay=1000000 sample=x.wav <region> key=42 tune=9999999 sample=x.wav", "x.wav": wav([tone(0.5, 60, 0.2)]) }), noDecode, RATE);
+    const source = await kit.read("sfz:a.sfz");
+    const t0 = performance.now();
+    const { drums } = await makeKit(source, placeDrums(source.drums), options);
+    expect(drums.map((d) => d.key)).toEqual(expect.arrayContaining([36, 38]));
+    // (Struck once at the beat, not a second time as far off as a hit is kept.)
+    expect(drums.find((d) => d.key === 38)!.made.channels[0].length).toBeLessThan(0.5 * RATE);
+    expect(performance.now() - t0).toBeLessThan(5000);
+  });
+  it("a side's letter goes from a name, a word's last letter stays", () => {
+    expect(["Snare L", "Snare_R", "Snare (L)", "SnareL", "Kick left", "Cowbell", "Floor", "COWBELL", "Kick"].map(withoutSide)).toEqual(["Snare", "Snare", "Snare", "Snare", "Kick", "Cowbell", "Floor", "COWBELL", "Kick"]);
   });
 });
 

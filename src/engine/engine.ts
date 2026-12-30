@@ -589,7 +589,8 @@ export class Engine {
   }
 
   private cutStruck(knobs: DrumizeKnobs): DrumCut {
-    return (this.drumCut ??= measureCut(this.source!.channels, this.rangeStart, this.rangeEnd, knobs, this.drumAmount, this.sampleRate));
+    // (頭部だけ: what comes after the head is never heard, so it is not looked for the place to begin at either.)
+    return (this.drumCut ??= measureCut(this.source!.channels, this.rangeStart, this.params!.sustainEnabled ? this.rangeEnd : this.sustainStart, knobs, this.drumAmount, this.sampleRate));
   }
 
   /**

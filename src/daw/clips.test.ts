@@ -178,6 +178,19 @@ describe("stretch markers in a clip (design.md 97)", () => {
     expect(clipEnd(put, T)).toBeCloseTo(3);
   });
 
+  it("on the grid never run past the speeds there are at the end, which a song read back would not keep", () => {
+    // Every 0.2 s of 4 s, on whole beats: what the last would leave to the clip's end is too much for it.
+    const many = markPlaces(clip(0, 8, 0), Array.from({ length: 19 }, (_, i) => 0.2 * (i + 1)), T);
+    const put = marksToGrid(many, 1, T);
+    expect(put.clip!.rate ?? 1).toBeLessThanOrEqual(4);
+    expect(put.clip!.marks!.length).toBeGreaterThan(2);
+    expect(clipEnd(put, T)).toBeCloseTo(4);
+    const track = { ...newAudioTrack("声"), notes: [put] };
+    const p = emptyProject();
+    p.tracks = [track];
+    expect(clipEnd(sanitizeProject(structuredClone(p)).tracks[0].notes[0], T)).toBeCloseTo(4);
+  });
+
   it("stay on their beats when the tempo changes", () => {
     const n = moveMark(two, 0, 5.5, T);
     expect(hears(n, 5.5, 90)).toBeCloseTo(1.5);
@@ -213,6 +226,11 @@ describe("stretch markers in a clip (design.md 97)", () => {
     const tracks = [{ notes: [n] }];
     trimClips(tracks, "m", 1.25, T);
     expect(n.clip!.offset).toBe(0);
+    // (Two that share their settings, as copies do: each moved once.)
+    const a = clip(0, 4, 3);
+    const copied = [{ notes: [a, { ...a, id: 99, start: 8 }] }];
+    trimClips(copied, "m", 1, T);
+    expect(copied[0].notes.map((x) => x.clip!.offset)).toEqual([2, 2]);
     expect(hears(n, 5.5)).toBeCloseTo(0.25);
     expect(hears(n, 6)).toBeCloseTo(0.75);
     expect(hears(n, 8)).toBeCloseTo(1.75);

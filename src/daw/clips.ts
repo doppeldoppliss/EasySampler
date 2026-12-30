@@ -194,7 +194,14 @@ export function marksToGrid(n: Note, grid: number, tempo: Tempo): Note {
     put.push({ sec: beatsToSec(at, tempo) - from, src: m.src });
     last = at;
   }
-  return withMarks(n, put, tempo);
+  // (What follows the last is then all that is left of the clip: a marker that would have it run past the speeds there
+  // are goes too — a song read back keeps it within them, and the clip would end elsewhere in its recording.)
+  let now = withMarks(n, put, tempo);
+  while (put.length && !((now.clip!.rate ?? 1) <= RATE_MAX + 1e-6 && (now.clip!.rate ?? 1) >= RATE_MIN - 1e-6)) {
+    put.pop();
+    now = withMarks(n, put, tempo);
+  }
+  return now;
 }
 
 // ---------------------------------------------------------------- the place put on the beat

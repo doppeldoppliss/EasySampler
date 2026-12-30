@@ -1805,7 +1805,8 @@ const resetSettingsButton = button("設定を捨てて最初から", "small", ()
   if (!material) return;
   const hadCorrections = material.corrections.length > 0;
   material.corrections = [];
-  freshCuts();
+  // (Still the cut the tracks play: its settings start over, not the song.)
+  freshCuts(cuts[current]?.id);
   exportSettings = structuredClone(DEFAULT_EXPORT);
   applyCurrentCut();
   if (hadCorrections) void setCorrections([]);
@@ -2086,6 +2087,10 @@ async function saveProjectFile(packs?: boolean): Promise<void> {
     }
     return;
   }
+  if (!allLoaded) {
+    status.textContent = "プロジェクトの音をまだ読み込んでいます。読み込みが終わってから、もう一度「ファイルに保存」を押してください。";
+    return;
+  }
   if (packs === undefined && packSampleIds(rollPanel.kit).length) {
     packChoice.hidden = false;
     packChoice.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -2129,6 +2134,9 @@ async function saveProjectFile(packs?: boolean): Promise<void> {
   status.textContent = `「${fileName}」に保存しました(${size})。`;
 }
 
+/** Every recording of the project is back from the store (a file saved before then would lack some). */
+let allLoaded = false;
+
 /** Asked before a project with imported sounds is saved to a file. */
 const packChoice = el("div", { className: "pack-choice", hidden: true }, [
   el("p", { className: "fine", textContent: "このプロジェクトには、取り込んだ音源の音が入っています。音源の音をほかの人に渡すことは、多くの利用規約で禁じられています。人に渡すファイルには、音を入れないでください(受け取った人が同じ音源を持っていれば、取り込み直すと同じ音で鳴ります)。" }),
@@ -2171,6 +2179,7 @@ async function openProjectFile(file: File): Promise<void> {
   const listed = ((data.project as { materials?: { id?: unknown; long?: unknown }[] } | null)?.materials ?? []).filter((m) => typeof m?.id === "string");
   const shared = new Set(listed.filter((m) => m.long !== true).map((m) => m.id as string));
   const map = new Map<string, string>();
+  const made: string[] = [];
   for (const m of data.materials) {
     const frames = m.channels[0]?.length ?? 0;
     if (shared.has(m.id)) {
@@ -2187,7 +2196,16 @@ async function openProjectFile(file: File): Promise<void> {
     }
     const id = newMaterialId();
     map.set(m.id, id);
-    await keep(`audio:${id}`, { name: m.name, sampleRate: m.sampleRate, channels: m.channels });
+    if (!(await keep(`audio:${id}`, { name: m.name, sampleRate: m.sampleRate, channels: m.channels }))) {
+      // (No room: no project at all rather than one with sounds missing.)
+      for (const x of made) {
+        if (inLibrary(x)) await removeFromLibrary(x);
+        else for (const key of [`audio:${x}`, `settings:${x}`]) await forget(key);
+      }
+      status.textContent = `「${data.name}」を開けませんでした: ブラウザに保存できません。空き容量が足りないかもしれません。使っていないプロジェクトを削除してから、もう一度開いてください。今のプロジェクトは変わっていません。`;
+      return;
+    }
+    made.push(id);
     if (m.settings) await keep(`settings:${id}`, m.settings);
     if (shared.has(m.id)) await addToLibrary({ id, name: m.name, sampleRate: m.sampleRate, frames });
   }
@@ -2234,6 +2252,7 @@ async function openProjectPanel(): Promise<void> {
       await flushAll();
       const made = await duplicateProject(p.id, `${p.name} のコピー`);
       if (made) void openProjectPanel();
+      else status.textContent = `「${p.name}」を複製できませんでした。空き容量が足りないかもしれません。使っていないプロジェクトを削除してから、もう一度押してください。`;
     });
     const remove = armedButton("削除", "もう一度押すと削除", "small", async () => {
       if (isOpen) {
@@ -2375,7 +2394,11 @@ const kitTried = new Set<number>([36, 38, 42, 46, 49]);
 /** The song's notes may have changed: a drum it now strikes gets all its hits. */
 function fillKit(): void {
   if (!kitLite.size) return;
-  for (const key of rollPanel.drumKeyCounts().keys()) if (kitLite.has(key)) return rebuildKit();
+  for (const key of keysHeard()) if (kitLite.has(key)) return rebuildKit();
+}
+/** The keys whose hits the song's notes and the kit view sound: a key that plays its partner's recording is the partner. */
+function keysHeard(): Set<number> {
+  return new Set([...rollPanel.drumKeyCounts().keys(), ...kitTried].map((key) => hitPlan(rollPanel.kit, key, rollPanel.bpm).from));
 }
 
 /**
@@ -2386,7 +2409,7 @@ function fillKit(): void {
 function rebuildKit(force = false): void {
   if (force) kitBuilt.clear();
   const kit = rollPanel.kit;
-  const used = rollPanel.drumKeyCounts();
+  const heard = keysHeard();
   const live = new Set<number>();
   kitLite.clear();
   for (const key of GM_RANGE) {
@@ -2394,12 +2417,12 @@ function rebuildKit(force = false): void {
     if (plan.from !== key) continue;
     // (A drum that is only the chosen set's, and that the song does not strike, is kept as its one hit — the keyboard
     // sounds it. All its strengths and takes, for 47 drums, would be 50 MB: fillKit makes them when it is struck.)
-    if (plan.shape && plan.shape === baseFor(kit, key) && !used.has(key) && !kitTried.has(key) && (plan.shape.velTone || plan.shape.vary)) {
+    if (plan.shape && plan.shape === baseFor(kit, key) && !heard.has(key) && (plan.shape.velTone || plan.shape.vary)) {
       plan = { ...plan, shape: { ...plan.shape, velTone: 0, vary: 0 }, sig: `lite:${plan.sig}` };
       kitLite.add(key);
     }
     // (So is an imported drum's: its usual strike.)
-    if (plan.audio && plan.shape?.strikes && !used.has(key) && !kitTried.has(key)) {
+    if (plan.audio && plan.shape?.strikes && !heard.has(key)) {
       const { strikes: _, ...one } = plan.shape;
       plan = { ...plan, shape: { ...one, velTone: 0, vary: 0 }, sig: `lite:${plan.sig}` };
       kitLite.add(key);
@@ -2546,6 +2569,11 @@ const kitImportBack = armedButton(
     void (async () => {
       await forget(KIT_REPLACED);
       const now = kitSampleIds(rollPanel.kit);
+      // (Another tab opened since may have let the replaced ones go: kept again from here.)
+      for (const id of undo.ids) {
+        const audio = kitAudio.get(id);
+        if (audio && (await kept(`audio:${id}`)) === undefined) await keep(`audio:${id}`, audio);
+      }
       kitImportUndo = null;
       rollPanel.updateKit((k) => {
         for (const field of Object.keys(k)) delete (k as unknown as Record<string, unknown>)[field];
@@ -2936,7 +2964,7 @@ function kitShapeFold(key: number, own: KitSlot | undefined, plain: boolean): HT
   // 強さで音色 and 揺らぎ are heard only over more than one strike: three, soft to hard.
   const strikes = button("▶ 弱・中・強", "small", () => {
     kitTried.add(key);
-    if (kitLite.has(key)) rebuildKit();
+    fillKit();
     [0.3, 0.8, 1].forEach((velocity, i) => setTimeout(() => client.kitHit(key, velocity), i * 380));
   });
   strikes.title = "弱い・ふつう・強いの 3 打を続けて鳴らします(「強さで音色」と「揺らぎ」の確かめに)";
@@ -3879,11 +3907,12 @@ function isShortMaterial(m: Markers): boolean {
 let nextPresetHint: PresetId | "" = "";
 
 /** One cut from the analysis, as on a fresh load. */
-function freshCuts(): void {
+function freshCuts(id?: string): void {
   if (!material) return;
   const hint = nextPresetHint;
   nextPresetHint = "";
   cuts = [cutFor(material.analysis.track, material.analysis.markers, "音源 1", DEFAULT_PARAMS, hint, false)];
+  if (id) cuts[0].id = id;
   current = 0;
 }
 
@@ -4459,6 +4488,8 @@ function restoreHistory(index: number): void {
   restoring = true;
   try {
     applySettings(file);
+    // (All of them: one that had been removed is back.)
+    defineMaterialCuts();
   } finally {
     restoring = false;
   }
@@ -4755,8 +4786,12 @@ let songBuilt: { key: string; blob: Blob; fileName: string; summary: string } | 
 const renderLock = { busy: false };
 
 async function exportSong(kind: "wav" | "stems" | "mid"): Promise<void> {
-  if (renderLock.busy) return;
   const say = (text: string) => (rollPanel.exportStatus.textContent = text);
+  if (renderLock.busy) {
+    // (An export under way says how far it is in the same place, over this.)
+    say("ほかの書き出しや計測の途中です。終わってからもう一度押してください。");
+    return;
+  }
   const project = rollPanel.snapshot();
   if (!project.tracks.some((t) => t.notes.length)) {
     say("書き出す音符がありません。");
@@ -5599,6 +5634,7 @@ void (async () => {
     safeSession(NOTICE_KEY, null);
   }
   await loadKitAudio();
+  allLoaded = true;
   void letReplacedGo();
   // The kit's sounds are in: the tracks are given them (they played the plain drums until now), the keyboard too.
   rollPanel.updateKit(() => {});

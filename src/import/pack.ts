@@ -19,6 +19,8 @@ export interface PackFile {
 export interface Pack {
   name: string;
   files: PackFile[];
+  /** What of it could not be opened, in words. */
+  notes?: string[];
 }
 
 const AUDIO = /\.(wav|wave|aif|aiff|aifc|flac|ogg|mp3|m4a)$/i;
@@ -33,19 +35,26 @@ const JUNK = /(^|\/)(__MACOSX|\.git)\/|(^|\/)(\.DS_Store|Thumbs\.db|\._[^/]*)$/i
 export async function openPack(given: readonly { file: File; path?: string }[]): Promise<Pack> {
   const files: PackFile[] = [];
   let name = "";
+  const bad: { error: unknown; note: string }[] = [];
   for (const { file, path } of given) {
     if (/\.zip$/i.test(file.name)) {
-      files.push(...(await zipFiles(file)));
-      name ||= stem(file.name);
+      try {
+        files.push(...(await zipFiles(file)));
+        name ||= stem(file.name);
+      } catch (error) {
+        bad.push({ error, note: `「${file.name}」は開けませんでした。` });
+      }
     } else files.push(blobFile(file, path || file.webkitRelativePath || file.name));
   }
   const kept = files.filter((f) => !JUNK.test(f.path));
+  // (One that does not open is only told when something else can be read.)
+  if (bad.length && !kept.some((f) => isAudioPath(f.path) || /\.(sf2|sfz)$/i.test(f.path))) throw bad[0].error;
   if (!name) {
     const root = kept[0]?.path.includes("/") ? kept[0].path.split("/")[0] : "";
     const sole = kept.find((f) => /\.(sf2|sfz)$/i.test(f.path));
     name = root || (sole ? stem(sole.path) : kept.length === 1 ? stem(kept[0].path) : "WAV の音源");
   }
-  return { name, files: kept };
+  return { name, files: kept, ...(bad.length ? { notes: bad.map((b) => b.note) } : {}) };
 }
 
 function blobFile(blob: Blob, path: string): PackFile {

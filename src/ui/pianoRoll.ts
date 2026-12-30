@@ -30,7 +30,7 @@
 // (Shift = an octave), Ctrl+Z / Y, Space = play / stop, Esc,
 // Ctrl+PageUp / PageDown = the track before / after.
 
-import { clampPitch, DEFAULT_VELOCITY, MIN_LENGTH, newId, overlaps, shifted, snap, snapDown, songEnd, sortNotes, type BeatPoint, type Note } from "../daw/model";
+import { clampPitch, DEFAULT_VELOCITY, MIN_LENGTH, newId, overlaps, shifted, snap, snapDown, songEnd, sortNotes, type BeatPoint, type Note, type Tempo } from "../daw/model";
 import { aimedAt, nearestAim, offText, type AimKind, type AimLine } from "../daw/aims";
 import type { Edge } from "../daw/clips";
 import { cssVar } from "./dom";
@@ -105,6 +105,9 @@ export interface ClipTools {
   edge(clips: readonly Note[], held: Note, edge: Edge, at: number, stretch: boolean): Note[];
   split(clip: Note, at: number): [Note, Note] | null;
   sec(beat: number): number;
+  /** The clips moved by some beats, each as long as it was (`was`: the tempo they were copied at). */
+  moved(clips: readonly Note[], beats: number, was?: Tempo): Note[];
+  tempo(): Tempo;
   /** A clip's recording as drawn, or null when it is not there. */
   wave(clip: Note): { peaks: Peaks; sampleRate: number } | null;
   /** What of its recording (seconds) a clip plays at a beat, and its stretches: the beat each begins at and its speed. */
@@ -133,6 +136,8 @@ export class PianoRoll {
   private readonly canvas: HTMLCanvasElement;
   /** Something was changed (after a gesture or a command, not during a drag). */
   onChange: (notes: Note[]) => void = () => {};
+  /** What was copied is not for this track. */
+  onPasteRefused: () => void = () => {};
   /** The ruler was tapped (play = double tap). */
   onSeek: (beat: number, play: boolean) => void = () => {};
   /** A clip was clicked: the position goes there (without playing on from there). */
@@ -290,6 +295,8 @@ export class PianoRoll {
   private notesList: Note[] = [];
   private selected = new Set<number>();
   private clipboard: Note[] = [];
+  /** The tempo the clips on it were laid at. */
+  private clipboardTempo: Tempo | undefined;
   private beatsPerBar = 4;
   private loop: Loop = { start: 0, end: 16, on: false };
   private playhead: number | null = null;
@@ -633,7 +640,7 @@ export class PianoRoll {
     const to = Math.max(...sel.map((n) => n.start + n.length));
     const step = this.grid > 0 ? Math.max(this.grid, snap(to - from, this.grid)) : to - from;
     this.edit(() => {
-      const copies = shifted(sel, step, 0);
+      const copies = this.clips ? shifted(this.clips.moved(sel, step), 0, 0) : shifted(sel, step, 0);
       this.notesList.push(...copies);
       this.selected = new Set(copies.map((n) => n.id));
     });
@@ -656,7 +663,8 @@ export class PianoRoll {
     const d = Math.max(-room, beats);
     if (d === 0) return;
     this.edit(() => {
-      for (const n of sel) n.start += d;
+      if (this.clips) this.take(this.clips.moved(sel, d));
+      else for (const n of sel) n.start += d;
     });
   }
 
@@ -729,12 +737,15 @@ export class PianoRoll {
     const sel = this.selection();
     if (!sel.length) return;
     this.clipboard = sel.map((n) => ({ ...n, pitch: this.pitchToKey ? this.pitchToKey(n.pitch) : n.pitch }));
+    this.clipboardTempo = this.clips?.tempo();
     if (cut) this.deleteSelected();
   }
 
   /** Pastes at the playhead (or the start of the view). */
   paste(): void {
     if (!this.clipboard.length) return;
+    // (Clips on a track of notes would be silent notes, notes on an audio track clips of nothing.)
+    if (this.clipboard.some((n) => !!n.clip !== !!this.clips)) return this.onPasteRefused();
     const from = Math.min(...this.clipboard.map((n) => n.start));
     const at = snap(this.playhead ?? this.scrollBeat, this.grid);
     // Keys back to this track's rows (or pitches); a drum this track has no row for is left out.
@@ -744,7 +755,7 @@ export class PianoRoll {
       .map((n) => ({ ...n, pitch: this.clampP(n.pitch) }));
     if (!here.length) return;
     this.edit(() => {
-      const copies = shifted(here, at - from, 0).map((n) => ({ ...n, pitch: this.clampP(n.pitch) }));
+      const copies = (this.clips ? shifted(this.clips.moved(here, at - from, this.clipboardTempo), 0, 0) : shifted(here, at - from, 0)).map((n) => ({ ...n, pitch: this.clampP(n.pitch) }));
       this.notesList.push(...copies);
       this.selected = new Set(copies.map((n) => n.id));
     });
@@ -1289,7 +1300,8 @@ export class PianoRoll {
         const earliest = Math.min(...[...d.orig.values()].map((n) => n.start));
         dBeat = Math.max(-earliest, dBeat);
         const dPitch = this.pitchAt(y) - this.pitchAt(d.y);
-        for (const n of this.notesList) {
+        if (this.clips) this.take(this.clips.moved([...d.orig.values()], dBeat));
+        else for (const n of this.notesList) {
           const o = d.orig.get(n.id);
           if (!o) continue;
           n.start = o.start + dBeat;

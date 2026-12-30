@@ -8,7 +8,7 @@
 import type { EngineClient } from "../audio/engineClient";
 import { keep, kept } from "../audio/store";
 import { aimLines, aimTrack, refTrack } from "../daw/aims";
-import { attackInSong, barFor, barsBetween, bpmOf, fitSong, HAND_SEC, roundBpm, setTempoKeepingClips, SOUND_SEC } from "../daw/fitTempo";
+import { attackInSong, barFor, barsBetween, bpmOf, fitSong, HAND_SEC, movedClips, roundBpm, setTempoKeepingClips, SOUND_SEC } from "../daw/fitTempo";
 import { addMark, asRecorded, clipEnd, clipRate, clipSec, cutAtSounds, headBeat, markPlaces, marksToGrid, moveMark, removeMark, slideMark, splitClip, stretchClips, trimClip, withHead, withRate } from "../daw/clips";
 import { FINENESS, soundHeads, type Fineness, type SoundHead } from "../analysis/soundHeads";
 import { sourceAt, stretches } from "../song/warp";
@@ -344,8 +344,8 @@ export class RollPanel {
   onDensify: () => void = () => {};
   /** 高音を足す: the page renders and measures the song, then calls applyAir. */
   onAir: () => void = () => {};
-  /** 場面の強弱を付ける: how loud each scene is as the song plays it without the master volume line (null: could not be measured now). */
-  onMeasureScenes: (scenes: readonly Scene[]) => Promise<number[] | null> = async () => null;
+  /** 場面の強弱を付ける: how loud each scene is as the song plays it without the master volume line (null: it has none; "busy": something else is rendering). */
+  onMeasureScenes: (scenes: readonly Scene[]) => Promise<number[] | null | "busy"> = async () => null;
   readonly exportStatus = el("p", { className: "fine", role: "status" });
 
   private project: Project = emptyProject();
@@ -871,6 +871,9 @@ export class RollPanel {
     });
 
     this.roll.onChange = (notes) => this.changed(notes);
+    this.roll.onPasteRefused = () => {
+      this.info.textContent = this.track.kind === "audio" ? "コピーしてあるのは音符です。音声トラックには貼り付けられません。" : "コピーしてあるのは音声のクリップです。音声トラックを選んでから貼り付けてください。";
+    };
     this.roll.onUndoKey = (redo) => (redo ? this.redo() : this.undo());
     this.roll.onMenu = (x, y, note, beat, mark) => this.openMenu(x, y, note, beat, mark);
     this.roll.onCutKey = () => this.slice();
@@ -1238,7 +1241,7 @@ export class RollPanel {
           button("まとめて自動ミックス", "small primary", () => this.onAutoMixAll(), "トラック名(名前のないものだけ)→ パン(真ん中のままのトラックだけ)→ トラックの EQ → キックに合わせて沈める → 残響 → 和音・伴奏を広げる → メロディにディレイ → 厚み → 音量 → マスター EQ → 高音を足す → 広がり → 密度を上げる → 場面の強弱 を、この順で続けて行い、最後に診断を出します(「自分で入れた FX も整える」がオンなら、マスターのコンプも外します。自分で引いたマスター音量の線は変えません)。下の設定を使います。それぞれ「元に戻す」で 1 段ずつ戻せます"),
           button("ミックスを診断する", "small", () => this.onDiagnose(), "トラックを 1 本ずつと曲全体を書き出して、聞こえの大きさ・ピーク・気になる点を一覧にします(設定は変えません)"),
           button("密度を上げる", "small", () => this.onDensify(), "市販の曲に比べて音が薄い・ピークばかり高いときに。曲を書き出して測り、飛び出したピーク(ドラムの頭など)だけを丸める高さを決めて、マスターの「ピークを丸める」に入れます(ピークと聞こえの大きさの差を 12 dB まで、最大でもいちばん高いピークの 5 dB 下から)。再生でも書き出しでも効きます。音量や EQ を大きく変えたら押し直してください。元に戻すで戻せます。「まとめて自動ミックス」には入っていません"),
-          button("場面の強弱を付ける", "small", () => void this.autoDynamics(), "曲全体の音量が一定に聞こえるときに。小節ごとに、鳴っているトラックの数・長さ・強さから厚みを測って場面に分け、薄い場面(鳴っているトラックが少ない所)を、設定の「強弱」の深さ(控えめ 最大 3 dB、強め 最大 5 dB)まで下げる「マスター音量の線」を引きます。曲を書き出して場面ごとの大きさも測り、音数が減ってもとから静かな場面は、足りないぶんだけ下げます。厚い場面の頭には 1 拍前から戻ります。パートの頭の 3 小節までで一部のトラックが遅れて入る所は、そのパートと同じ音量のままにします。今あるマスター音量の線は置き換えます(元に戻すで戻せます)。「まとめて自動ミックス」の中でも行いますが、そこでは自分で引いた線は置き換えません"),
+          button("場面の強弱を付ける", "small", () => void this.autoDynamics().catch((error: unknown) => (this.info.textContent = `途中で止まりました: ${error instanceof Error ? error.message : error}。もう一度押してみてください。`)), "曲全体の音量が一定に聞こえるときに。小節ごとに、鳴っているトラックの数・長さ・強さから厚みを測って場面に分け、薄い場面(鳴っているトラックが少ない所)を、設定の「強弱」の深さ(控えめ 最大 3 dB、強め 最大 5 dB)まで下げる「マスター音量の線」を引きます。曲を書き出して場面ごとの大きさも測り、音数が減ってもとから静かな場面は、足りないぶんだけ下げます。厚い場面の頭には 1 拍前から戻ります。パートの頭の 3 小節までで一部のトラックが遅れて入る所は、そのパートと同じ音量のままにします。今あるマスター音量の線は置き換えます(元に戻すで戻せます)。「まとめて自動ミックス」の中でも行いますが、そこでは自分で引いた線は置き換えません"),
         ]),
         el("div", { className: "row tight automix-settings" }, [
           el("label", { className: "inline fine", title: "マスター EQ で寄せる音域の形。標準 / 電子音・ボカロ系は低音と高音が多め / 生楽器系はなだらか" }, ["音域の目安 ", this.balanceSelect]),
@@ -1741,13 +1744,16 @@ export class RollPanel {
     const moved = trimClips(this.project.tracks, material, from, this.project);
     // (The undo history too: a step back must not bring clips back to where the cut-away audio was.)
     const shift = (json: string) => {
-      const state = JSON.parse(json) as { tracks?: unknown };
-      return trimClips(state.tracks, material, from, this.project) ? JSON.stringify(state) : json;
+      // (In its own tempo: the step back may be to before the BPM was changed.)
+      const state = JSON.parse(json) as { tracks?: unknown; bpm: number; tempos: TempoChange[] };
+      return trimClips(state.tracks, material, from, { bpm: state.bpm, tempos: state.tempos }) ? JSON.stringify(state) : json;
     };
     this.undoStack = this.undoStack.map(shift);
     this.redoStack = this.redoStack.map(shift);
     this.lastState = shift(this.lastState);
     if (moved) {
+      // (The roll draws copies of its own: the next edit there would put the old places back.)
+      if (this.track.kind === "audio") this.showTrackInRoll();
       this.reload();
       this.scheduleSave();
     }
@@ -1786,16 +1792,42 @@ export class RollPanel {
       only.instrument = edited;
       this.scheduleSave();
     }
-    // A cut that is gone (removed on the sampling side): the track plays nothing. (An audio track names a material, not a cut.)
-    for (const t of this.project.tracks) {
-      if (playsCut(t) && !options.some((o) => o.id === t.instrument)) t.instrument = null;
-      // (A 音階セット's name whose cut is gone has none.)
-      if (t.chop.slots.some((s) => s !== null && !options.some((o) => o.id === s))) t.chop.slots = t.chop.slots.map((s) => (s !== null && options.some((o) => o.id === s) ? s : null));
-    }
+    this.followCuts();
     this.renderTracks();
     this.showRoot();
     this.showFades();
     if (this.track.kind === "drum") this.roll.setRows(this.rowKeys.map((k) => this.rowLabel(k)));
+  }
+
+  /** What tracks played that is gone, by track (and 音階セット name): back with it (the sampling side's 「元に戻す」). */
+  private readonly lostCuts = new Map<string, string>();
+
+  /**
+   * A cut that is gone (removed on the sampling side): the track plays nothing, and a 音階セット's name has none. One that
+   * is there again: they play it again, unless something else was chosen meanwhile. (An audio track names a material, not a cut.)
+   */
+  private followCuts(): void {
+    const there = new Set(this.options.map((o) => o.id));
+    let back = false;
+    const follow = (key: string, id: string | null): string | null => {
+      if (id !== null && !there.has(id)) {
+        this.lostCuts.set(key, id);
+        return null;
+      }
+      const lost = this.lostCuts.get(key);
+      if (lost === undefined || (id === null && !there.has(lost))) return id;
+      this.lostCuts.delete(key);
+      if (id !== null) return id;
+      back = true;
+      return lost;
+    };
+    for (const t of this.project.tracks) {
+      if (playsCut(t) || (t.kind === "melodic" && t.instrument === null)) t.instrument = follow(t.id, t.instrument);
+      if (t.chop.slots.some((s, i) => s !== null || this.lostCuts.has(`${t.id}:${i}`))) t.chop.slots = t.chop.slots.map((s, i) => follow(`${t.id}:${i}`, s));
+    }
+    if (!back) return;
+    this.reload();
+    this.scheduleSave();
   }
 
   private applyProject(): void {
@@ -1890,7 +1922,8 @@ export class RollPanel {
     this.stop();
     const { kit, materials, editing, loop } = this.project;
     this.project = { ...sanitizeProject({ ...JSON.parse(json), kit, materials, editing, loop }), kit, materials, editing, loop };
-    // (A material taken out of the song since: its tracks play nothing, as they did when it went.)
+    // (A material or a cut taken out of the song since: its tracks play nothing, as they did when it went.)
+    this.followCuts();
     const present = new Set(materials.map((m) => m.id));
     for (const t of this.project.tracks) {
       if (t.instrument?.includes("/") && !present.has(t.instrument.split("/")[0])) t.instrument = null;
@@ -2154,6 +2187,8 @@ export class RollPanel {
           setHead: (n, at) => withHead(n, at, this.project),
           crossfade: t.crossfade === true,
           sec: (beat) => beatsToSec(beat, this.project),
+          moved: (clips, beats, was) => movedClips(clips, beats, this.project, was),
+          tempo: () => ({ bpm: this.project.bpm, tempos: this.project.tempos.map((c) => ({ ...c })) }),
           wave: (n) => {
             const r = n.clip ? this.recordingOf(n.clip.material) : null;
             return r?.channels.length ? { peaks: peaksOf(r.channels[0]), sampleRate: r.sampleRate } : null;
@@ -2453,7 +2488,7 @@ export class RollPanel {
       const at = Math.round(head / grid) * grid;
       line = head - was < 1e-6 ? line : at <= line + 1e-6 ? line + grid : at;
       was = head;
-      return { ...n, start: Math.max(0, n.start + line - head) };
+      return movedClips([n], line - head, this.project)[0];
     });
     this.roll.putClips(now);
     this.info.textContent = now.length ? `${now.length} 個のクリップをグリッドへ寄せました。` : "クリップがありません。";
@@ -2741,10 +2776,13 @@ export class RollPanel {
   }
 
   /** New gains from 音量を合わせる (null: left), applied as one step to undo. */
-  applyGains(gains: readonly (number | null)[], reference: number, loweredDb = 0): void {
+  applyGains(gains: readonly (number | null)[], reference: number, loweredDb = 0, measured: readonly Track[] = this.project.tracks): void {
     let moved = 0;
-    this.project.tracks.forEach((t, i) => {
+    measured.forEach((was, i) => {
       const g = gains[i];
+      // (The track that was measured, wherever it stands now — gone, or its fader moved meanwhile: left.)
+      const t = this.project.tracks.find((x) => x.id === was.id);
+      if (!t || t.gain !== was.gain) return;
       if (g === null || g === undefined || Math.abs(20 * Math.log10(Math.max(1e-6, g) / Math.max(1e-6, t.gain))) < 0.1) return;
       t.gain = g;
       this.syncMix(t);
@@ -2753,18 +2791,26 @@ export class RollPanel {
     });
     this.scheduleSave();
     this.commit();
-    const ref = this.project.tracks[reference];
+    const ref = measured[reference];
     this.info.textContent = moved
       ? `${moved} 本のトラックの音量を、「${ref?.name ?? "?"}」(基準)に対する役割ごとの目安に合わせました。${loweredDb > 0.05 ? `音量の上限まで上げても届かないトラックがあったので、基準も含めて全体を ${loweredDb.toFixed(1)} dB 下げてあります(足りない分はマスターや書き出しの音量で)。` : "基準は動かしていません。"}「元に戻す」で戻せます。`
       : "音量を動かすトラックはありませんでした(測れる音のあるトラックがないか、すでに目安どおりです)。";
   }
 
-  /** New effects for some tracks (null: left), applied as one step to undo, and what was done said. */
-  applyTrackFx(fxs: readonly (FxSettings | null)[], message: string): void {
-    this.project.tracks.forEach((t, i) => {
+  /**
+   * New effects for some tracks (null: left), applied as one step to undo, and what was done said. `measured`: the
+   * tracks as they were when this was worked out — each is found by its id, and only what was worked out is changed
+   * on it: a knob turned while the song was being measured stays as it was turned.
+   */
+  applyTrackFx(fxs: readonly (FxSettings | null)[], message: string, measured: readonly Track[] = this.project.tracks): void {
+    measured.forEach((was, i) => {
       const fx = fxs[i];
-      if (!fx) return;
-      t.fx = fx;
+      const t = this.project.tracks.find((x) => x.id === was.id);
+      if (!fx || !t) return;
+      const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+      const next = { ...t.fx } as Record<keyof FxSettings, unknown>;
+      for (const k of Object.keys(fx) as (keyof FxSettings)[]) if (!same(fx[k], was.fx[k]) && same(t.fx[k], was.fx[k])) next[k] = fx[k];
+      t.fx = next as FxSettings;
       this.client.setTrackMix(t.id, this.mixOf(t));
     });
     this.renderTracks();
@@ -2927,7 +2973,13 @@ export class RollPanel {
    */
   async autoDynamics(keepOwn = false): Promise<void> {
     let p = this.project;
-    const mine = p.masterAutoScenes && p.masterAuto.length > 0;
+    let mine = p.masterAutoScenes && p.masterAuto.length > 0;
+    /** A line of the user's own that is to stay. */
+    const ownStays = () => {
+      if (!keepOwn || !p.masterAuto.length || mine) return false;
+      this.info.textContent = "マスター音量の線は自分で引いてあるので、そのままにしました(自動の線に置き換えるには「場面の強弱を付ける」を押します)。";
+      return true;
+    };
     const set = (line: BeatPoint[]) => {
       p.masterAuto = line;
       p.masterAutoScenes = line.length > 0;
@@ -2936,10 +2988,7 @@ export class RollPanel {
       this.scheduleSave();
       this.commit();
     };
-    if (keepOwn && p.masterAuto.length && !mine) {
-      this.info.textContent = "マスター音量の線は自分で引いてあるので、そのままにしました(自動の線に置き換えるには「場面の強弱を付ける」を押します)。";
-      return;
-    }
+    if (ownStays()) return;
     if (p.dynamics === "off") {
       if (mine) set([]);
       this.info.textContent = `「強弱」が「なし」なので、マスター音量の線は引いていません${mine ? "(前に自動で引いた線を消しました)" : ""}。`;
@@ -2950,7 +2999,14 @@ export class RollPanel {
     const drawn = scenes(barThickness(heard.map((t) => t.notes), p.beatsPerBar), DYNAMICS_DB[p.dynamics]);
     // (A scene the arrangement already makes quieter is brought down only by what is missing.)
     const lufs = drawn.some((s) => s.db < 0) ? await this.onMeasureScenes(drawn) : null;
+    if (lufs === "busy") {
+      this.info.textContent = "ほかの書き出しや計測の途中です。終わってからもう一度押してください。";
+      return;
+    }
+    // (The song as it is by now: a line may have been drawn, or undone, while it was measured.)
     p = this.project;
+    mine = p.masterAutoScenes && p.masterAuto.length > 0;
+    if (ownStays()) return;
     const list = lufs ? easeScenes(drawn, lufs) : drawn;
     const wanted = drawn.reduce((n, s) => n + (s.db < 0 ? 1 : 0), 0);
     const eased = lufs !== null && JSON.stringify(list.map((s) => [s.from, s.db])) !== JSON.stringify(drawn.map((s) => [s.from, s.db]));
@@ -3061,15 +3117,24 @@ export class RollPanel {
   /** 密度を上げる: the measured rounding set on the master (one step to undo), or why nothing was set. */
   applyDensity(rounding: Rounding | null, plr: number | null, target: number): void {
     if (!rounding) {
-      this.info.textContent =
-        plr === null
-          ? "曲に音がありませんでした(ミュートやソロも確かめてください)。"
-          : `ピークと聞こえの大きさの差はすでに ${plr.toFixed(1)} dB で、目安(${target} dB)以内です。丸める必要はありませんでした。`;
+      if (plr === null) {
+        this.info.textContent = "曲に音がありませんでした(ミュートやソロも確かめてください)。";
+        return;
+      }
+      // (Measured without the rounding there is: one this step put in is not wanted any more; one of the user's own is said.)
+      const { on, auto } = this.project.masterFx.clip;
+      if (on && auto) {
+        this.updateMasterFx((fx) => {
+          fx.clip = { on: false, thresholdDb: fx.clip.thresholdDb };
+        }, true);
+        this.onTrackChange();
+      }
+      this.info.textContent = `ピークと聞こえの大きさの差は${on ? "、丸めなくても" : "すでに"} ${plr.toFixed(1)} dB で、目安(${target} dB)以内です。${!on ? "丸める必要はありませんでした。" : auto ? "前に自動で入れた「ピークを丸める」は外しました。" : "マスターの「ピークを丸める」は今も入っているので、要らなければマスターの FX で切ってください。"}`;
       return;
     }
     this.updateMasterFx((fx) => {
-      fx.clip = { on: true, thresholdDb: rounding.thresholdDb };
-    });
+      fx.clip = { on: true, auto: true, thresholdDb: rounding.thresholdDb };
+    }, true);
     this.onTrackChange();
     this.info.textContent = `マスターの「ピークを丸める」を ${rounding.thresholdDb.toFixed(1).replace("-", "−")} dBFS(いちばん高いピークの ${rounding.underPeakDb.toFixed(1)} dB 下)に入れました。ピークと聞こえの大きさの差: ${rounding.beforePlr.toFixed(1)} → ${rounding.afterPlr.toFixed(1)} dB${rounding.afterPlr > target + 0.3 ? `(目安の ${target} dB には届いていません。これ以上は歪みが聞こえやすいので止めています)` : ""}。${this.project.masterAuto.length ? "マスター音量の線(場面の強弱)がある曲なので、書き出した曲全体で測ると差はこれより大きく出ます(線が薄い場面を下げるぶん。この数字は線をかける前のものです)。" : ""}再生して、ドラムの頭が潰れて聞こえたらマスターの FX で高さを上げてください。「元に戻す」(Ctrl + Z)で戻せます。`;
   }
@@ -3493,6 +3558,7 @@ export class RollPanel {
         instrument.value = t.instrument ?? "";
         instrument.addEventListener("change", () => {
           t.instrument = instrument.value || null;
+          this.lostCuts.delete(t.id);
           // (音階セット: no portamento — a slide cannot go from one recording to another.)
           if (t.kind === "melodic" && t.instrument === CHOP) t.glide = 0;
           this.reload();
@@ -4062,7 +4128,7 @@ export class RollPanel {
       el("hr"),
       item("1 オクターブ上げる", () => this.roll.transposeSelected(12), sel > 0 && this.track.kind === "melodic"),
       item("1 オクターブ下げる", () => this.roll.transposeSelected(-12), sel > 0 && this.track.kind === "melodic"),
-      item("クオンタイズ", () => this.quantize(), this.roll.notes.length > 0),
+      this.track.kind === "audio" ? item("グリッドへ寄せる", () => this.clipsToGrid(), this.roll.notes.length > 0) : item("クオンタイズ", () => this.quantize(), this.roll.notes.length > 0),
       item("再生位置でスライス", () => this.slice(), this.roll.notes.length > 0),
       item(`一括変更…(${sel ? `選んだ ${sel} 個` : "すべて"})`, () => this.openBatch(clientX, clientY), this.roll.notes.length > 0),
     );
@@ -4285,6 +4351,8 @@ export class RollPanel {
     change(fx);
     const air = this.project.masterFx.air;
     if (!byAuto && fx.air.auto && (air.on !== fx.air.on || air.amount !== fx.air.amount)) delete fx.air.auto;
+    const { clip } = this.project.masterFx;
+    if (!byAuto && fx.clip.auto && (clip.on !== fx.clip.on || clip.thresholdDb !== fx.clip.thresholdDb)) delete fx.clip.auto;
     this.project.masterFx = fx;
     this.client.setMasterFx(fx);
     this.scheduleSave();

@@ -167,11 +167,20 @@ try {
   await settle();
   check((await stored()).includes(`audio:${mine}`), "the sound it replaced is still held");
   const back = page.locator("button", { hasText: "取り込みを元に戻す" });
+  // (Another tab opened since lets the replaced recording go: taking the import back keeps it again.)
+  await page.evaluate((key) => new Promise<void>((ok) => {
+    const open = indexedDB.open("easysampler", 1);
+    open.onsuccess = () => {
+      const t = open.result.transaction("last", "readwrite");
+      t.objectStore("last").delete(key);
+      t.oncomplete = () => (open.result.close(), ok());
+    };
+  }), `audio:${mine}`);
   await back.click();
   await page.locator("button", { hasText: "もう一度押すと戻す" }).click();
   await row("D2").locator(".kit-name", { hasText: "my snare" }).waitFor();
   await settle();
-  check((await slot(38)).sample === mine && !(await kit()).packs && (await stored()).filter((k) => k !== `audio:${mine}`).length <= 1, "取り込みを元に戻す: the own snare is back, and nothing of the kit is kept");
+  check((await slot(38)).sample === mine && !(await kit()).packs && (await stored()).includes(`audio:${mine}`) && (await stored()).filter((k) => k !== `audio:${mine}`).length <= 1, "取り込みを元に戻す: the own snare is back, and nothing of the kit is kept");
 
   await give([{ name: "Test Kit.zip", buffer: kitZip }]);
   await bringIn();
@@ -181,6 +190,23 @@ try {
   await page.waitForTimeout(500);
   check((await hits(36))?.takes.join() === "2,2" || (await slot(36)).strikes.length === 2, "after a reload the kit is there");
   check(!(await stored()).includes(`audio:${mine}`), "and the sound it replaced is let go");
+
+  // A drum the song strikes only on the key beside it (59, which plays 51's recording): all its strengths, as in the export.
+  const partner = await page.evaluate(() => {
+    const r = (window as any).__easysampler.rollPanel;
+    const kick = r.kit.slots.find((s: any) => s.key === 36);
+    r.updateKit((k: any) => k.slots.push({ ...structuredClone(kick), key: 51 }));
+    const lite = (window as any).__hits["kit:51"].takes.join();
+    r.addTrack("drum");
+    r.track.notes = [{ id: 7001, start: 0, length: 0.5, pitch: 59, velocity: 0.5 }];
+    r.showTrackInRoll();
+    r.commit();
+    r.reload();
+    const full = (window as any).__hits["kit:51"].takes.join();
+    r.updateKit((k: any) => (k.slots = k.slots.filter((s: any) => s.key !== 51)));
+    return { lite, full };
+  });
+  check(partner.lite === "1" && partner.full === "2,2", `a note on 59, which plays 51's recording, has every strength of it (${partner.lite} → ${partner.full})`);
 
   // The project as a file: asked, and without the sounds.
   await row("C2").locator("summary", { hasText: "音作り" }).click();

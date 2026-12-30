@@ -309,15 +309,16 @@ describe("厚みを出す (design.md 81)", () => {
   };
 
   it("sets a part of notes; not the drums or a long recording, nor a track whose peaks are worked by hand", () => {
-    expect(thickenable("melodic", fx())).toBe("yes");
-    expect(thickenable("drum", fx())).toBe("kind");
-    expect(thickenable("audio", fx())).toBe("kind");
-    expect(thickenable("melodic", fx((f) => (f.compressor.on = true)))).toBe("own");
-    expect(thickenable("melodic", fx((f) => (f.limiter.on = true)))).toBe("own");
-    expect(thickenable("melodic", fx((f) => (f.clip.on = true)))).toBe("own");
+    expect(thickenable("chords", "melodic", fx())).toBe("yes");
+    expect(thickenable("chords", "drum", fx())).toBe("kind");
+    expect(thickenable("chords", "audio", fx())).toBe("kind");
+    expect(thickenable("drum", "melodic", fx())).toBe("kind"); // (a cut struck like a drum)
+    expect(thickenable("chords", "melodic", fx((f) => (f.compressor.on = true)))).toBe("own");
+    expect(thickenable("chords", "melodic", fx((f) => (f.limiter.on = true)))).toBe("own");
+    expect(thickenable("chords", "melodic", fx((f) => (f.clip.on = true)))).toBe("own");
     // Its own rounding from last time is set again; a saturation is a colour, not a hold on the peaks.
-    expect(thickenable("melodic", fx((f) => (f.clip = { on: true, auto: true, thresholdDb: -9 })))).toBe("yes");
-    expect(thickenable("melodic", fx((f) => (f.saturation.on = true)))).toBe("yes");
+    expect(thickenable("chords", "melodic", fx((f) => (f.clip = { on: true, auto: true, thresholdDb: -9 })))).toBe("yes");
+    expect(thickenable("chords", "melodic", fx((f) => (f.saturation.on = true)))).toBe("yes");
   });
 
   it("measures the track at its rounding: nothing after it in the chain or on the way to the mix", () => {

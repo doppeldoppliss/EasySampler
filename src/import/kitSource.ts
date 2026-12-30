@@ -228,8 +228,10 @@ async function struck(regions: readonly Region[], velocity: number, read: (sampl
   const longest = keep.seconds + 1;
   const byRate = new Map<number, { sides: Float32Array[]; at: number }[]>();
   for (const r of regions) {
+    if ((r.delay ?? 0) >= keep.seconds) continue; // (after all that is kept of a hit)
     const audio = await read(r.sample);
-    const rate = audio.sampleRate * 2 ** (r.cents / 1200);
+    // (Within reason: a damaged file can ask for a hundred million samples a second.)
+    const rate = Math.max(sampleRate / 64, Math.min(sampleRate * 16, audio.sampleRate * 2 ** (r.cents / 1200)));
     const most = Math.ceil(longest * rate);
     const from = Math.min(audio.channels[0].length, r.offset ?? 0);
     const to = r.end ? Math.min(audio.channels[0].length, r.end) : audio.channels[0].length;

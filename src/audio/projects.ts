@@ -100,12 +100,13 @@ function ownedIds(data: unknown): string[] {
 
 /**
  * A stored project with its materials under new ids: the list, the one being
- * edited, and every track / drum row that plays one of their cuts.
+ * edited, every track / drum row that plays one of their cuts, and the audio tracks' clips (which name the recording itself).
  */
 export function remapMaterials(data: unknown, map: ReadonlyMap<string, string>): unknown {
   const copy = structuredClone(data) as Record<string, unknown>;
   const moved = (instrument: unknown) => {
-    if (typeof instrument !== "string" || !instrument.includes("/")) return instrument;
+    if (typeof instrument !== "string") return instrument;
+    if (!instrument.includes("/")) return map.get(instrument) ?? instrument; // (an audio track's)
     const [material, cut] = instrument.split("/");
     return map.has(material) ? `${map.get(material)}/${cut}` : instrument;
   };
@@ -123,6 +124,11 @@ export function remapMaterials(data: unknown, map: ReadonlyMap<string, string>):
       // (音階セット: the cut of each note name.)
       const chop = t.chop as { slots?: unknown[] } | undefined;
       if (Array.isArray(chop?.slots)) chop.slots = chop.slots.map(moved);
+      if (Array.isArray(t.notes)) {
+        for (const n of t.notes as { clip?: Record<string, unknown> }[]) {
+          if (typeof n?.clip?.material === "string" && map.has(n.clip.material)) n.clip = { ...n.clip, material: map.get(n.clip.material) };
+        }
+      }
       if (Array.isArray(t.pads)) for (const p of t.pads as Record<string, unknown>[]) p.instrument = moved(p.instrument);
     }
   }
@@ -138,7 +144,10 @@ export async function duplicateProject(id: string, name: string): Promise<Projec
   const map = new Map(ownedIds(data).map((m) => [m, newMaterialId()]));
   for (const [from, to] of map) {
     const audio = await kept(`audio:${from}`);
-    if (audio !== undefined) await keep(`audio:${to}`, audio);
+    if (audio === undefined || (await keep(`audio:${to}`, audio))) continue;
+    // (No room: no copy at all rather than one with sounds missing.)
+    for (const made of map.values()) await forget(`audio:${made}`);
+    return null;
   }
   return createProject(name, remapMaterials(data, map));
 }

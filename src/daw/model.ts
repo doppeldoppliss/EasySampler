@@ -1093,9 +1093,11 @@ export function trimClips(tracks: unknown, material: string, from: number, tempo
       kept.push(n);
       if (n?.clip?.material !== material || typeof n.clip.offset !== "number") continue;
       moved++;
+      // (Its own from here on: a copied clip shares the settings of the one it was copied from.)
+      n.clip = { ...n.clip };
       // (In the song's time: a clip at another speed plays that much of its recording sooner or later.)
       const warp = tempo !== undefined && typeof n.start === "number" ? warpOf(n as Note, tempo) : null;
-      const gone = warp ? timeOf(warp, from) : from - n.clip.offset;
+      const gone = warp ? timeOf(warp, from) : from - (n.clip.offset as number);
       // A clip that began in the part cut away: what it played there is gone, so it starts that much later (in the
       // song's time), from the recording's new start — it stays where its sound was. Nothing left of it: it goes.
       if (gone > 0 && tempo !== undefined && typeof n.start === "number" && typeof n.length === "number") {
@@ -1120,7 +1122,7 @@ export function trimClips(tracks: unknown, material: string, from: number, tempo
         n.clip.head -= from;
         if (n.clip.head < 0) delete n.clip.head;
       }
-      n.clip.offset = Math.max(0, n.clip.offset - from);
+      n.clip.offset = Math.max(0, (n.clip.offset as number) - from);
     }
     if (kept.length !== t.notes.length) t.notes = kept;
   }

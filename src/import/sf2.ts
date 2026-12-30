@@ -159,7 +159,7 @@ export function readSf2(sf2: Sf2, choice: string): Omit<KitSource, "licence"> {
       const high = Math.min(v1[1], v2[1]);
       for (let key = Math.max(k1[0], k2[0]); key <= Math.min(127, k1[1], k2[1]); key++) {
         let drum = drums.get(key);
-        if (!drum) drums.set(key, (drum = { id: `key${key}`, label: s.name.replace(/[\s_-]*(L|R|left|right)$|\((L|R)\)$/i, "") || instrument.name, key, regions: [] }));
+        if (!drum) drums.set(key, (drum = { id: `key${key}`, label: withoutSide(s.name) || instrument.name, key, regions: [] }));
         drum.regions.push(regionOf(s, iz.plays!, get, key, low, high));
       }
     }
@@ -170,6 +170,9 @@ export function readSf2(sf2: Sf2, choice: string): Omit<KitSource, "licence"> {
     read: (id) => sampleOf(sf2, Number(id)),
   };
 }
+
+/** A recording's name without which side of a pair it is: "Snare L", "Snare(R)", "SnareL" — but not Cowbell's or Floor's last letter. */
+export const withoutSide = (name: string): string => name.replace(/[\s_-]+(L|R|left|right)$|\s*\((L|R)\)$/i, "").replace(/([a-z0-9])(L|R|Left|Right)$/, "$1");
 
 function regionOf(s: Sample, id: number, get: (gen: number) => number, key: number, low: number, high: number): Region {
   const struck = get(46) >= 0 ? get(46) : key;
@@ -212,5 +215,5 @@ async function sampleOf(sf2: Sf2, id: number): Promise<FileAudio> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const out = new Float32Array(bytes.length >> 1);
   for (let i = 0; i < out.length; i++) out[i] = view.getInt16(2 * i, true) / 32768;
-  return { channels: [out], sampleRate: s.rate || 44100 };
+  return { channels: [out], sampleRate: s.rate >= 1000 && s.rate <= 400_000 ? s.rate : 44100 };
 }

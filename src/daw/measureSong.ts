@@ -7,6 +7,8 @@ import { earPattern, type EarPattern } from "../audio/ear";
 import { lowPunchDb } from "../audio/punch";
 import { bandSpectrum } from "../fx/balance";
 import { roundingFor, type Rounding } from "../fx/clip";
+import { limiterFor, shapeFor, type FinishLevel, type LimitResult, type Shaper, type ShapeResult } from "../fx/finish";
+import type { FxSettings } from "../instrument/types";
 import type { RenderedSong } from "./songRender";
 
 export interface RenderMeasure {
@@ -25,6 +27,9 @@ export interface RenderMeasure {
   sideUpDb: number;
   /** Asked for with `rounding`: where a soft clip would start to bring the peak that near the loudness (null: none needed). */
   rounding?: Rounding | null;
+  /** Asked for with `shape`: the master's transient, compressor and saturation; with `limit`: its limiter (fx/finish.ts). */
+  shape?: ShapeResult;
+  limit?: LimitResult | "over" | null;
   /** Asked for with `ear`: the excitation in both ears (audio/ear.ts). */
   ear?: EarPattern;
   /** Asked for with `punch`: how hard the kick hits through the rest (audio/punch.ts, dB). */
@@ -42,6 +47,10 @@ export interface RoundingAsk {
 /** What a measuring job may also work out. */
 export interface MeasureAsk {
   rounding?: RoundingAsk;
+  /** (The song rendered without its master, which is given here.) */
+  shape?: { fx: FxSettings; level: FinishLevel; set: readonly Shaper[] };
+  /** (The song rendered through its master but for the limiter.) */
+  limit?: FinishLevel;
   ear?: boolean;
   punch?: boolean;
   /** Stretches of the song, [from, to) in seconds, whose own loudness is wanted. */
@@ -61,6 +70,8 @@ export function measureSong(song: RenderedSong, ask: MeasureAsk = {}): RenderMea
     bands: bandSpectrum(song.channels, song.sampleRate),
     ...stereoImage(l, r, song.sampleRate),
     ...(ask.rounding ? { rounding: roundingFor(l, r, song.sampleRate, ask.rounding.targetPlr, ask.rounding.maxUnderPeakDb) } : {}),
+    ...(ask.shape ? { shape: shapeFor([l, r], song.sampleRate, ask.shape.fx, ask.shape.level, ask.shape.set) } : {}),
+    ...(ask.limit ? { limit: limiterFor([l, r], song.sampleRate, ask.limit) } : {}),
     ...(ask.ear ? { ear: earPattern(l, r, song.sampleRate) } : {}),
     ...(ask.spans
       ? {

@@ -7,6 +7,7 @@
 
 import { DEFAULT_FX, type FxSettings } from "../instrument/types";
 import { BAND_HZ } from "../fx/balance";
+import type { FinishLevel } from "../fx/finish";
 import type { Note } from "./model";
 import type { Role } from "./roles";
 
@@ -425,6 +426,9 @@ export function punchAttack(tried: readonly { attackDb: number; punchDb: number 
   const most = up[up.length - 1];
   return most && most.punchDb >= none.punchDb + 0.5 ? most.attackDb : 0;
 }
+
+/** 仕上げ (design.md 119): how much of the master's compressor, saturation, transient and limiter is asked for (fx/finish.ts). */
+export type Finish = "off" | FinishLevel;
 
 // ------------------------------------------------------------ air on the master (design.md 117)
 

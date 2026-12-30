@@ -90,7 +90,7 @@ try {
         seconds: (performance.now() - t0) / 1000,
         tracks: p.tracks.map((t: any) => ({ echo: t.fx.delay.on && t.fx.delay.auto ? t.fx.delay.mix : null, wide: t.fx.chorus.on && t.fx.chorus.auto ? t.fx.chorus.mix : null, thick: t.fx.clip.on && t.fx.clip.auto ? t.fx.clip.thresholdDb : null, name: t.name, db: 20 * Math.log10(t.gain), pan: t.pan, eq: t.fx.eq.on ? `${t.fx.eq.lowCutHz}/${t.fx.eq.midDb}@${Math.round(t.fx.eq.midHz)}` : "off", duck: t.fx.duck.on ? t.fx.duck.depthDb : 0, room: t.fx.reverb.on ? t.fx.reverb.mix : 0, attack: t.fx.transient.on ? t.fx.transient.attackDb : 0 })),
         kit: p.kit.slots.map((k: any) => `${k.key} ×${k.gain}${k.fx?.transient.on ? ` attack +${k.fx.transient.attackDb}${k.fx.transient.auto ? " (auto)" : ""}` : ""}`).join(", "),
-        master: { eq: `cut ${p.masterFx.eq.lowCutHz}/${p.masterFx.eq.lowDb}@${p.masterFx.eq.lowHz}/${p.masterFx.eq.midDb}@${Math.round(p.masterFx.eq.midHz)}/${p.masterFx.eq.highDb}`, width: p.masterFx.width.on ? p.masterFx.width.side : 1, clip: p.masterFx.clip.on ? p.masterFx.clip.thresholdDb : null, air: p.masterFx.air.on ? `${p.masterFx.air.amount}${p.masterFx.air.auto ? " auto" : ""}` : "off", line: `${p.masterAutoScenes ? "auto " : ""}${JSON.stringify(p.masterAuto)}` },
+        master: { eq: `cut ${p.masterFx.eq.lowCutHz}/${p.masterFx.eq.lowDb}@${p.masterFx.eq.lowHz}/${p.masterFx.eq.midDb}@${Math.round(p.masterFx.eq.midHz)}/${p.masterFx.eq.highDb}`, width: p.masterFx.width.on ? p.masterFx.width.side : 1, clip: p.masterFx.clip.on ? p.masterFx.clip.thresholdDb : null, finish: ["transient", "compressor", "saturation", "limiter"].map((g) => { const { on, auto, ...v } = p.masterFx[g]; return on ? `${g}${auto ? " auto" : ""} ${Object.values(v).join("/")}` : `${g} off`; }).join(", "), air: p.masterFx.air.on ? `${p.masterFx.air.amount}${p.masterFx.air.auto ? " auto" : ""}` : "off", line: `${p.masterAutoScenes ? "auto " : ""}${JSON.stringify(p.masterAuto)}` },
       };
     });
   const once = await run();
@@ -134,6 +134,13 @@ try {
   if (!/「エア」を \d+% で入れました|目安の範囲です|入れていません/.test(airSaid)) fail(`the air step said: "${airSaid}"`);
   if (/で入れました/.test(airSaid) !== / auto$/.test(once.master.air)) fail(`the master's air (${once.master.air}) does not match what was said: "${airSaid}"`);
   console.log(`✓ 高音: air ${once.master.air} — ${airSaid.slice(0, 60)}`);
+  // マスターを仕上げる (design.md 119): what it says it put on is on, marked its own, with the limiter last.
+  const finishSaid = step("仕上げ");
+  const pressSaid = step("音圧");
+  for (const [g, word] of [["transient", "トランジェント: アタック"], ["compressor", "コンプ: \\d"], ["saturation", "サチュレーション\\(真空管\\): \\d"]])
+    if (new RegExp(word).test(finishSaid) !== once.master.finish.includes(`${g} auto`)) fail(`the master's ${g} does not match what was said: ${once.master.finish} — "${finishSaid}"`);
+  if (!/saturation auto/.test(once.master.finish) || !/limiter auto/.test(once.master.finish)) fail(`the master was not finished: ${once.master.finish} — "${finishSaid}" "${pressSaid}"`);
+  console.log(`✓ 仕上げ: ${once.master.finish}`);
   const echoSaid = step("ディレイ\\(メロディ\\)");
   if (!echoSaid) fail("the delay step said nothing");
   const echoed = (once.tracks as { name: string; echo: number | null; room: number }[]).filter((t) => t.echo !== null);
@@ -177,6 +184,7 @@ try {
   if (once.master.eq !== twice.master.eq) moved.push(`master EQ ${once.master.eq} → ${twice.master.eq}`);
   if (once.master.line !== twice.master.line) moved.push(`master volume line ${once.master.line} → ${twice.master.line}`);
   if (once.master.air !== twice.master.air) moved.push(`air ${once.master.air} → ${twice.master.air}`);
+  if (once.master.finish !== twice.master.finish) moved.push(`the finish ${once.master.finish} → ${twice.master.finish}`);
   if (once.master.width !== twice.master.width) moved.push(`width ${once.master.width} → ${twice.master.width}`);
   if (Math.abs((once.master.clip ?? 0) - (twice.master.clip ?? 0)) > 0.25 || (once.master.clip === null) !== (twice.master.clip === null)) moved.push(`rounding ${once.master.clip} → ${twice.master.clip} dBFS`);
   if (moved.length) fail(`a second run changed what the first set:\n  ${moved.join("\n  ")}`);
@@ -214,6 +222,33 @@ try {
   console.log(`✓ 高音を足す: ${air.first.said.slice(0, 70)} / the user's own kept / off again when not needed`);
   if (!/線を引きました|線は引きませんでした/.test(air.scenes.said)) fail(`the scenes said: "${air.scenes.said}"`);
   console.log(`✓ the thin half: ${air.scenes.said.slice(0, 110)} ${air.scenes.line}`);
+
+  // マスターを仕上げる by its own button (design.md 119): the user's own is kept, set again with 自分で入れた FX も整える, and
+  // 仕上げ なし takes out what it had put in — each press one the user can undo.
+  const finish = await page.evaluate(async () => {
+    const { rollPanel: r } = (window as unknown as { __easysampler: { rollPanel: any } }).__easysampler;
+    const press = async (end: RegExp) => {
+      r.info.textContent = "";
+      r.onFinish();
+      const t0 = performance.now();
+      while (!end.test(r.info.textContent) && performance.now() - t0 < 60_000) await new Promise((resolve) => setTimeout(resolve, 100));
+      const { transient, compressor, saturation, limiter } = r.project.masterFx;
+      return { said: r.info.textContent as string, fx: structuredClone({ transient, compressor, saturation, limiter }) };
+    };
+    const limited = /リミッター: |リミッターは自分で|リミッターだけでは/;
+    r.updateMasterFx((fx: any) => { fx.saturation = { on: true, drive: 0.4, mix: 0.5 }; fx.limiter = { on: true, gainDb: 6, ceilingDb: -2, releaseMs: 50 }; });
+    const own = await press(limited);
+    r.tidyOwnBox.checked = true;
+    const tidied = await press(limited);
+    r.tidyOwnBox.checked = false;
+    r.project.finish = "off";
+    const off = await press(/「仕上げ」が「なし」/);
+    return { own, tidied, off };
+  });
+  if (finish.own.fx.saturation.drive !== 0.4 || finish.own.fx.limiter.gainDb !== 6 || !/自分で入れてあるサチュレーション/.test(finish.own.said)) fail(`the user's own on the master was not kept: ${JSON.stringify(finish.own)}`);
+  if (!finish.tidied.fx.saturation.auto || !finish.tidied.fx.limiter.auto) fail(`整える did not set the user's own again: ${JSON.stringify(finish.tidied)}`);
+  if (Object.values(finish.off.fx).some((g: any) => g.on)) fail(`仕上げ なし left something on: ${JSON.stringify(finish.off)}`);
+  console.log(`✓ マスターを仕上げる: the user's own kept / set again when asked / off with なし — ${finish.tidied.said.slice(0, 120)}`);
 
   if (errors.length) fail(`errors were thrown:\n  ${errors.join("\n  ")}`);
   console.log("✓ no errors in the page or the workers");

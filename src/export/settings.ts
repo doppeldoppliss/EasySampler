@@ -251,6 +251,7 @@ export function sanitizeFx(raw: unknown): FxSettings {
     transient: { on: on(t), ...(t.auto === true ? { auto: true } : {}), attackDb: clamp(num(t.attackDb, d.transient.attackDb), -24, 24), sustainDb: clamp(num(t.sustainDb, d.transient.sustainDb), -24, 24) },
     compressor: {
       on: on(co),
+      ...(co.auto === true ? { auto: true } : {}),
       thresholdDb: clamp(num(co.thresholdDb, d.compressor.thresholdDb), -60, 0),
       ratio: clamp(num(co.ratio, d.compressor.ratio), 1, 20),
       attackMs: clamp(num(co.attackMs, d.compressor.attackMs), 0.1, 200),
@@ -290,7 +291,7 @@ export function sanitizeFx(raw: unknown): FxSettings {
       highHz: clamp(num(e.highHz, d.eq.highHz), 1000, 18000),
       highCutHz: clamp(num(e.highCutHz, d.eq.highCutHz), 500, 20000),
     },
-    saturation: { on: on(sa), drive: clamp(num(sa.drive, d.saturation.drive), 0, 1), mix: clamp(num(sa.mix, d.saturation.mix), 0, 1) },
+    saturation: { on: on(sa), ...(sa.auto === true ? { auto: true } : {}), drive: clamp(num(sa.drive, d.saturation.drive), 0, 1), mix: clamp(num(sa.mix, d.saturation.mix), 0, 1) },
     air: { on: on(a), ...(a.auto === true ? { auto: true } : {}), amount: clamp(num(a.amount, d.air.amount), 0, 1) },
     filter: {
       on: on(fi),
@@ -306,7 +307,7 @@ export function sanitizeFx(raw: unknown): FxSettings {
     width: { on: on(w), side: clamp(num(w.side, d.width.side), 0, 3), midDb: clamp(num(w.midDb, d.width.midDb), -24, 12), fromHz: clamp(num(w.fromHz, d.width.fromHz), 0, 8000) },
     pan: { on: on(p), depth: clamp(num(p.depth, d.pan.depth), 0, 1), beats: beats(p.beats, d.pan.beats) },
     clip: { on: on(cl), ...(cl.auto === true ? { auto: true } : {}), thresholdDb: clamp(num(cl.thresholdDb, d.clip.thresholdDb), -36, 0) },
-    limiter: { on: on(l), gainDb: clamp(num(l.gainDb, d.limiter.gainDb), 0, 24), ceilingDb: clamp(num(l.ceilingDb, d.limiter.ceilingDb), -24, 0), releaseMs: clamp(num(l.releaseMs, d.limiter.releaseMs), 5, 1000) },
+    limiter: { on: on(l), ...(l.auto === true ? { auto: true } : {}), gainDb: clamp(num(l.gainDb, d.limiter.gainDb), 0, 24), ceilingDb: clamp(num(l.ceilingDb, d.limiter.ceilingDb), -24, 0), releaseMs: clamp(num(l.releaseMs, d.limiter.releaseMs), 5, 1000) },
   };
 }
 

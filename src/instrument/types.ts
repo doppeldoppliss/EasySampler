@@ -249,13 +249,14 @@ export interface FxSettings {
   /** (`auto`: put on a drum track by まとめて自動ミックス to keep the kick's punch; editing it by hand clears it.) */
   transient: { on: boolean; auto?: boolean; attackDb: number; sustainDb: number };
   /** Compressor: above the threshold the level rises by 1/ratio; attack / release (ms); make-up gain. */
-  compressor: { on: boolean; thresholdDb: number; ratio: number; attackMs: number; releaseMs: number; makeupDb: number };
+  /** (`auto` on the master's transient, compressor, saturation and limiter: put on by マスターを仕上げる (design.md 119); editing it by hand clears it.) */
+  compressor: { on: boolean; auto?: boolean; thresholdDb: number; ratio: number; attackMs: number; releaseMs: number; makeupDb: number };
   /** EQ: low cut, low shelf, one bell, high shelf, high cut (a cut at 0 / ≥ 20 kHz is off). */
   /** (`auto` on the EQ, the reverb and the sidechain: put in by the automatic mixing, to be replaced or taken out by it; editing it by hand clears it.) */
   /** (`mid2…`: a second bell — the master EQ's fit uses both; absent in what was kept before it = flat.) */
   eq: { on: boolean; auto?: boolean; lowCutHz: number; lowDb: number; lowHz: number; midDb: number; midHz: number; midQ: number; mid2Db?: number; mid2Hz?: number; mid2Q?: number; highDb: number; highHz: number; highCutHz: number };
   /** Saturation (tube-like, asymmetric): drive 0–1, dry/wet. */
-  saturation: { on: boolean; drive: number; mix: number };
+  saturation: { on: boolean; auto?: boolean; drive: number; mix: number };
   /** Air: high-shelf lift plus a little generated top end, 0–1. */
   /** (`auto`: put on the master by 高音を足す (design.md 117); editing it by hand clears it.) */
   air: { on: boolean; auto?: boolean; amount: number };
@@ -297,7 +298,7 @@ export interface FxSettings {
   /** ピークを丸める (fx/clip.ts): a soft clip from `thresholdDb` (dBFS) up — the few peaks far over the rest rounded off. Before the sidechain and the limiter. */
   /** (`auto`: put on a track by 厚みを出す (design.md 81), to be set again or taken out by it; editing it by hand clears it.) */
   clip: { on: boolean; auto?: boolean; thresholdDb: number };
-  limiter: { on: boolean; gainDb: number; ceilingDb: number; releaseMs: number };
+  limiter: { on: boolean; auto?: boolean; gainDb: number; ceilingDb: number; releaseMs: number };
 }
 
 export const DEFAULT_FX: FxSettings = {

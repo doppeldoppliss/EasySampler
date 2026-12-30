@@ -9,7 +9,7 @@ import { sanitizeDrumize, type Drumize } from "../engine/drumize";
 import { DEFAULT_SYNTH, isSynthPreset, type SynthPreset } from "../song/backing";
 import { CHOP_NAMES } from "../song/chop";
 import type { Role } from "./roles";
-import type { Dynamics, Echo, Thick, Wide } from "./autoMix";
+import type { Dynamics, Echo, Finish, Thick, Wide } from "./autoMix";
 
 const ROLES: readonly Role[] = ["drum", "audio", "bass", "lead", "chords", "backing", "harmony"];
 import { PHRASE_END, PHRASE_START, type SeqNote } from "../song/parts";
@@ -551,6 +551,8 @@ export interface Project {
   drumsAuto: boolean;
   /** 厚み: how far 厚みを出す rounds the parts' peaks (autoMix.ts THICK; "off": not at all). */
   thick: Thick;
+  /** 仕上げ: how much マスターを仕上げる puts on the master (fx/finish.ts; "off": nothing). */
+  finish: Finish;
   /** 広がり: how wide 広げる makes the chord and backing parts with a chorus (autoMix.ts WIDE; "off": not at all). */
   wide: Wide;
   /** ディレイ: how loud the echoes of a fast melody's delay are (autoMix.ts ECHO; "off": none). */
@@ -606,7 +608,7 @@ export function roomOf(project: Pick<Project, "room">): { size: number; damping:
 }
 
 export function emptyProject(): Project {
-  return { version: 1, bpm: 120, timeSig: { num: 4, den: 4 }, beatsPerBar: 4, tracks: [newTrack("トラック 1")], materials: [], editing: null, loop: { start: 0, end: 16, on: false }, tempos: [], masterFx: structuredClone(DEFAULT_FX), masterAuto: [], room: { ...DEFAULT_ROOM }, bassLevelDb: 0, chordsLevelDb: 0, drumsLevelDb: 0, drumsAuto: true, thick: "light", wide: "light", echo: "light", dynamics: "light", masterAutoScenes: false, kit: emptyKit(), markers: [] };
+  return { version: 1, bpm: 120, timeSig: { num: 4, den: 4 }, beatsPerBar: 4, tracks: [newTrack("トラック 1")], materials: [], editing: null, loop: { start: 0, end: 16, on: false }, tempos: [], masterFx: structuredClone(DEFAULT_FX), masterAuto: [], room: { ...DEFAULT_ROOM }, bassLevelDb: 0, chordsLevelDb: 0, drumsLevelDb: 0, drumsAuto: true, thick: "light", finish: "light", wide: "light", echo: "light", dynamics: "light", masterAutoScenes: false, kit: emptyKit(), markers: [] };
 }
 
 let nextId = 1;
@@ -1057,6 +1059,7 @@ export function sanitizeProject(raw: unknown): Project {
     drumsLevelDb: num(r.drumsLevelDb, 0, -12, 12),
     drumsAuto: r.drumsAuto !== false,
     thick: (r.thick === "off" || r.thick === "strong" ? r.thick : "light") as Thick,
+    finish: (r.finish === "off" || r.finish === "strong" ? r.finish : "light") as Finish,
     wide: (r.wide === "off" || r.wide === "strong" ? r.wide : "light") as Wide,
     echo: (r.echo === "off" || r.echo === "strong" ? r.echo : "light") as Echo,
     dynamics: (r.dynamics === "off" || r.dynamics === "strong" ? r.dynamics : "light") as Dynamics,

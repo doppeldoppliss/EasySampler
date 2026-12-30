@@ -210,6 +210,20 @@ describe("強弱の効き方・音の消え方 on the track (design.md 78)", () 
   });
 });
 
+describe("仕上げ (design.md 119)", () => {
+  it("a song kept before it takes 控えめ; the setting and the marks on the master survive", () => {
+    const base = JSON.parse(JSON.stringify(emptyProject()));
+    delete base.finish;
+    expect(sanitizeProject(base).finish).toBe("light");
+    expect(sanitizeProject({ ...base, finish: "off" }).finish).toBe("off");
+    expect(sanitizeProject({ ...base, finish: "strong" }).finish).toBe("strong");
+    expect(sanitizeProject({ ...base, finish: 3 }).finish).toBe("light");
+    for (const g of ["transient", "compressor", "saturation", "limiter"]) base.masterFx[g] = { ...base.masterFx[g], on: true, auto: true };
+    const fx = sanitizeProject(base).masterFx;
+    expect([fx.transient.auto, fx.compressor.auto, fx.saturation.auto, fx.limiter.auto]).toEqual([true, true, true, true]);
+  });
+});
+
 describe("厚み (design.md 81)", () => {
   it("a song kept before it takes 控えめ; the setting survives, and anything else is 控えめ", () => {
     const base = JSON.parse(JSON.stringify(emptyProject()));

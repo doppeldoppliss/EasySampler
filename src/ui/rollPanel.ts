@@ -95,6 +95,7 @@ import { arrange, type ArrangeKind } from "../daw/arrange";
 import { armOnce, el } from "./dom";
 import { barThickness, easeScenes, sceneLine, scenes, type Scene } from "../daw/dynamics";
 import type { Rounding } from "../fx/clip";
+import { EVEN_DB, HITS_DB, keptOwn, SHAPERS, type LimitResult, type Shaper, type ShapeResult } from "../fx/finish";
 import { autoNames, ROLE_NAMES, spreadPans, trackRoles, type Role } from "../daw/roles";
 import { AIR_FROM_DB, DYNAMICS_DB, EMPHASIS_DB, kickDuck, madeByAuto, medianLength, roomFor } from "../daw/autoMix";
 import { drumGuess, drumKeysText, songScale, type DrumGuess } from "../daw/drumGuess";
@@ -130,6 +131,8 @@ function remember(key: string, value: string): void {
 const COARSE = typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
 /** How far past the last note playback runs before it stops on its own (beats). */
 const END_PAD_BEATS = 2;
+/** What マスターを仕上げる sets, as its messages call it. */
+const FINISH_NAMES: Record<Shaper | "limiter", string> = { transient: "トランジェント", compressor: "コンプ", saturation: "サチュレーション", limiter: "リミッター" };
 
 /** The ハモリ's voices offered: scale steps from the note, and what they are called. */
 const HARMONY_VOICES: [number, string][] = [
@@ -344,6 +347,8 @@ export class RollPanel {
   onDensify: () => void = () => {};
   /** 高音を足す: the page renders and measures the song, then calls applyAir. */
   onAir: () => void = () => {};
+  /** マスターを仕上げる: the page renders and measures the song, then calls applyShape and applyLimiter. */
+  onFinish: () => void = () => {};
   /** 場面の強弱を付ける: how loud each scene is as the song plays it without the master volume line (null: it has none; "busy": something else is rendering). */
   onMeasureScenes: (scenes: readonly Scene[]) => Promise<number[] | null | "busy"> = async () => null;
   readonly exportStatus = el("p", { className: "fine", role: "status" });
@@ -793,6 +798,12 @@ export class RollPanel {
     el("option", { value: "light", textContent: "厚み: 控えめ" }),
     el("option", { value: "strong", textContent: "厚み: 強め" }),
   ]);
+  /** 仕上げ: how much マスターを仕上げる puts on the master (design.md 119). */
+  private readonly finishSelect = el("select", { ariaLabel: "仕上げ", title: "「マスターを仕上げる」(「まとめて自動ミックス」の中でも行います)が、マスターのトランジェント・コンプ・サチュレーション(真空管)・リミッターをどこまで効かせるか。控えめ: アタック +1.5 dB まで、コンプで平均 1 dB、歪みは 2% ほど、リミッターで 2 dB まで。強め: アタック +3 dB まで、コンプで平均 2 dB、歪みは 4% ほど、リミッターで 3.5 dB まで。なし: どれも入れません(前に自動で入れたものは外します)" }, [
+    el("option", { value: "off", textContent: "仕上げ: なし" }),
+    el("option", { value: "light", textContent: "仕上げ: 控えめ" }),
+    el("option", { value: "strong", textContent: "仕上げ: 強め" }),
+  ]);
   /** 自分で入れた FX も整える: the automatic mixing reaches the effects set by hand too (design.md 37). */
   private readonly tidyOwnBox = el("input", { type: "checkbox", ariaLabel: "自分で入れた FX も整える" });
 
@@ -1238,9 +1249,10 @@ export class RollPanel {
       el("div", { className: "automix-box" }, [
         el("div", { className: "row tight" }, [
           el("span", { className: "control-label", textContent: "自動ミックス" }),
-          button("まとめて自動ミックス", "small primary", () => this.onAutoMixAll(), "トラック名(名前のないものだけ)→ パン(真ん中のままのトラックだけ)→ トラックの EQ → キックに合わせて沈める → 残響 → 和音・伴奏を広げる → メロディにディレイ → 厚み → 音量 → マスター EQ → 高音を足す → 広がり → 密度を上げる → 場面の強弱 を、この順で続けて行い、最後に診断を出します(「自分で入れた FX も整える」がオンなら、マスターのコンプも外します。自分で引いたマスター音量の線は変えません)。下の設定を使います。それぞれ「元に戻す」で 1 段ずつ戻せます"),
+          button("まとめて自動ミックス", "small primary", () => this.onAutoMixAll(), "トラック名(名前のないものだけ)→ パン(真ん中のままのトラックだけ)→ トラックの EQ → キックに合わせて沈める → 残響 → 和音・伴奏を広げる → メロディにディレイ → 厚み → 音量 → マスター EQ → 仕上げ(トランジェント・コンプ・真空管)→ 高音を足す → 広がり → 密度を上げる → リミッター → 場面の強弱 を、この順で続けて行い、最後に診断を出します(「自分で入れた FX も整える」がオンなら、自分で入れたマスターのコンプなども量を決め直します。自分で引いたマスター音量の線は変えません)。下の設定を使います。それぞれ「元に戻す」で 1 段ずつ戻せます"),
           button("ミックスを診断する", "small", () => this.onDiagnose(), "トラックを 1 本ずつと曲全体を書き出して、聞こえの大きさ・ピーク・気になる点を一覧にします(設定は変えません)"),
-          button("密度を上げる", "small", () => this.onDensify(), "市販の曲に比べて音が薄い・ピークばかり高いときに。曲を書き出して測り、飛び出したピーク(ドラムの頭など)だけを丸める高さを決めて、マスターの「ピークを丸める」に入れます(ピークと聞こえの大きさの差を 12 dB まで、最大でもいちばん高いピークの 5 dB 下から)。再生でも書き出しでも効きます。音量や EQ を大きく変えたら押し直してください。元に戻すで戻せます。「まとめて自動ミックス」には入っていません"),
+          button("密度を上げる", "small", () => this.onDensify(), "市販の曲に比べて音が薄い・ピークばかり高いときに。曲を書き出して測り、飛び出したピーク(ドラムの頭など)だけを丸める高さを決めて、マスターの「ピークを丸める」に入れます(ピークと聞こえの大きさの差を 12 dB まで、最大でもいちばん高いピークの 5 dB 下から)。再生でも書き出しでも効きます。音量や EQ を大きく変えたら押し直してください。元に戻すで戻せます。「まとめて自動ミックス」の中でも行います"),
+          button("マスターを仕上げる", "small", () => this.onFinish(), "マスターのトランジェント(立ち上がり)・コンプ(音量のばらつき)・サチュレーション(真空管の倍音)・リミッター(音圧)を、曲を測って量を決めて入れます。強さは下の「仕上げ」で選びます。もう十分に効いている曲(立ち上がりが鋭い、音量がそろっている)には入れません。間で「密度を上げる」もやり直します。自分で入れたものはそのままです(「自分で入れた FX も整える」がオンなら、量を決め直します)。入れたあとは、マスターの FX でふつうに変えられます。元に戻すで戻せます"),
           button("場面の強弱を付ける", "small", () => void this.autoDynamics().catch((error: unknown) => (this.info.textContent = `途中で止まりました: ${error instanceof Error ? error.message : error}。もう一度押してみてください。`)), "曲全体の音量が一定に聞こえるときに。小節ごとに、鳴っているトラックの数・長さ・強さから厚みを測って場面に分け、薄い場面(鳴っているトラックが少ない所)を、設定の「強弱」の深さ(控えめ 最大 3 dB、強め 最大 5 dB)まで下げる「マスター音量の線」を引きます。曲を書き出して場面ごとの大きさも測り、音数が減ってもとから静かな場面は、足りないぶんだけ下げます。厚い場面の頭には 1 拍前から戻ります。パートの頭の 3 小節までで一部のトラックが遅れて入る所は、そのパートと同じ音量のままにします。今あるマスター音量の線は置き換えます(元に戻すで戻せます)。「まとめて自動ミックス」の中でも行いますが、そこでは自分で引いた線は置き換えません"),
         ]),
         el("div", { className: "row tight automix-settings" }, [
@@ -1250,9 +1262,10 @@ export class RollPanel {
           el("label", { className: "inline fine" }, [this.wideSelect]),
           el("label", { className: "inline fine" }, [this.echoSelect]),
           el("label", { className: "inline fine" }, [this.thickSelect]),
+          el("label", { className: "inline fine" }, [this.finishSelect]),
           el("label", { className: "inline fine" }, [this.dynamicsSelect]),
           el("label", { className: "inline fine", title: "オフにすると、「まとめて自動ミックス」と「音量を合わせる」は、ドラム(キット・音量・FX)を変えません(曲全体を下げるときだけ、一緒に下げます)。「ドラムキット」の画面の「ドラムを整える」で決めた状態を残したいときに" }, [this.drumsAutoBox, " ドラムも整える"]),
-          el("label", { className: "inline fine", title: "オンにすると、自分で入れた FX も整えます: リバーブは量を役割の目安に(響きの質はそのまま。ベース・ドラム・速いパートは外す)、サイドチェーンは自動の目安に、EQ はつまみを残してローカットを足す(ベースは低い音を削らない位置に)、ベースのコーラス・ステレオ幅・オートパン・ディレイ・リバーブは外す、ディレイは 30% まで。コンプ・サチュレーションなど音色の FX は触りません" }, [this.tidyOwnBox, " 自分で入れた FX も整える"]),
+          el("label", { className: "inline fine", title: "オンにすると、自分で入れた FX も整えます: リバーブは量を役割の目安に(響きの質はそのまま。ベース・ドラム・速いパートは外す)、サイドチェーンは自動の目安に、EQ はつまみを残してローカットを足す(ベースは低い音を削らない位置に)、ベースのコーラス・ステレオ幅・オートパン・ディレイ・リバーブは外す、ディレイは 30% まで。トラックのコンプ・サチュレーションなど音色の FX は触りません(マスターのトランジェント・コンプ・サチュレーション・リミッターは、「仕上げ」の強さで量を決め直します)" }, [this.tidyOwnBox, " 自分で入れた FX も整える"]),
         ]),
         el("details", { className: "automix-steps" }, [
           el("summary", { className: "fine", textContent: "1 つずつ行う(まとめて自動ミックスの中身)" }),
@@ -1400,6 +1413,12 @@ export class RollPanel {
       this.scheduleSave();
       this.commit();
       this.info.textContent = "厚みを変えました。「厚みを出す」(または「まとめて自動ミックス」)を押すと反映されます。";
+    });
+    this.finishSelect.addEventListener("change", () => {
+      this.project.finish = this.finishSelect.value === "off" || this.finishSelect.value === "strong" ? this.finishSelect.value : "light";
+      this.scheduleSave();
+      this.commit();
+      this.info.textContent = "仕上げを変えました。「マスターを仕上げる」(または「まとめて自動ミックス」)を押すと反映されます。";
     });
     this.chordsLevelSelect.addEventListener("change", () => {
       this.project.chordsLevelDb = Number(this.chordsLevelSelect.value) || 0;
@@ -3114,6 +3133,73 @@ export class RollPanel {
     this.info.textContent = `マスターの「エア」を ${Math.round(amount * 100)}% で入れました(8 kHz より上、目安との差 ${f(from)}${to === null ? "" : ` → ${f(to)}`})。声のサ行が耳に痛いときは、マスターの FX の「エア」の量を下げてください。「元に戻す」(Ctrl + Z)で戻せます。`;
   }
 
+  /**
+   * マスターを仕上げる: the transient, the compressor and the saturation worked out for the song set on the master (one
+   * step to undo). `set`: the groups it decided — one it found nothing for comes off, but for the user's own
+   * (keptOwn); `was`: the master as measured — a group changed by hand meanwhile stays.
+   */
+  applyShape(shape: ShapeResult | null, set: readonly Shaper[], was: FxSettings): void {
+    if (!shape) {
+      this.info.textContent = "曲に音がありませんでした(ミュートやソロも確かめてください)。";
+      return;
+    }
+    const now = this.project.masterFx;
+    const free = set.filter((g) => JSON.stringify(now[g]) === JSON.stringify(was[g]));
+    const taken: string[] = [];
+    this.updateMasterFx((fx) => {
+      for (const g of free) {
+        const found = shape[g]?.settings;
+        if (found) (fx as unknown as Record<string, unknown>)[g] = { ...found };
+        else if (fx[g].on && !keptOwn(was, g)) {
+          (fx as unknown as Record<string, unknown>)[g] = { ...DEFAULT_FX[g] };
+          taken.push(FINISH_NAMES[g]);
+        }
+      }
+    }, true);
+    this.onTrackChange();
+    const f = (db: number) => `${db.toFixed(1).replace("-", "−")} dB`;
+    const said: string[] = [];
+    const { transient: t, compressor: c, saturation: s } = shape;
+    if (free.includes("transient")) said.push(t ? `トランジェント: アタック +${t.settings.attackDb} dB(立ち上がりの鋭さ ${f(t.from)} → ${f(t.to)})` : shape.attackDb >= HITS_DB ? `トランジェント: 立ち上がりはもう十分鋭い(${f(shape.attackDb)})ので、入れていません` : "トランジェント: 伸ばす音が中心で効かないので、入れていません");
+    if (free.includes("compressor")) said.push(c ? `コンプ: ${c.settings.ratio}:1 で平均 ${f(c.reductionDb)} 抑え、そのぶん持ち上げ(音量のばらつき ${f(c.from)} → ${f(c.to)})` : shape.evenDb <= EVEN_DB ? `コンプ: 音量はもうそろっている(ばらつき ${f(shape.evenDb)})ので、入れていません` : "コンプ: かけるとピークばかり目立つので、入れていません");
+    if (free.includes("saturation") && s) said.push(`サチュレーション(真空管): ${Math.round(s.settings.mix * 100)}% 混ぜる(歪みはもとの音の ${f(s.distortionDb)})`);
+    const kept = SHAPERS.filter((g) => !free.includes(g) || (!shape[g] && keptOwn(was, g))).map((g) => FINISH_NAMES[g]);
+    this.info.textContent = `マスターを仕上げました。${said.join("。")}。${kept.length ? `自分で入れてある${kept.join("・")}はそのままです。` : ""}${taken.length ? `${taken.join("・")}は外しました。` : ""}「元に戻す」(Ctrl + Z)で戻せます。`;
+  }
+
+  /** …and its limiter ("over": the song stands too far over full scale for one). */
+  applyLimiter(limit: LimitResult | "over" | null, was: FxSettings["limiter"]): void {
+    const now = this.project.masterFx.limiter;
+    if (JSON.stringify(now) !== JSON.stringify(was)) {
+      this.info.textContent = "測っているあいだにマスターのリミッターが変わったので、そのままにしました。";
+      return;
+    }
+    if (limit === null || limit === "over") {
+      if (now.on && now.auto) {
+        this.updateMasterFx((fx) => (fx.limiter = { ...DEFAULT_FX.limiter }), true);
+        this.onTrackChange();
+      }
+      this.info.textContent = limit === null ? "曲に音がありませんでした(ミュートやソロも確かめてください)。" : "曲の音量が大きすぎて、リミッターだけでは潰れてしまうので、入れていません。「音量を合わせる」でトラックの音量を整えてから、もう一度押してください。";
+      return;
+    }
+    this.updateMasterFx((fx) => (fx.limiter = { ...limit.settings }), true);
+    this.onTrackChange();
+    const f = (db: number) => db.toFixed(1);
+    this.info.textContent = `リミッター: +${f(limit.settings.gainDb)} dB 持ち上げ、上限 ${limit.settings.ceilingDb.toFixed(1).replace("-", "−")} dB(抑えるのは最大 ${f(limit.reductionDb)} dB、ピークと聞こえの大きさの差 ${f(limit.beforePlr)} → ${f(limit.afterPlr)} dB)。${limit.settings.gainDb >= 1 ? "再生の音が大きくなるので、聴き比べるときは音量をそろえてください。" : ""}`;
+  }
+
+  /** 仕上げ: なし — what マスターを仕上げる had put on comes off (one step to undo). */
+  takeFinishOff(): void {
+    const mine = [...SHAPERS, "limiter" as const].filter((g) => this.project.masterFx[g].on && this.project.masterFx[g].auto);
+    if (mine.length) {
+      this.updateMasterFx((fx) => {
+        for (const g of mine) (fx as unknown as Record<string, unknown>)[g] = { ...DEFAULT_FX[g] };
+      }, true);
+      this.onTrackChange();
+    }
+    this.info.textContent = `「仕上げ」が「なし」なので、マスターの仕上げは入れていません。${mine.length ? `前に自動で入れた${mine.map((g) => FINISH_NAMES[g]).join("・")}は外しました。` : ""}`;
+  }
+
   /** 密度を上げる: the measured rounding set on the master (one step to undo), or why nothing was set. */
   applyDensity(rounding: Rounding | null, plr: number | null, target: number): void {
     if (!rounding) {
@@ -4349,10 +4435,8 @@ export class RollPanel {
   updateMasterFx(change: (fx: FxSettings) => void, byAuto = false): void {
     const fx = structuredClone(this.project.masterFx);
     change(fx);
-    const air = this.project.masterFx.air;
-    if (!byAuto && fx.air.auto && (air.on !== fx.air.on || air.amount !== fx.air.amount)) delete fx.air.auto;
-    const { clip } = this.project.masterFx;
-    if (!byAuto && fx.clip.auto && (clip.on !== fx.clip.on || clip.thresholdDb !== fx.clip.thresholdDb)) delete fx.clip.auto;
+    if (!byAuto)
+      for (const k of ["air", "clip", "transient", "compressor", "saturation", "limiter"] as const) if (fx[k].auto && JSON.stringify(fx[k]) !== JSON.stringify(this.project.masterFx[k])) delete fx[k].auto;
     this.project.masterFx = fx;
     this.client.setMasterFx(fx);
     this.scheduleSave();
@@ -4924,6 +5008,7 @@ export class RollPanel {
     this.drumsLevelSelect.value = String(this.project.drumsLevelDb);
     this.drumsAutoBox.checked = this.project.drumsAuto;
     this.thickSelect.value = this.project.thick;
+    this.finishSelect.value = this.project.finish;
     this.echoSelect.value = this.project.echo;
     this.dynamicsSelect.value = this.project.dynamics;
     this.wideSelect.value = this.project.wide;

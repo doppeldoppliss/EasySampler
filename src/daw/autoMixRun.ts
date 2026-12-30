@@ -5,6 +5,7 @@
 
 import { DEFAULT_FX, type FxSettings } from "../instrument/types";
 import { fitBalance, nearestStyle, topOf, type BalanceChoice, type BalanceStyle } from "../fx/balance";
+import { SHAPERS } from "../fx/finish";
 import type { AutoPoint } from "../song/player";
 import type { RollPanel } from "../ui/rollPanel";
 import { AIR_FROM_DB, AIR_STEPS, airFor, balanceGains, drumGains, EMPHASIS_DB, cleanEq, lowCutFor, madeByAuto, maskingDip, PUNCH_DB, PUNCH_STEPS, punchAttack, withoutEq, bareForClip, THICK, THICK_OVER_DB, thickClip, thickenable, withoutLaterAutos, bareTrack, chorusMixFor, WIDE, WIDE_NEAR_DB, WIDE_REF_MIX, wideChorus, widenable, withoutAutoChorus, bareForEcho, ECHO, echoable, echoDelay, echoMixFor, medianLength, withoutAutoDelay } from "./autoMix";
@@ -173,6 +174,82 @@ export function installAutoMix(deps: AutoMixDeps): void {
     }
   }
   rollPanel.onAir = () => start(autoAir);
+
+  /**
+   * マスターを仕上げる (design.md 119), its first half: the master's transient, compressor and saturation set from the
+   * song without its master (fx/finish.ts) by the song's 仕上げ setting. Those set by hand are kept, but for
+   * `tidy` (自分で入れた FX も整える). Off: what it had put in comes out.
+   */
+  async function shapeMaster(tidy: boolean): Promise<void> {
+    if (lock.busy) return;
+    const project = rollPanel.snapshot();
+    const level = project.finish;
+    if (level === "off") return rollPanel.takeFinishOff();
+    if (!heardTracks(project).length) {
+      rollPanel.info.textContent = "測れるトラック(音符があり、ミュートしていないもの)がありません。";
+      return;
+    }
+    const fx = project.masterFx;
+    const set = SHAPERS.filter((g) => tidy || !fx[g].on || fx[g].auto);
+    lock.busy = true;
+    try {
+      const m = await renderOff(
+        { sampleRate: deps.sampleRate(), bpm: project.bpm, tracks: songTracks(project, null, null), masterFx: null, room: roomOf(project), tempoMap: tempoMapSec(project), raw: true },
+        "measure",
+        (share) => (rollPanel.info.textContent = share >= 1 ? "マスターの効き方を調べています…" : `曲を測っています… ${Math.round(share * 100)}%`),
+        { shape: { fx, level, set } },
+      );
+      rollPanel.applyShape(Number.isFinite(m.lufs) ? (m.shape ?? null) : null, set, fx);
+    } finally {
+      lock.busy = false;
+    }
+  }
+
+  /** Its second half, last of what changes the peaks: the master's limiter, from the song through the rest of the master. */
+  async function limitMaster(tidy: boolean): Promise<void> {
+    if (lock.busy) return;
+    const project = rollPanel.snapshot();
+    const level = project.finish;
+    if (level === "off" || !heardTracks(project).length) return;
+    const own = project.masterFx.limiter;
+    if (own.on && !own.auto && !tidy) {
+      rollPanel.info.textContent = "マスターのリミッターは自分で入れてあるので、そのままにしました。";
+      return;
+    }
+    lock.busy = true;
+    try {
+      const masterFx = structuredClone(project.masterFx);
+      masterFx.limiter.on = false;
+      const m = await renderOff(
+        { sampleRate: deps.sampleRate(), bpm: project.bpm, tracks: songTracks(project, null, null), masterFx, room: roomOf(project), tempoMap: tempoMapSec(project), raw: true },
+        "measure",
+        (share) => (rollPanel.info.textContent = share >= 1 ? "リミッターの効き方を調べています…" : `曲を測っています… ${Math.round(share * 100)}%`),
+        { limit: level },
+      );
+      rollPanel.applyLimiter(m.limit ?? null, project.masterFx.limiter);
+    } finally {
+      lock.busy = false;
+    }
+  }
+
+  /** マスターを仕上げる by its own button: both halves, and 密度を上げる between them (the level it is set at has moved). */
+  async function finishMaster(): Promise<void> {
+    if (lock.busy) return;
+    const tidy = rollPanel.tidyOwn();
+    await shapeMaster(tidy);
+    const project = rollPanel.snapshot();
+    if (project.finish === "off" || !heardTracks(project).length) return;
+    const said = [rollPanel.info.textContent];
+    const { clip } = project.masterFx;
+    if (!clip.on || clip.auto) {
+      await densify();
+      said.push(rollPanel.info.textContent);
+    }
+    await limitMaster(tidy);
+    said.push(rollPanel.info.textContent);
+    rollPanel.info.textContent = said.join(" ");
+  }
+  rollPanel.onFinish = () => start(finishMaster);
 
   // 場面の強弱: each scene's own loudness, through the master without its volume line.
   rollPanel.onMeasureScenes = async (list) => {
@@ -743,7 +820,7 @@ export function installAutoMix(deps: AutoMixDeps): void {
   /**
    * まとめて自動ミックス (design.md 37): the automatic steps in the order they build on — the clean-up EQ, the ducking,
    * the rooms (what the volumes are then measured through), the volumes, and the master EQ (on the mix as it now
-   * is), the air, the width, and 密度を上げる last (its height is in dBFS: everything before it changes it). Each stays its
+   * is), マスターを仕上げる, the air, the width, and 密度を上げる and the limiter last (their heights are in dBFS: everything before changes them). Each stays its
    * own step to undo. 場面の強弱 comes after them all (design.md 86): its scenes are read from the notes, and no step
    * measures through its line (only the diagnosis, which says what the song came out as).
    */
@@ -777,7 +854,8 @@ export function installAutoMix(deps: AutoMixDeps): void {
       rollPanel.tidyOwnEffects();
       note("FX の整理");
       // (A compressor on the master widens the gap between the peak and the loudness that 密度を上げる narrows.)
-      if (rollPanel.masterCompressorOff()) said.push("マスターのコンプ: 自分で入れていたマスターのコンプを外しました(ドラムの頭を通してほかを下げ、ピークと聞こえの大きさの差を広げるため。密度は最後の「密度を上げる」で詰めます)。");
+      // (With 仕上げ on, マスターを仕上げる sets it instead, as far as it does not widen that gap.)
+      if (rollPanel.snapshot().finish === "off" && rollPanel.masterCompressorOff()) said.push("マスターのコンプ: 自分で入れていたマスターのコンプを外しました(ドラムの頭を通してほかを下げ、ピークと聞こえの大きさの差を広げるため。密度は最後の「密度を上げる」で詰めます)。");
     }
     // (Before 厚みを出す: the chorus comes before the rounding in the chain and changes the peaks it rounds.)
     await widen();
@@ -792,6 +870,9 @@ export function installAutoMix(deps: AutoMixDeps): void {
     note("音量");
     await balanceMaster(rollPanel.balanceStyle());
     said.push("マスター EQ: 下の「音域のバランス」に結果があります。");
+    // (Before the air: the saturation's overtones are part of the top it measures.)
+    await shapeMaster(tidy);
+    note("仕上げ");
     // (After the EQ, whose shelf has done what it can; before the width and the rounding, which it changes.)
     await autoAir();
     note("高音");
@@ -804,6 +885,11 @@ export function installAutoMix(deps: AutoMixDeps): void {
     }
     await densify();
     note("密度");
+    // (Last of what holds the peaks; the rounding before it takes the few highest.)
+    if (rollPanel.snapshot().finish !== "off") {
+      await limitMaster(tidy);
+      note("音圧");
+    }
     // (A line the user drew is left: `true`.)
     await rollPanel.autoDynamics(true);
     note("強弱(場面)");
@@ -912,8 +998,8 @@ export function installAutoMix(deps: AutoMixDeps): void {
         const other = whole.balanceDb > 0 ? "右" : "左";
         points.push(`音が${to}に寄っています(中高域で${to}が ${Math.abs(whole.balanceDb).toFixed(1)} dB 大きい)。${to}に振ったトラックのうち大きいものを${other}へ移すと釣り合います。目安は 1 dB 以内。`);
       }
-      // A compressor on the master (the automatic mixing never puts one there).
-      if (project.masterFx.compressor.on) points.push(`マスターにコンプが入っています(レシオ ${project.masterFx.compressor.ratio}:1)。マスターのコンプはドラムの頭を通してほかを下げるので、ピークと聞こえの大きさの差を広げがちです(2 曲で測って 0.1〜1.0 dB 広がりました)。音を詰めたいなら、外して「密度を上げる」を使ってください(「自分で入れた FX も整える」をオンにした「まとめて自動ミックス」は外します)。`);
+      // A compressor of the user's own on the master (the automatic one is held to what does not widen the gap).
+      if (project.masterFx.compressor.on && !project.masterFx.compressor.auto) points.push(`マスターにコンプが入っています(レシオ ${project.masterFx.compressor.ratio}:1)。マスターのコンプはドラムの頭を通してほかを下げるので、ピークと聞こえの大きさの差を広げがちです(2 曲で測って 0.1〜1.0 dB 広がりました)。音を詰めたいなら、外して「密度を上げる」を使ってください(「自分で入れた FX も整える」をオンにした「まとめて自動ミックス」は、曲に合わせて軽くかけ直します。「仕上げ」が「なし」なら外します)。`);
       if (song.peakDb > 0) points.push(`曲全体が 0 dB を超えます(トゥルーピーク +${song.peakDb.toFixed(1)} dB)。再生と書き出しでは抑えますが、そのぶん潰れます。全体の音量(フェーダー)かマスターのコンプのメイクアップを下げると素直な音になります。`);
       const leads = [...lufsOf].filter(([i]) => roles[i] === "lead" || roles[i] === "audio").map(([, l]) => l);
       const lead = leads.length ? Math.max(...leads) : null;
